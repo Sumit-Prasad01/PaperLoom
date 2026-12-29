@@ -1,4 +1,4 @@
-"""PDF parser comparison runner evaluating legacy PyPDFLoader vs PyMuPDF backends."""
+"""PDF parser comparison runner evaluating PyMuPDF vs Docling backends."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ async def run_parser_eval(
     if limit is not None:
         pdf_paths = pdf_paths[:limit]
 
-    selected_backends = backends or ["legacy", "pymupdf", "docling"]
+    selected_backends = backends or (["pymupdf"] if mode == "fake" else ["pymupdf", "docling"])
     results: Dict[str, Dict[str, float]] = {}
     rows: List[List[str]] = []
 

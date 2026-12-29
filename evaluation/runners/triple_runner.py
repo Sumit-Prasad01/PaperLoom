@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import time
 from typing import Any, Dict, List, Optional
 
@@ -13,9 +12,16 @@ from evaluation.metrics import (
     mean,
     triple_precision_recall_f1,
 )
-from src.research_intelligence_system.agents import hallucination_detector
-from src.research_intelligence_system.knowledge_graph import triple_extractor
-from tests.fakes import FakeCrossEncoder, FakeLLM, _ScoreArray
+from src.research_intelligence_system.config.settings import settings
+from src.research_intelligence_system.domain.schemas import (
+    VALID_RELATIONS,
+    KnowledgeTriple,
+    TripleListOutput,
+)
+from src.research_intelligence_system.infra.ollama_client import ollama_client
+from src.research_intelligence_system.pipeline import stages
+from src.research_intelligence_system.rag import verifier
+from tests.fakes import FakeCrossEncoder, _ScoreArray
 
 
 async def run_triple_eval(
@@ -23,51 +29,49 @@ async def run_triple_eval(
     limit: Optional[int] = None,
     seed: int = 42,
 ) -> Dict[str, Any]:
-    """Evaluate TripleExtractor against gold triples before vs after faithfulness filtering."""
     papers = {p["paper_id"]: p for p in load_jsonl("papers.jsonl")}
     gold_rows = load_jsonl("triples_gold.jsonl", limit=limit)
 
-    orig_get_llm = triple_extractor._get_llm
-    orig_wait = triple_extractor.wait_for_llm
-    orig_ce = hallucination_detector._get_model
+    orig_struct = ollama_client.structured_chat
+    orig_score_pairs = verifier.score_pairs
 
     if mode == "fake":
 
-        async def _noop_wait(*_a, **_kw) -> None:
-            return None
-
-        def _fake_triple_llm(_llm_id: str) -> FakeLLM:
-            def _respond(prompt: str) -> str:
-                # Match paper text dynamically so predictions match paper + add 1 unsupported hallucination
-                matched_triples: List[Dict[str, Any]] = []
-                for pid, p in papers.items():
-                    title_word = p["title"].split(":")[0].lower()
-                    if title_word in prompt.lower():
-                        for tr in p.get("graph_triples", []):
-                            matched_triples.append({**tr, "confidence": 0.95})
-                        matched_triples.append(
-                            {
-                                "subject": "Zzzzqxmv",
-                                "relation": "ACHIEVES",
-                                "object": "xqzvphrm ungrounded fabricated",
-                                "confidence": 0.75,
-                            }
+        async def _fake_structured(prompt: str, schema: Any, **_kw: Any):
+            matched: List[KnowledgeTriple] = []
+            for p in papers.values():
+                if p["title"].split(":")[0].lower() in prompt.lower():
+                    for tr in p.get("graph_triples", []):
+                        rel = str(tr["relation"]).upper()
+                        matched.append(
+                            KnowledgeTriple(
+                                subject=tr["subject"],
+                                relation=rel if rel in VALID_RELATIONS else "USES",
+                                object=tr["object"],
+                                confidence=0.95,
+                            )
                         )
-                        break
-                if not matched_triples:
-                    matched_triples.append(
-                        {
-                            "subject": "Transformer",
-                            "relation": "USES",
-                            "object": "multi-head self-attention",
-                            "confidence": 0.9,
-                        }
+                    matched.append(
+                        KnowledgeTriple(
+                            subject="Zzzzqxmv",
+                            relation="ACHIEVES",
+                            object="xqzvphrm ungrounded fabricated",
+                            confidence=0.75,
+                        )
                     )
-                return json.dumps(matched_triples)
+                    break
+            if not matched:
+                matched.append(
+                    KnowledgeTriple(
+                        subject="Transformer",
+                        relation="USES",
+                        object="multi-head self-attention",
+                        confidence=0.9,
+                    )
+                )
+            return TripleListOutput(triples=matched), {"attempts": 1, "repaired": False}
 
-            return FakeLLM(handler=_respond)
-
-        class _FakeTripleCrossEncoder(FakeCrossEncoder):
+        class _FakeTripleCE(FakeCrossEncoder):
             def predict(self, pairs):
                 pair_list = list(pairs)
                 base = super().predict(pair_list)
@@ -75,12 +79,12 @@ async def run_triple_eval(
                     [-4.0 if "xqzvphrm" in q.lower() else s for (q, _), s in zip(pair_list, base)]
                 )
 
-        triple_extractor._get_llm = _fake_triple_llm
-        triple_extractor.wait_for_llm = _noop_wait
-        hallucination_detector._get_model = lambda: _FakeTripleCrossEncoder()
-        model_label = "FakeLLM + FakeCrossEncoder"
+        fake_ce = _FakeTripleCE()
+        ollama_client.structured_chat = _fake_structured  # type: ignore[method-assign]
+        verifier.score_pairs = lambda pairs, **_kw: [float(s) for s in fake_ce.predict(pairs)]  # type: ignore[assignment]
+        model_label = "FakeOllama + FakeCrossEncoder"
     else:
-        model_label = "openai/gpt-oss-120b + BAAI/bge-reranker-base"
+        model_label = f"{settings.OLLAMA_MODEL} + {settings.RERANKER_MODEL_NAME}"
 
     before_metrics: List[Dict[str, float]] = []
     after_metrics: List[Dict[str, float]] = []
@@ -89,13 +93,15 @@ async def run_triple_eval(
     removed_counts: List[int] = []
 
     try:
-        extractor = triple_extractor.TripleExtractor()
         for row in gold_rows:
             pid = row["paper_id"]
             paper = papers[pid]
             gold = row["gold_triples"]
             sections = {ch["section"]: ch["text"] for ch in paper["chunks"]}
-            chunks = [ch["text"] for ch in paper["chunks"]]
+            chunks = [
+                {"text": ch["text"], "page": ch.get("page", 1), "chunk_id": ch.get("chunk_id", "")}
+                for ch in paper["chunks"]
+            ]
             entities = {
                 "models": [paper["title"].split(":")[0]],
                 "datasets": [],
@@ -104,20 +110,20 @@ async def run_triple_eval(
             }
 
             t0 = time.perf_counter()
-            raw_triples = await extractor.extract(pid, sections, entities)
-            filtered = await hallucination_detector.filter_triples_by_faithfulness(
-                raw_triples, chunks
+            raw_triples = await stages.extract_triples(
+                sections, entities, model=settings.OLLAMA_MODEL
             )
+            all_triples = verifier.filter_triples(raw_triples, chunks)
+            supported = [t for t in all_triples if t.get("is_supported")]
             latencies.append((time.perf_counter() - t0) * 1000.0)
 
-            kept_counts.append(filtered["kept_count"])
-            removed_counts.append(filtered["removed_count"])
+            kept_counts.append(len(supported))
+            removed_counts.append(len(all_triples) - len(supported))
             before_metrics.append(triple_precision_recall_f1(raw_triples, gold))
-            after_metrics.append(triple_precision_recall_f1(filtered["filtered_triples"], gold))
+            after_metrics.append(triple_precision_recall_f1(supported, gold))
     finally:
-        triple_extractor._get_llm = orig_get_llm
-        triple_extractor.wait_for_llm = orig_wait
-        hallucination_detector._get_model = orig_ce
+        ollama_client.structured_chat = orig_struct  # type: ignore[method-assign]
+        verifier.score_pairs = orig_score_pairs  # type: ignore[assignment]
 
     agg = {
         "before_filter": {
@@ -134,7 +140,6 @@ async def run_triple_eval(
         },
         "latency_ms": mean(latencies),
     }
-
     rows = [
         [
             "before_filter",
@@ -153,10 +158,6 @@ async def run_triple_eval(
             f"{agg['latency_ms']:.1f}",
         ],
     ]
-    table_md = format_markdown_table(
-        ["Stage", "Precision", "Recall", "F1", "Avg Removed", "Latency (ms)"],
-        rows,
-    )
     return {
         "metadata": build_provenance_metadata(
             suite="triples",
@@ -165,5 +166,8 @@ async def run_triple_eval(
             extra={"model": model_label, "paper_count": len(gold_rows)},
         ),
         "metrics": agg,
-        "markdown": table_md,
+        "markdown": format_markdown_table(
+            ["Stage", "Precision", "Recall", "F1", "Avg Removed", "Latency (ms)"],
+            rows,
+        ),
     }

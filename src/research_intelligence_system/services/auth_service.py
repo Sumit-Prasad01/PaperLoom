@@ -1,13 +1,16 @@
+"""Multi-user auth service using direct `bcrypt` and `PyJWT` (no passlib/python-jose)."""
+
 from __future__ import annotations
 
-import asyncio
+import hashlib
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
-from jose import JWTError, jwt
-from passlib.context import CryptContext
+import bcrypt
+import jwt
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.research_intelligence_system.config.settings import settings
@@ -21,159 +24,202 @@ from src.research_intelligence_system.database.models import User
 from src.research_intelligence_system.services.redis_service import (
     blocklist_token,
     consume_refresh_token,
+    delete_session,
+    get_session,
     is_token_blocked,
     revoke_refresh_token,
+    save_session,
     store_refresh_token,
 )
 from src.research_intelligence_system.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-pwd_ctx = CryptContext(schemes=["bcrypt"], deprecated="auto")
-_DUMMY_HASH: Optional[str] = None
-_COMMON_PASSWORDS = frozenset(
+_COMMON_PASSWORDS: frozenset[str] = frozenset(
     {
-        "1234567890",
-        "0123456789",
+        "password",
         "password123",
         "password1234",
+        "1234567890",
+        "12345678901",
         "qwerty12345",
-        "admin12345",
-        "admin123456",
-        "letmein123",
         "letmein1234",
         "welcome1234",
+        "admin123456",
         "iloveyou123",
+        "changeme123",
         "research123",
     }
 )
 
 
-def _get_dummy_hash() -> str:
-    global _DUMMY_HASH
-    if _DUMMY_HASH is None:
-        _DUMMY_HASH = pwd_ctx.hash("constant-time-dummy-password-verifier")
-    return _DUMMY_HASH
+def _hash_password(password: str) -> str:
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
-# ── Password ──────────────────────────────────────────────────────────────────
-def validate_password_strength(password: str) -> None:
-    """Enforce minimum length and block trivially common passwords."""
+def _verify_password(plain: str, hashed: str) -> bool:
+    try:
+        return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
+    except ValueError:
+        return False
+
+
+_DUMMY_HASH = _hash_password("timing-equalization-dummy-password-x9z")
+
+
+def validate_password(password: str) -> None:
+    """Enforce minimum length and reject common weak passwords."""
     if not password or len(password) < MIN_PASSWORD_LEN:
         raise ValueError(f"Password must be at least {MIN_PASSWORD_LEN} characters long.")
-    lowered = password.strip().lower()
-    if lowered in _COMMON_PASSWORDS or len(set(password)) < 4 or lowered.isdigit():
-        raise ValueError("Password is too common or weak. Choose a stronger password.")
+    if password.strip().lower() in _COMMON_PASSWORDS:
+        raise ValueError("Password is too common. Please choose a stronger password.")
 
 
-def hash_password(plain: str) -> str:
-    return pwd_ctx.hash(plain)
+def hash_user_agent(user_agent: str) -> str:
+    return hashlib.sha256((user_agent or "").encode("utf-8")).hexdigest()[:32]
 
 
-def verify_password(plain: str, hashed: str) -> bool:
-    return pwd_ctx.verify(plain, hashed)
-
-
-# ── JWT ───────────────────────────────────────────────────────────────────────
-def create_token(user_id: str, email: str, username: str) -> str:
+def _create_token(
+    user_id: str, username: str, token_type: str, ttl_minutes: int
+) -> Tuple[str, str]:
     jti = str(uuid.uuid4())
     now = datetime.now(timezone.utc)
     payload = {
         "sub": user_id,
-        "email": email,
         "username": username,
-        "type": "access",
         "jti": jti,
-        "iat": now,
-        "exp": now + timedelta(minutes=ACCESS_TTL),
-    }
-    return jwt.encode(payload, settings.SECRET_KEY, algorithm=ALGORITHM)
-
-
-async def create_refresh_token(user_id: str, email: str, username: str) -> str:
-    jti = str(uuid.uuid4())
-    now = datetime.now(timezone.utc)
-    payload = {
-        "sub": user_id,
-        "email": email,
-        "username": username,
-        "type": "refresh",
-        "jti": jti,
-        "iat": now,
-        "exp": now + timedelta(minutes=REFRESH_TTL),
+        "type": token_type,
+        "iat": int(now.timestamp()),
+        "exp": now + timedelta(minutes=ttl_minutes),
     }
     token = jwt.encode(payload, settings.SECRET_KEY, algorithm=ALGORITHM)
-    await store_refresh_token(jti, user_id, REFRESH_TTL * 60)
+    return token, jti
+
+
+def _create_access_token(user_id: str, username: str) -> str:
+    token, _ = _create_token(user_id, username, "access", ACCESS_TTL)
     return token
 
 
-async def decode_token(token: str) -> Optional[dict]:
+def _create_refresh_token(user_id: str, username: str) -> Tuple[str, str]:
+    return _create_token(user_id, username, "refresh", REFRESH_TTL)
+
+
+async def decode_token(token: str) -> dict:
+    """Decode & validate an access JWT strictly (`type == 'access'` allowlist)."""
     try:
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[ALGORITHM])
-        if payload.get("type") == "refresh":
-            return None
-        if await is_token_blocked(payload["jti"]):
-            return None
-        return payload
-    except JWTError:
-        return None
+    except jwt.PyJWTError as exc:
+        raise ValueError("Invalid or expired token.") from exc
+
+    if payload.get("type") != "access":
+        raise ValueError("Invalid token type.")
+    jti = payload.get("jti")
+    if not jti or not isinstance(jti, str):
+        raise ValueError("Token missing jti.")
+    if await is_token_blocked(jti):
+        raise ValueError("Token has been revoked.")
+    return payload
 
 
-async def rotate_refresh_token(refresh_token: str) -> Optional[Tuple[str, str]]:
-    """Verify and rotate a single-use refresh token, returning (new_access, new_refresh)."""
-    try:
-        payload = jwt.decode(refresh_token, settings.SECRET_KEY, algorithms=[ALGORITHM])
-        if payload.get("type") != "refresh":
-            return None
-        jti = payload.get("jti")
-        user_id = payload.get("sub")
-        if not jti or not user_id:
-            return None
-        stored_uid = await consume_refresh_token(jti)
-        if not stored_uid or stored_uid != str(user_id):
-            return None
-        email = payload.get("email", "")
-        username = payload.get("username", "")
-        new_access = create_token(str(user_id), email, username)
-        new_refresh = await create_refresh_token(str(user_id), email, username)
-        return new_access, new_refresh
-    except JWTError:
-        return None
-
-
-# ── Register ──────────────────────────────────────────────────────────────────
 async def register_user(db: AsyncSession, email: str, username: str, password: str) -> User:
-    validate_password_strength(password)
-    existing = await db.scalar(select(User).where(User.email == email))
-    if existing:
+    norm_email = (email or "").strip().lower()
+    norm_user = (username or "").strip()
+    validate_password(password)
+
+    existing = await db.execute(select(User).where(User.email == norm_email))
+    if existing.scalar_one_or_none():
         raise ValueError("Email already registered.")
 
-    existing_username = await db.scalar(select(User).where(User.username == username))
-    if existing_username:
+    existing_u = await db.execute(select(User).where(User.username == norm_user))
+    if existing_u.scalar_one_or_none():
         raise ValueError("Username already taken.")
 
-    hashed_pw = await asyncio.to_thread(hash_password, password)
-    user = User(email=email, username=username, password=hashed_pw)
+    user = User(
+        email=norm_email,
+        username=norm_user,
+        hashed_password=_hash_password(password),
+    )
     db.add(user)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise ValueError("Email or username already registered.") from exc
     await db.refresh(user)
-    logger.info("Registered new user.")
+    logger.info(f"[AUTH] Registered user_id={user.id}")
     return user
 
 
-# ── Login ─────────────────────────────────────────────────────────────────────
-async def login_user(db: AsyncSession, email: str, password: str) -> Optional[str]:
-    user = await db.scalar(select(User).where(User.email == email, User.is_active.is_(True)))
-    if not user:
-        await asyncio.to_thread(verify_password, password, _get_dummy_hash())
-        return None
-    if not await asyncio.to_thread(verify_password, password, user.password):
-        return None
-    return create_token(str(user.id), user.email, user.username)
+async def login_user(db: AsyncSession, email: str, password: str) -> Dict[str, Any]:
+    """Verify credentials (constant-time-style) and return tokens + user claims."""
+    norm_email = (email or "").strip().lower()
+    result = await db.execute(select(User).where(User.email == norm_email))
+    user = result.scalar_one_or_none()
+
+    pw_hash = str(user.hashed_password) if user else _DUMMY_HASH
+    password_ok = _verify_password(password, pw_hash)
+    if not user or not password_ok or not user.is_active:
+        raise ValueError("Invalid email or password.")
+
+    uid = str(user.id)
+    uname = str(user.username)
+    access_token = _create_access_token(uid, uname)
+    refresh_token, refresh_jti = _create_refresh_token(uid, uname)
+    await store_refresh_token(refresh_jti, uid, REFRESH_TTL * 60)
+    logger.info(f"[AUTH] Login user_id={uid}")
+    return {
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "token_type": "bearer",
+        "user": {"id": uid, "username": uname},
+    }
 
 
-# ── Logout ────────────────────────────────────────────────────────────────────
+async def rotate_refresh_token(db: AsyncSession, refresh_token: str) -> dict:
+    """Validate and rotate a single-use refresh token, checking user still exists & is active."""
+    try:
+        payload = jwt.decode(refresh_token, settings.SECRET_KEY, algorithms=[ALGORITHM])
+    except jwt.PyJWTError as exc:
+        raise ValueError("Invalid or expired refresh token.") from exc
+
+    if payload.get("type") != "refresh":
+        raise ValueError("Invalid token type.")
+    jti = payload.get("jti")
+    sub = payload.get("sub")
+    if not jti or not sub:
+        raise ValueError("Malformed refresh token.")
+
+    stored_uid = await consume_refresh_token(str(jti))
+    if not stored_uid or stored_uid != str(sub):
+        raise ValueError("Refresh token revoked or already used.")
+
+    try:
+        user_uuid = uuid.UUID(str(sub))
+    except ValueError as exc:
+        raise ValueError("Invalid user identifier in token.") from exc
+
+    result = await db.execute(select(User).where(User.id == user_uuid))
+    user = result.scalar_one_or_none()
+    if not user or not user.is_active:
+        raise ValueError("User account is unavailable.")
+
+    uid = str(user.id)
+    uname = str(user.username)
+    new_access = _create_access_token(uid, uname)
+    new_refresh, new_jti = _create_refresh_token(uid, uname)
+    await store_refresh_token(new_jti, uid, REFRESH_TTL * 60)
+    return {
+        "access_token": new_access,
+        "refresh_token": new_refresh,
+        "token_type": "bearer",
+        "user": {"id": uid, "username": uname},
+    }
+
+
 async def logout_user(token: str, refresh_token: Optional[str] = None) -> None:
+    """Revoke access token (if unexpired) and refresh token (only if same `sub`)."""
+    access_sub: Optional[str] = None
     try:
         payload = jwt.decode(
             token,
@@ -181,20 +227,67 @@ async def logout_user(token: str, refresh_token: Optional[str] = None) -> None:
             algorithms=[ALGORITHM],
             options={"verify_exp": False},
         )
-        exp = payload.get("exp", 0)
-        ttl = max(0, exp - int(datetime.now(timezone.utc).timestamp()))
-        await blocklist_token(payload["jti"], ttl)
-    except JWTError:
-        pass
+        access_sub = str(payload.get("sub")) if payload.get("sub") else None
+        jti = payload.get("jti")
+        exp = int(payload.get("exp") or 0)
+        ttl = exp - int(datetime.now(timezone.utc).timestamp())
+        if jti and ttl > 0:
+            await blocklist_token(str(jti), ttl)
+    except jwt.PyJWTError as exc:
+        logger.debug(f"[AUTH] logout access decode skipped: {exc}")
+
     if refresh_token:
         try:
-            r_payload = jwt.decode(
+            rpayload = jwt.decode(
                 refresh_token,
                 settings.SECRET_KEY,
                 algorithms=[ALGORITHM],
                 options={"verify_exp": False},
             )
-            if r_payload.get("type") == "refresh" and r_payload.get("jti"):
-                await revoke_refresh_token(r_payload["jti"])
-        except JWTError:
-            pass
+            rsub = str(rpayload.get("sub")) if rpayload.get("sub") else None
+            rjti = rpayload.get("jti")
+            if rjti and (access_sub is None or rsub == access_sub):
+                await revoke_refresh_token(str(rjti))
+        except jwt.PyJWTError as exc:
+            logger.debug(f"[AUTH] logout refresh decode skipped: {exc}")
+
+
+async def create_session(
+    token: str,
+    user: dict,
+    refresh_token: Optional[str] = None,
+    user_agent: str = "",
+) -> str:
+    sid = str(uuid.uuid4())
+    data: Dict[str, Any] = {
+        "token": token,
+        "user": user,
+        "ua_hash": hash_user_agent(user_agent),
+    }
+    if refresh_token:
+        data["refresh_token"] = refresh_token
+    await save_session(sid, data)
+    return sid
+
+
+async def restore_session(
+    session_id: str,
+    user_agent: str = "",
+    consume: bool = True,
+) -> Optional[dict]:
+    data = await get_session(session_id, consume=consume)
+    if not data:
+        return None
+    expected_ua = data.get("ua_hash")
+    if expected_ua and user_agent and expected_ua != hash_user_agent(user_agent):
+        logger.warning("[AUTH] session restore blocked due to User-Agent mismatch")
+        return None
+    return data
+
+
+async def remove_session(session_id: str) -> None:
+    """Delete session AND revoke any stored refresh token inside it."""
+    data = await get_session(session_id, consume=True)
+    if data and data.get("refresh_token"):
+        await logout_user(str(data.get("token") or ""), str(data["refresh_token"]))
+    await delete_session(session_id)

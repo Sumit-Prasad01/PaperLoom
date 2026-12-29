@@ -1,12 +1,12 @@
-"""export_ui.py — Upgraded Phase 12 exports (ZIP, BibTeX, RIS, MD, DOCX, LaTeX)
-and optional Zotero CSV/BibTeX import."""
+"""Export panel (ZIP, BibTeX, RIS, MD, DOCX, LaTeX, GraphML) with content-hash caching."""
 
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
-import re
+import logging
 import zipfile
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -23,56 +23,54 @@ from src.research_intelligence_system.utils.exporters import (
     parse_zotero_bibtex,
     parse_zotero_csv,
 )
+from src.research_intelligence_system.utils.text_utils import clean_paper_title
 
-_HASH_PREFIX_RE = re.compile(r"^[a-f0-9]{32}_")
-_PDF_EXT_RE = re.compile(r"\.pdf$", flags=re.IGNORECASE)
-_EXPORT_FORMAT_VERSION = "2.0"
+logger = logging.getLogger(__name__)
+_EXPORT_FORMAT_VERSION = "2.1"
 
 
 def clean_paper_name(filename: str, default: str = "paper") -> str:
-    name = _HASH_PREFIX_RE.sub("", filename or default)
-    name = _PDF_EXT_RE.sub("", name)
-    return name.replace("_", " ").strip() or default
+    return clean_paper_title(filename, default=default)
 
 
 def _xml_escape(value: str) -> str:
     return xml_escape(value, {'"': "&quot;"})
 
 
-def _build_summary_txt(paper: Dict) -> str:
-    name = clean_paper_name(paper.get("filename", ""))
-    quality = paper.get("quality_score", 0)
-    faith = paper.get("faithfulness_score", 1.0)
-    hall = paper.get("hallucination_score", 0.0)
-    summary = paper.get("refined_summary", "No summary available.")
+def _build_summary_txt(paper: Dict[str, Any]) -> str:
+    name = clean_paper_name(str(paper.get("filename") or ""))
+    quality = float(paper.get("quality_score") or 0.0)
+    faith = (
+        float(paper["faithfulness_score"]) if paper.get("faithfulness_score") is not None else 1.0
+    )
+    hall = float(paper.get("hallucination_score") or 0.0)
+    summary = str(paper.get("refined_summary") or "No summary available.")
 
     lines = [
         "RESEARCH PAPER ANALYSIS",
-        f"{'=' * 60}",
+        "=" * 60,
         f"Paper:              {name}",
         f"Quality Score:      {quality:.1f}/10",
         f"Faithfulness:       {faith:.0%}",
         f"Hallucination Rate: {hall:.0%}",
-        f"Generated:          {datetime.now().strftime('%Y-%m-%d %H:%M')}",
-        f"{'=' * 60}",
+        f"Generated (UTC):    {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
+        "=" * 60,
         "",
         "COMPREHENSIVE SUMMARY",
-        f"{'-' * 40}",
+        "-" * 40,
         summary,
         "",
         "SECTION SUMMARIES",
-        f"{'-' * 40}",
+        "-" * 40,
     ]
-    summaries = paper.get("summaries", {})
-    for section, text in summaries.items():
+    for section, text in (paper.get("summaries") or {}).items():
         if text and section not in ("overall", "comprehensive"):
-            lines.append(f"\n{section.upper()}:\n{text}")
-
+            lines.append(f"\n{str(section).upper()}:\n{text}")
     return "\n".join(lines)
 
 
-def _build_entities_csv(paper: Dict) -> str:
-    entities = paper.get("entities", {})
+def _build_entities_csv(paper: Dict[str, Any]) -> str:
+    entities = paper.get("entities") or {}
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(["Type", "Entity"])
@@ -82,8 +80,8 @@ def _build_entities_csv(paper: Dict) -> str:
     return buf.getvalue()
 
 
-def _build_gaps_csv(paper: Dict) -> str:
-    gaps = paper.get("research_gaps", [])
+def _build_gaps_csv(paper: Dict[str, Any]) -> str:
+    gaps = paper.get("research_gaps") or []
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(["Rank", "Novelty Score", "Gap", "Supporting Evidence", "Suggested Experiment"])
@@ -104,19 +102,18 @@ def _build_gaps_csv(paper: Dict) -> str:
 
 
 def _build_table_csv(table: Dict[str, Any]) -> str:
-    rows = table.get("rows") or []
     buf = io.StringIO()
     writer = csv.writer(buf)
-    for r in rows:
+    for r in table.get("rows") or []:
         if isinstance(r, list):
             writer.writerow([str(c) for c in r])
     return buf.getvalue()
 
 
-def _build_comparison_csv(comp: Dict) -> str:
-    table = comp.get("comparison_table", {})
-    headers = table.get("headers", [])
-    rows_ = table.get("rows", [])
+def _build_comparison_csv(comp: Dict[str, Any]) -> str:
+    table = comp.get("comparison_table") or {}
+    headers = table.get("headers") or []
+    rows_ = table.get("rows") or []
     if not headers or not rows_:
         return "No comparison data available."
     buf = io.StringIO()
@@ -166,39 +163,35 @@ def _build_evolution_csv(curve: List[Dict[str, Any]]) -> str:
     return buf.getvalue()
 
 
-def _build_lit_review_txt(lit: Dict) -> str:
-    themes = lit.get("themes", [])
-    review = lit.get("review_text", "")
-    gaps = lit.get("research_gaps_summary", "")
-    future = lit.get("future_directions", "")
-    quality = lit.get("overall_quality", 0)
-    themes_text = " · ".join([t if isinstance(t, str) else t.get("gap", str(t)) for t in themes])
+def _build_lit_review_txt(lit: Dict[str, Any]) -> str:
+    themes = lit.get("themes") or []
+    themes_text = " · ".join(str(t if isinstance(t, str) else t.get("gap", t)) for t in themes)
     return "\n".join(
         [
             "LITERATURE REVIEW",
             "=" * 60,
-            f"Overall Quality: {quality:.1f}/10",
+            f"Overall Quality: {float(lit.get('overall_quality') or 0.0):.1f}/10",
             f"Themes: {themes_text}",
             "-" * 40,
-            review,
+            str(lit.get("review_text") or ""),
             "",
             "RESEARCH GAPS SUMMARY",
             "-" * 40,
-            gaps,
+            str(lit.get("research_gaps_summary") or ""),
             "",
             "FUTURE DIRECTIONS",
             "-" * 40,
-            future,
+            str(lit.get("future_directions") or ""),
         ]
     )
 
 
-def _build_graph_json(papers: List[Dict]) -> Dict[str, Any]:
+def _build_graph_json(papers: List[Dict[str, Any]]) -> Dict[str, Any]:
     nodes_map: Dict[str, Dict[str, Any]] = {}
     edges: List[Dict[str, Any]] = []
     for paper in papers:
         pid = str(paper.get("paper_id") or "")
-        for t in paper.get("triples", []):
+        for t in paper.get("triples") or []:
             s = str(t.get("subject", "")).strip()
             o = str(t.get("object", "")).strip()
             r = str(t.get("relation", "")).strip()
@@ -208,11 +201,13 @@ def _build_graph_json(papers: List[Dict]) -> Dict[str, Any]:
             if o and o not in nodes_map:
                 nodes_map[o] = {"id": o, "label": o}
             if s and o and r:
-                edges.append({"source": s, "target": o, "relation": r, "confidence": c, "paper_id": pid})
+                edges.append(
+                    {"source": s, "target": o, "relation": r, "confidence": c, "paper_id": pid}
+                )
     return {"nodes": list(nodes_map.values()), "edges": edges}
 
 
-def _build_graphml(papers: List[Dict]) -> str:
+def _build_graphml(papers: List[Dict[str, Any]]) -> str:
     graph = _build_graph_json(papers)
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -235,8 +230,8 @@ def _build_graphml(papers: List[Dict]) -> str:
     return "\n".join(lines)
 
 
-def _build_metadata_json(analysis: Dict) -> str:
-    papers = analysis.get("papers", [])
+def _build_metadata_json(analysis: Dict[str, Any]) -> str:
+    papers = analysis.get("papers") or []
     meta = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "export_version": _EXPORT_FORMAT_VERSION,
@@ -247,32 +242,31 @@ def _build_metadata_json(analysis: Dict) -> str:
                 "faithfulness": p.get("faithfulness_score", 1.0),
                 "hallucination": p.get("hallucination_score", 0.0),
                 "entity_count": sum(
-                    len(p.get("entities", {}).get(k, []))
+                    len((p.get("entities") or {}).get(k, []))
                     for k in ("models", "datasets", "metrics", "methods")
                 ),
-                "triple_count": len(p.get("triples", [])),
-                "table_count": len(p.get("tables", [])),
-                "reference_count": len(p.get("references", [])),
-                "gap_count": len(p.get("research_gaps", [])),
+                "triple_count": len(p.get("triples") or []),
+                "table_count": len(p.get("tables") or []),
+                "reference_count": len(p.get("references") or []),
+                "gap_count": len(p.get("research_gaps") or []),
                 "novelty_score": p.get("novelty_score", 0.0),
                 "analysis_status": p.get("status", ""),
             }
             for p in papers
         ],
         "has_comparison": bool(analysis.get("comparison")),
-        "has_literature_review": bool(analysis.get("literature_review", {}).get("review_text")),
+        "has_literature_review": bool((analysis.get("literature_review") or {}).get("review_text")),
     }
     return json.dumps(meta, indent=2)
 
 
 def build_export_zip(
-    analysis: Dict,
+    analysis: Dict[str, Any],
     extra_bib_entries: Optional[List[Dict[str, Any]]] = None,
 ) -> bytes:
-    """Build upgraded Phase 12 ZIP archive containing JSON, CSV, BibTeX, RIS, MD, DOCX, LaTeX, GraphML, and manifest."""
-    papers = analysis.get("papers", [])
-    comp = analysis.get("comparison", {})
-    lit = analysis.get("literature_review", {})
+    papers = analysis.get("papers") or []
+    comp = analysis.get("comparison") or {}
+    lit = analysis.get("literature_review") or {}
     evolution_curve = (analysis.get("evolution") or {}).get("curve") or []
     files_written: List[str] = []
 
@@ -283,57 +277,44 @@ def build_export_zip(
             zf.writestr(path, data)
             files_written.append(path)
 
-        # per-paper outputs
         for paper in papers:
-            name = clean_paper_name(paper.get("filename", "paper")).replace(" ", "_")
+            name = clean_paper_name(str(paper.get("filename") or "paper")).replace(" ", "_")
             prefix = f"papers/{name}/"
             _write(f"{prefix}paper.json", json.dumps(paper, indent=2, default=str))
             _write(f"{prefix}summary.txt", _build_summary_txt(paper))
             _write(f"{prefix}entities.csv", _build_entities_csv(paper))
             _write(f"{prefix}gaps.csv", _build_gaps_csv(paper))
-
             citations_payload = {
                 "summary_sentence_support": paper.get("summary_sentence_support") or [],
                 "references": paper.get("references") or [],
             }
             _write(f"{prefix}citations.json", json.dumps(citations_payload, indent=2, default=str))
-
             for t_idx, tbl in enumerate(paper.get("tables") or [], 1):
                 if tbl.get("rows"):
                     _write(f"{prefix}tables/table_{t_idx}.csv", _build_table_csv(tbl))
 
-        # bibliography (BibTeX + RIS)
         bib_str = build_bibtex(papers, extra_entries=extra_bib_entries)
         ris_str = build_ris(papers, extra_entries=extra_bib_entries)
         if bib_str:
             _write("references.bib", bib_str)
         if ris_str:
             _write("references.ris", ris_str)
-
-        # cross-paper comparison
         if comp:
             _write("comparison.csv", _build_comparison_csv(comp))
-
-        # literature review in TXT, MD, DOCX, LaTeX
         if lit and lit.get("review_text"):
             _write("literature_review.txt", _build_lit_review_txt(lit))
             _write("literature_review.md", build_lit_review_markdown(lit))
             _write("literature_review.tex", build_lit_review_latex(lit, bib_stem="references"))
             try:
                 _write("literature_review.docx", build_lit_review_docx(lit))
-            except Exception:
-                pass
-
-        # knowledge graph (GraphML + JSON)
+            except Exception as exc:
+                logger.warning("DOCX generation skipped during export: %s", exc)
         if any(p.get("triples") for p in papers):
             _write("knowledge_graph.graphml", _build_graphml(papers))
             _write("knowledge_graph.json", json.dumps(_build_graph_json(papers), indent=2))
-
-        # graph evolution CSV
         if evolution_curve:
             _write("evolution.csv", _build_evolution_csv(evolution_curve))
 
-        # legacy metadata + upgraded manifest
         _write("metadata.json", _build_metadata_json(analysis))
         manifest = {
             "format_version": _EXPORT_FORMAT_VERSION,
@@ -347,22 +328,28 @@ def build_export_zip(
     return buf.read()
 
 
-def render_export_button(analysis: Dict) -> None:
-    """Render upgraded Export Results panel + optional Zotero import."""
+def _content_hash(analysis: Dict[str, Any], extra_entries: List[Dict[str, Any]]) -> str:
+    payload = json.dumps(
+        {"analysis": analysis, "extra": extra_entries}, sort_keys=True, default=str
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+
+
+def render_export_button(analysis: Dict[str, Any]) -> None:
     st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
     try:
-        papers = analysis.get("papers", [])
-        lit = analysis.get("literature_review", {})
-        zotero_key = f"zotero_seeded_{st.session_state.get('current_chat_id', 'default')}"
-        extra_entries: List[Dict[str, Any]] = st.session_state.get(zotero_key, [])
+        papers = analysis.get("papers") or []
+        lit = analysis.get("literature_review") or {}
+        bib_key = f"bib_seeded_{st.session_state.get('current_chat_id', 'default')}"
+        extra_entries: List[Dict[str, Any]] = st.session_state.get(bib_key, [])
 
         name = clean_paper_name(
-            papers[0].get("filename", "analysis") if papers else "analysis",
+            str(papers[0].get("filename") or "analysis") if papers else "analysis",
             default="analysis",
         ).replace(" ", "_")
-        stamp = datetime.now().strftime("%Y%m%d")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
 
-        with st.expander("📦 Export Results & Zotero Import"):
+        with st.expander("📦 Export Results & Local Bibliography Import"):
             st.markdown(
                 "<div style='color:#8888aa;font-size:0.85rem;margin-bottom:10px'>"
                 "Download the full ZIP bundle (JSON, CSV tables, citations, GraphML/JSON, "
@@ -370,12 +357,7 @@ def render_export_button(analysis: Dict) -> None:
                 unsafe_allow_html=True,
             )
 
-            cache_key = (
-                st.session_state.get("current_chat_id"),
-                id(analysis),
-                len(papers),
-                len(extra_entries),
-            )
+            cache_key = _content_hash(analysis, extra_entries)
             cached = st.session_state.get("_export_zip_cache")
             if cached and cached[0] == cache_key:
                 zip_bytes = cached[1]
@@ -429,10 +411,7 @@ def render_export_button(analysis: Dict) -> None:
                         "⬇ Review (.docx)",
                         data=build_lit_review_docx(lit),
                         file_name=f"literature_review_{name}.docx",
-                        mime=(
-                            "application/vnd.openxmlformats-officedocument."
-                            "wordprocessingml.document"
-                        ),
+                        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                         use_container_width=True,
                     )
                 with r3:
@@ -445,11 +424,13 @@ def render_export_button(analysis: Dict) -> None:
                     )
 
             st.divider()
-            st.caption("Optional: Import a Zotero export (.bib or .csv) to seed related papers.")
+            st.caption(
+                "Optional: Import a local BibTeX (.bib) or CSV (.csv) bibliography to include in exports."
+            )
             z_file = st.file_uploader(
-                "Import Zotero BibTeX or CSV",
+                "Import local BibTeX or CSV",
                 type=["bib", "csv"],
-                key=f"zotero_up_{st.session_state.get('current_chat_id', 'default')}",
+                key=f"bib_up_{st.session_state.get('current_chat_id', 'default')}",
                 label_visibility="collapsed",
             )
             if z_file is not None:
@@ -459,7 +440,8 @@ def render_export_button(analysis: Dict) -> None:
                     if z_file.name.lower().endswith(".bib")
                     else parse_zotero_csv(raw)
                 )
-                st.session_state[zotero_key] = imported
+                st.session_state[bib_key] = imported
                 st.success(f"Imported {len(imported)} reference(s) from {z_file.name}.")
-    except Exception as e:
-        st.error(f"Export failed: {e}")
+    except Exception as exc:
+        logger.exception("Export failed: %s", exc)
+        st.error(f"Export failed: {exc}")

@@ -1,12 +1,11 @@
-"""Structured PDF parser protocol and backends (Docling, PyMuPDF, and Legacy PyPDFLoader).
+"""Structured PDF parser protocol and backends (Docling and PyMuPDF).
 
 Design choice:
-- `docling` (default) provides high-accuracy layout analysis, two-column reading
-  order, borderless/complex table extraction (`TableFormer`), OCR via RapidOCR,
-  and figure image cropping. It defaults to CPU (`DOCLING_DEVICE=cpu`, 0 MB VRAM)
-  so embeddings/reranker/BART keep the full RTX 3050 4 GB VRAM budget.
+- `docling` (default) provides layout analysis, two-column reading order,
+  borderless/complex table extraction (`TableFormer`), opt-in RapidOCR (ONNX),
+  and figure cropping. Defaults to CPU (`DOCLING_DEVICE=cpu`, 0 MB VRAM) with
+  `DOCLING_ENABLE_OCR=False` for born-digital research PDFs.
 - `pymupdf` provides a fast zero-model CPU fallback with table + image extraction.
-- `legacy` wraps `PyPDFLoader` for backward compatibility.
 """
 
 from __future__ import annotations
@@ -18,9 +17,10 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Protocol, Tuple
 
-from langchain_community.document_loaders import PyPDFLoader
-
 from src.research_intelligence_system.config.settings import settings
+from src.research_intelligence_system.constants import MAX_PDF_PAGES
+from src.research_intelligence_system.domain.schemas import classify_section
+from src.research_intelligence_system.utils.custom_exception import CustomException
 from src.research_intelligence_system.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -36,19 +36,9 @@ _REF_INLINE_SPLIT_RE = re.compile(
 _CAPTION_RE = re.compile(r"^\s*(fig(?:ure)?\.?|table)\s+\d+[:.\-]?\s*", re.IGNORECASE)
 _FIGURE_CAPTION_RE = re.compile(r"^\s*fig(?:ure)?\.?\s+\d+[:.\-]?\s*", re.IGNORECASE)
 _TABLE_CAPTION_RE = re.compile(r"^\s*table\s+\d+[:.\-]?\s*", re.IGNORECASE)
-_MIN_FIGURE_DIM = 80
+_MIN_FIGURE_DIM = 120
 _MATH_SYMBOL_RE = re.compile(r"[=∑∫∏√±×÷≤≥≠≈∈∉∀∃λμσθαβγδ∇∂]|\\[a-zA-Z]+")
 _MULTI_WS_RE = re.compile(r"[ \t]+")
-
-_SECTION_PATTERNS: Dict[str, re.Pattern] = {
-    "abstract": re.compile(r"\babstract\b", re.I),
-    "introduction": re.compile(r"\bintroduction\b", re.I),
-    "methodology": re.compile(r"\b(method(ology)?|approach|framework)\b", re.I),
-    "results": re.compile(r"\b(results?|experiments?|evaluation|findings?)\b", re.I),
-    "discussion": re.compile(r"\bdiscussion\b", re.I),
-    "conclusion": re.compile(r"\b(conclusion|future\s+work|limitations?)\b", re.I),
-    "references": re.compile(r"\b(references|bibliography|works\s+cited)\b", re.I),
-}
 
 
 @dataclass
@@ -84,6 +74,7 @@ class ParsedFigure:
     width: int = 0
     height: int = 0
     image_bytes: Optional[bytes] = None
+    image_ext: str = "png"
     image_path: str = ""
     ocr_text: str = ""
 
@@ -105,11 +96,27 @@ class PdfParser(Protocol):
     def parse(self, pdf_path: str) -> ParsedDocument: ...
 
 
+def check_pdf_page_limit(pdf_path: str, max_pages: int = MAX_PDF_PAGES) -> int:
+    """Validate page count cheaply with PyMuPDF before running heavy Docling layout analysis."""
+    import pymupdf
+
+    with pymupdf.open(pdf_path) as doc:
+        page_count = int(doc.page_count)
+    if page_count <= 0:
+        raise CustomException("PDF contains no pages.")
+    if page_count > max_pages:
+        raise CustomException(f"PDF has {page_count} pages, exceeding limit of {max_pages}.")
+    return page_count
+
+
+def _escape_md_cell(cell: Any) -> str:
+    txt = _MULTI_WS_RE.sub(" ", str(cell or "").replace("\n", " ")).strip()
+    return txt.replace("|", r"\|")
+
+
 def table_to_markdown(rows: List[List[str]]) -> str:
-    """Convert structured table rows into clean Markdown table text."""
-    cleaned_rows = [
-        [_MULTI_WS_RE.sub(" ", str(c or "").replace("\n", " ")).strip() for c in r] for r in rows
-    ]
+    """Convert structured table rows into clean Markdown table text with escaped pipes."""
+    cleaned_rows = [[_escape_md_cell(c) for c in r] for r in rows]
     cleaned_rows = [r for r in cleaned_rows if any(cell for cell in r)]
     if not cleaned_rows:
         return ""
@@ -122,11 +129,8 @@ def table_to_markdown(rows: List[List[str]]) -> str:
 
 
 def _detect_section_label(text: str, current: str) -> str:
-    head = text[:200].lower()
-    for label, pat in _SECTION_PATTERNS.items():
-        if pat.search(head):
-            return label
-    return current
+    detected = classify_section(text[:200])
+    return detected if detected != "body" else current
 
 
 def _is_equation_text(text: str) -> bool:
@@ -152,30 +156,42 @@ def _rect_overlaps(
     return inter / area_a >= 0.5
 
 
-def _match_nearest_figure_caption(
-    page: Any,
-    img_bbox: Tuple[float, float, float, float],
+def _match_nearest_caption(
+    blocks: List[Dict[str, Any]],
+    target_bbox: Tuple[float, float, float, float],
+    caption_re: re.Pattern[str],
     fallback: str,
 ) -> str:
-    """Find the closest `Figure X: ...` caption block below or near an image bbox."""
+    """Find the closest caption block (above or below) to a figure or table bbox."""
     best_dist = float("inf")
     best_text = ""
-    ix0, iy0, ix1, iy1 = img_bbox
-    im_cx = (ix0 + ix1) / 2.0
-    for blk in page.get_text("blocks"):
-        if len(blk) < 5:
+    tx0, ty0, tx1, ty1 = target_bbox
+    tcx = (tx0 + tx1) / 2.0
+    for blk in blocks:
+        txt = " ".join(str(blk.get("text") or "").split()).strip()
+        if not caption_re.match(txt):
             continue
-        txt = " ".join(str(blk[4] or "").split()).strip()
-        if not _FIGURE_CAPTION_RE.match(txt):
-            continue
-        bx0, by0, bx1, by1 = float(blk[0]), float(blk[1]), float(blk[2]), float(blk[3])
-        vert_gap = abs(by0 - iy1) if by0 >= iy0 else abs(iy0 - by1)
-        horiz_gap = abs(((bx0 + bx1) / 2.0) - im_cx)
+        bx0, by0, bx1, by1 = blk["bbox"]
+        vert_gap = abs(by0 - ty1) if by0 >= ty0 else abs(ty0 - by1)
+        horiz_gap = abs(((bx0 + bx1) / 2.0) - tcx)
         dist = vert_gap + 0.35 * horiz_gap
         if dist < best_dist:
             best_dist = dist
             best_text = txt[:400]
     return best_text or fallback
+
+
+def _match_nearest_figure_caption(
+    page: Any,
+    img_bbox: Tuple[float, float, float, float],
+    fallback: str,
+) -> str:
+    raw_blocks = [
+        {"bbox": (float(b[0]), float(b[1]), float(b[2]), float(b[3])), "text": str(b[4] or "")}
+        for b in page.get_text("blocks")
+        if len(b) >= 5
+    ]
+    return _match_nearest_caption(raw_blocks, img_bbox, _FIGURE_CAPTION_RE, fallback)
 
 
 def extract_figures_from_pdf(
@@ -195,7 +211,8 @@ def extract_figures_from_pdf(
                     continue
                 try:
                     extracted = doc.extract_image(xref)
-                except Exception:
+                except Exception as exc:
+                    logger.debug(f"[PYMUPDF] extract_image failed p={page_idx} xref={xref}: {exc}")
                     continue
                 if not extracted or not extracted.get("image"):
                     continue
@@ -206,14 +223,18 @@ def extract_figures_from_pdf(
                 seen_xrefs.add(xref)
                 raw_bytes = extracted["image"]
                 ext = str(extracted.get("ext") or "png").lower()
+                out_ext = "png"
                 if ext != "png":
                     try:
                         pix = pymupdf.Pixmap(raw_bytes)
                         if pix.n - pix.alpha > 3:
                             pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
                         raw_bytes = pix.tobytes("png")
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug(
+                            f"[PYMUPDF] PNG conversion failed p={page_idx} ext={ext}: {exc}"
+                        )
+                        out_ext = ext if ext in ("jpeg", "jpg", "webp") else "bin"
                 rects = page.get_image_rects(xref)
                 bbox = (
                     (rects[0].x0, rects[0].y0, rects[0].x1, rects[0].y1)
@@ -230,34 +251,33 @@ def extract_figures_from_pdf(
                         width=w,
                         height=h,
                         image_bytes=raw_bytes,
+                        image_ext=out_ext,
                     )
                 )
     return figures
 
 
 def _order_two_column_blocks(
-    items: List[Dict],
+    items: List[Dict[str, Any]],
     page_width: float,
-) -> List[Dict]:
-    """Order blocks top-to-bottom within detected left/right columns, keeping wide banners and trailing references in flow."""
+) -> List[Dict[str, Any]]:
+    """Order blocks top-to-bottom within mutually exclusive left/right columns."""
     if len(items) < 2 or page_width <= 0:
         return sorted(items, key=lambda b: (b["bbox"][1], b["bbox"][0]))
 
-    # Keep a trailing References/Bibliography heading (and everything below it) after both columns
     ref_blocks = [
         b
         for b in items
         if b.get("kind") == "text"
         and _REF_HEADING_RE.match((b.get("text") or "").splitlines()[0].strip())
     ]
-    trailing: List[Dict] = []
+    trailing: List[Dict[str, Any]] = []
     main_items = items
     if ref_blocks:
         ref_y = min(b["bbox"][1] for b in ref_blocks)
         mid = page_width / 2.0
-        # Only treat as full-width bottom section when blocks above span both columns
         has_above_right = any(
-            b["bbox"][1] < ref_y and b["bbox"][0] >= mid - page_width * 0.06 for b in items
+            b["bbox"][1] < ref_y and ((b["bbox"][0] + b["bbox"][2]) / 2.0) >= mid for b in items
         )
         if has_above_right:
             trailing = sorted(
@@ -270,104 +290,33 @@ def _order_two_column_blocks(
         return sorted(main_items, key=lambda b: (b["bbox"][1], b["bbox"][0])) + trailing
 
     mid = page_width / 2.0
-    left = [b for b in main_items if b["bbox"][2] <= mid + page_width * 0.06]
-    right = [b for b in main_items if b["bbox"][0] >= mid - page_width * 0.06]
-    wide = [b for b in main_items if b not in left and b not in right]
+    margin = page_width * 0.06
+    left: List[Dict[str, Any]] = []
+    right: List[Dict[str, Any]] = []
+    wide: List[Dict[str, Any]] = []
 
-    # Treat as two-column only when both sides carry meaningful content
+    # Mutually exclusive assignment using block center + span width (fixes H-18 duplicate blocks)
+    for b in main_items:
+        x0, _y0, x1, _y1 = b["bbox"]
+        spans_center = x0 < (mid - margin) and x1 > (mid + margin)
+        if spans_center:
+            wide.append(b)
+        elif (x0 + x1) / 2.0 < mid:
+            left.append(b)
+        else:
+            right.append(b)
+
     if len(left) >= 2 and len(right) >= 2:
         min_col_y = min(x["bbox"][1] for x in left + right)
-        top_wide = sorted(
-            [b for b in wide if b["bbox"][1] < min_col_y],
-            key=lambda b: b["bbox"][1],
-        )
+        top_wide = sorted([b for b in wide if b["bbox"][1] < min_col_y], key=lambda b: b["bbox"][1])
         other_wide = sorted(
-            [b for b in wide if b not in top_wide],
-            key=lambda b: b["bbox"][1],
+            [b for b in wide if b["bbox"][1] >= min_col_y], key=lambda b: b["bbox"][1]
         )
         left_sorted = sorted(left, key=lambda b: (b["bbox"][1], b["bbox"][0]))
         right_sorted = sorted(right, key=lambda b: (b["bbox"][1], b["bbox"][0]))
         return top_wide + left_sorted + right_sorted + other_wide + trailing
 
     return sorted(main_items, key=lambda b: (b["bbox"][1], b["bbox"][0])) + trailing
-
-
-class LegacyParser:
-    """Backward-compatible wrapper around PyPDFLoader that preserves references_raw."""
-
-    name = "legacy"
-
-    def parse(self, pdf_path: str) -> ParsedDocument:
-        raw_docs = PyPDFLoader(pdf_path).load()
-        pages: List[ParsedPage] = []
-        ref_parts: List[str] = []
-        current_section = "body"
-        in_refs = False
-
-        for doc in raw_docs:
-            page_idx = int((doc.metadata or {}).get("page", len(pages)))
-            raw_text = doc.page_content or ""
-            blocks: List[ParsedBlock] = []
-
-            if in_refs:
-                ref_parts.append(raw_text.strip())
-                blocks.append(
-                    ParsedBlock(
-                        block_type="reference",
-                        text=raw_text.strip(),
-                        page=page_idx,
-                        section="references",
-                        raw_text=raw_text,
-                    )
-                )
-            else:
-                match = _REF_INLINE_SPLIT_RE.search(raw_text)
-                if match:
-                    body = raw_text[: match.start()].strip()
-                    tail = match.group(2).strip()
-                    if body:
-                        current_section = _detect_section_label(body, current_section)
-                        blocks.append(
-                            ParsedBlock(
-                                block_type="paragraph",
-                                text=body,
-                                page=page_idx,
-                                section=current_section,
-                                raw_text=body,
-                            )
-                        )
-                    if tail:
-                        ref_parts.append(tail)
-                        blocks.append(
-                            ParsedBlock(
-                                block_type="reference",
-                                text=tail,
-                                page=page_idx,
-                                section="references",
-                                raw_text=tail,
-                            )
-                        )
-                    in_refs = True
-                elif raw_text.strip():
-                    current_section = _detect_section_label(raw_text, current_section)
-                    blocks.append(
-                        ParsedBlock(
-                            block_type="paragraph",
-                            text=raw_text.strip(),
-                            page=page_idx,
-                            section=current_section,
-                            raw_text=raw_text,
-                        )
-                    )
-
-            pages.append(ParsedPage(page=page_idx, blocks=blocks, raw_text=raw_text))
-
-        return ParsedDocument(
-            pages=pages,
-            tables=[],
-            references_raw="\n\n".join(p for p in ref_parts if p),
-            parser_name=self.name,
-        )
 
 
 class PyMuPDFParser:
@@ -377,6 +326,8 @@ class PyMuPDFParser:
 
     def parse(self, pdf_path: str) -> ParsedDocument:
         import pymupdf
+
+        check_pdf_page_limit(pdf_path)
 
         pages: List[ParsedPage] = []
         tables: List[ParsedTable] = []
@@ -389,8 +340,7 @@ class PyMuPDFParser:
                 page_width = float(page.rect.width or 612.0)
                 page_raw = page.get_text("text") or ""
 
-                # 1. Extract tables first so we can avoid double-indexing their cell text
-                table_items: List[Dict] = []
+                table_items: List[Dict[str, Any]] = []
                 table_bboxes: List[Tuple[float, float, float, float]] = []
                 try:
                     found = page.find_tables()
@@ -399,21 +349,22 @@ class PyMuPDFParser:
                         md = table_to_markdown(rows)
                         if not md:
                             continue
-                        bbox = tuple(float(v) for v in tbl.bbox)
+                        bx0, by0, bx1, by1 = (float(v) for v in tbl.bbox[:4])
+                        bbox: Tuple[float, float, float, float] = (bx0, by0, bx1, by1)
                         table_bboxes.append(bbox)
                         table_items.append({"kind": "table", "bbox": bbox, "rows": rows, "md": md})
                 except Exception as exc:
                     logger.debug(f"[PYMUPDF] table detection skipped p={page_idx}: {exc}")
 
-                # 2. Extract text blocks with font sizes for heading detection
                 text_dict = page.get_text("dict")
-                raw_text_blocks: List[Dict] = []
+                raw_text_blocks: List[Dict[str, Any]] = []
                 font_sizes: List[float] = []
 
                 for blk in text_dict.get("blocks", []):
-                    if blk.get("type") != 0:  # text blocks only
+                    if blk.get("type") != 0:
                         continue
-                    bbox = tuple(float(v) for v in blk.get("bbox", (0, 0, 0, 0)))
+                    rb = blk.get("bbox", (0, 0, 0, 0))
+                    bbox = (float(rb[0]), float(rb[1]), float(rb[2]), float(rb[3]))
                     if any(_rect_overlaps(bbox, tb) for tb in table_bboxes):
                         continue
                     lines_text: List[str] = []
@@ -450,19 +401,23 @@ class PyMuPDFParser:
                 ordered = _order_two_column_blocks(raw_text_blocks + table_items, page_width)
 
                 page_blocks: List[ParsedBlock] = []
-                pending_table_caption = ""
 
                 for item in ordered:
                     if item["kind"] == "table":
-                        caption = pending_table_caption or f"Table on page {page_idx + 1}"
-                        pending_table_caption = ""
-                        tbl_obj = ParsedTable(
-                            page=page_idx,
-                            caption=caption,
-                            rows=item["rows"],
-                            markdown=item["md"],
+                        caption = _match_nearest_caption(
+                            raw_text_blocks,
+                            item["bbox"],
+                            _TABLE_CAPTION_RE,
+                            fallback=f"Table on page {page_idx + 1}",
                         )
-                        tables.append(tbl_obj)
+                        tables.append(
+                            ParsedTable(
+                                page=page_idx,
+                                caption=caption,
+                                rows=item["rows"],
+                                markdown=item["md"],
+                            )
+                        )
                         if not in_refs:
                             page_blocks.append(
                                 ParsedBlock(
@@ -503,7 +458,6 @@ class PyMuPDFParser:
                         )
                         continue
 
-                    # Inline reference split inside a single block
                     ref_match = _REF_INLINE_SPLIT_RE.search(txt)
                     if ref_match:
                         body = txt[: ref_match.start()].strip()
@@ -533,10 +487,7 @@ class PyMuPDFParser:
                         current_section = "references"
                         continue
 
-                    # Caption classification
                     if _CAPTION_RE.match(first_line):
-                        if _TABLE_CAPTION_RE.match(first_line):
-                            pending_table_caption = first_line
                         page_blocks.append(
                             ParsedBlock(
                                 block_type="figure_caption",
@@ -549,7 +500,6 @@ class PyMuPDFParser:
                         )
                         continue
 
-                    # Heading classification (larger font or short bold heading)
                     is_heading = len(txt) <= 120 and (
                         item["max_size"] >= body_font * 1.15
                         or (
@@ -569,7 +519,6 @@ class PyMuPDFParser:
                         )
                         continue
 
-                    # Equation classification
                     if _is_equation_text(txt):
                         page_blocks.append(
                             ParsedBlock(
@@ -582,7 +531,6 @@ class PyMuPDFParser:
                         )
                         continue
 
-                    # Regular paragraph
                     page_blocks.append(
                         ParsedBlock(
                             block_type="paragraph",
@@ -595,9 +543,7 @@ class PyMuPDFParser:
 
                 pages.append(ParsedPage(page=page_idx, blocks=page_blocks, raw_text=page_raw))
 
-        figures = (
-            extract_figures_from_pdf(pdf_path) if getattr(settings, "EXTRACT_FIGURES", True) else []
-        )
+        figures = extract_figures_from_pdf(pdf_path) if settings.EXTRACT_FIGURES else []
         return ParsedDocument(
             pages=pages,
             tables=tables,
@@ -611,6 +557,48 @@ _DOCLING_LOCK = threading.Lock()
 _DOCLING_CONVERTER: Any = None
 
 
+def _build_docling_pipeline_options(
+    enable_ocr: Optional[bool] = None,
+    device: Optional[str] = None,
+    extract_figures: Optional[bool] = None,
+) -> Any:
+    """Build CPU-friendly Docling PdfPipelineOptions with opt-in RapidOCR (onnxruntime)."""
+    from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
+    from docling.datamodel.pipeline_options import (
+        PdfPipelineOptions,
+        RapidOcrOptions,
+        TableFormerMode,
+    )
+
+    device_cfg = (
+        str(device if device is not None else (getattr(settings, "DOCLING_DEVICE", "cpu") or "cpu"))
+        .strip()
+        .lower()
+    )
+    accel_device = AcceleratorDevice.CUDA if device_cfg == "cuda" else AcceleratorDevice.CPU
+    do_ocr = bool(
+        enable_ocr if enable_ocr is not None else getattr(settings, "DOCLING_ENABLE_OCR", False)
+    )
+    gen_figs = bool(
+        extract_figures
+        if extract_figures is not None
+        else getattr(settings, "EXTRACT_FIGURES", True)
+    )
+
+    pipeline_opts = PdfPipelineOptions(
+        do_ocr=do_ocr,
+        do_table_structure=True,
+        generate_picture_images=gen_figs,
+        do_picture_description=False,
+    )
+    if do_ocr:
+        pipeline_opts.ocr_options = RapidOcrOptions(backend="onnxruntime")
+    tbl_opts: Any = pipeline_opts.table_structure_options
+    tbl_opts.mode = TableFormerMode.ACCURATE
+    pipeline_opts.accelerator_options = AcceleratorOptions(device=accel_device)
+    return pipeline_opts
+
+
 def _get_docling_converter() -> Any:
     """Build a singleton CPU-friendly Docling DocumentConverter lazily."""
     global _DOCLING_CONVERTER
@@ -619,22 +607,10 @@ def _get_docling_converter() -> Any:
     with _DOCLING_LOCK:
         if _DOCLING_CONVERTER is not None:
             return _DOCLING_CONVERTER
-        from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
         from docling.datamodel.base_models import InputFormat
-        from docling.datamodel.pipeline_options import PdfPipelineOptions, TableFormerMode
         from docling.document_converter import DocumentConverter, PdfFormatOption
 
-        device_cfg = str(getattr(settings, "DOCLING_DEVICE", "cpu") or "cpu").strip().lower()
-        accel_device = AcceleratorDevice.CUDA if device_cfg == "cuda" else AcceleratorDevice.CPU
-        pipeline_opts = PdfPipelineOptions(
-            do_ocr=bool(getattr(settings, "DOCLING_ENABLE_OCR", True)),
-            do_table_structure=True,
-            generate_picture_images=bool(getattr(settings, "EXTRACT_FIGURES", True)),
-            do_picture_description=False,
-        )
-        pipeline_opts.table_structure_options.mode = TableFormerMode.ACCURATE
-        pipeline_opts.accelerator_options = AcceleratorOptions(device=accel_device)
-
+        pipeline_opts = _build_docling_pipeline_options()
         _DOCLING_CONVERTER = DocumentConverter(
             format_options={
                 InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline_opts),
@@ -644,7 +620,7 @@ def _get_docling_converter() -> Any:
 
 
 class DoclingParser:
-    """High-accuracy layout, table, OCR, and figure parser backed by Docling."""
+    """High-accuracy layout, table, opt-in OCR, and figure parser backed by Docling."""
 
     name = "docling"
 
@@ -656,6 +632,8 @@ class DoclingParser:
             TableItem,
             TitleItem,
         )
+
+        check_pdf_page_limit(pdf_path)
 
         converter = _get_docling_converter()
         result = converter.convert(pdf_path)
@@ -705,18 +683,20 @@ class DoclingParser:
                         [str(v) for v in row] for row in df.values.tolist()
                     ]
                     md = table_to_markdown(rows)
-                except Exception:
+                except Exception as exc:
+                    logger.debug(f"[DOCLING] dataframe export failed p={page_idx}: {exc}")
                     try:
                         md = str(item.export_to_markdown(doc=dl_doc) or "").strip()
-                    except Exception:
+                    except Exception as exc2:
+                        logger.warning(f"[DOCLING] table export failed p={page_idx}: {exc2}")
                         md = ""
                 if not md:
                     continue
                 caption = ""
                 try:
                     caption = str(item.caption_text(doc=dl_doc) or "").strip()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug(f"[DOCLING] table caption skipped p={page_idx}: {exc}")
                 caption = caption or f"Table on page {page_idx + 1}"
                 tables.append(ParsedTable(page=page_idx, caption=caption, rows=rows, markdown=md))
                 if not in_refs:
@@ -738,8 +718,8 @@ class DoclingParser:
                 caption = ""
                 try:
                     caption = str(item.caption_text(doc=dl_doc) or "").strip()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug(f"[DOCLING] picture caption skipped p={page_idx}: {exc}")
                 caption = caption or f"Figure on page {page_idx + 1}"
                 img_bytes: Optional[bytes] = None
                 w, h = 0, 0
@@ -749,20 +729,24 @@ class DoclingParser:
                         if pil_img is not None:
                             w, h = pil_img.size
                             if w >= _MIN_FIGURE_DIM and h >= _MIN_FIGURE_DIM:
+                                if pil_img.mode not in ("RGB", "RGBA"):
+                                    pil_img = pil_img.convert("RGB")
                                 buf = io.BytesIO()
                                 pil_img.save(buf, format="PNG")
                                 img_bytes = buf.getvalue()
                     except Exception as exc:
                         logger.debug(f"[DOCLING] figure crop skipped p={page_idx}: {exc}")
-                figures.append(
-                    ParsedFigure(
-                        page=page_idx,
-                        caption=caption,
-                        width=w,
-                        height=h,
-                        image_bytes=img_bytes,
+                if img_bytes is not None or (caption and not caption.startswith("Figure on page ")):
+                    figures.append(
+                        ParsedFigure(
+                            page=page_idx,
+                            caption=caption,
+                            width=w,
+                            height=h,
+                            image_bytes=img_bytes,
+                            image_ext="png",
+                        )
                     )
-                )
                 if not in_refs and caption:
                     pages_map.setdefault(page_idx, []).append(
                         ParsedBlock(
@@ -818,14 +802,13 @@ class DoclingParser:
                 )
                 page_raw_parts.setdefault(page_idx, []).append(txt)
 
-        # Backfill embedded raster figures if Docling yielded none with image bytes
         if extract_figs and not any(f.image_bytes for f in figures):
             try:
                 fallback_figs = extract_figures_from_pdf(pdf_path)
                 if fallback_figs:
                     figures = fallback_figs
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(f"[DOCLING] fallback figure extraction failed: {exc}")
 
         pages = [
             ParsedPage(
@@ -845,10 +828,8 @@ class DoclingParser:
 
 
 def get_pdf_parser(backend: Optional[str] = None) -> PdfParser:
-    """Instantiate configured PDF parser backend (`docling`, `pymupdf`, or `legacy`)."""
+    """Instantiate configured PDF parser backend (`docling` or `pymupdf`)."""
     choice = (backend or getattr(settings, "PDF_PARSER", "docling") or "docling").strip().lower()
-    if choice == "legacy":
-        return LegacyParser()
     if choice == "pymupdf":
         return PyMuPDFParser()
     if choice == "docling":

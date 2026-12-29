@@ -1,9 +1,7 @@
-"""styles.py — Global CSS + HTML templates"""
+"""Global CSS + HTML templates (offline-safe system font stack, zero CDN imports)."""
 
 GLOBAL_CSS = """
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=DM+Sans:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap');
-
 :root {
     --bg-primary:    #0a0a0f;
     --bg-secondary:  #111118;
@@ -24,10 +22,9 @@ GLOBAL_CSS = """
     --radius-lg:     16px;
 }
 
-/* ── Base ─────────────────────────────────────────────────────────── */
 html, body, [data-testid="stAppViewContainer"] {
     background: var(--bg-primary) !important;
-    font-family: 'DM Sans', sans-serif;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
     color: var(--text-primary);
 }
 
@@ -36,13 +33,11 @@ html, body, [data-testid="stAppViewContainer"] {
     border-right: 1px solid var(--border);
 }
 
-/* ── Headings ─────────────────────────────────────────────────────── */
 h1, h2, h3, h4 {
-    font-family: 'Space Mono', monospace !important;
+    font-family: 'Cascadia Mono', 'Consolas', ui-monospace, monospace !important;
     letter-spacing: -0.02em;
 }
 
-/* ── Metrics ──────────────────────────────────────────────────────── */
 [data-testid="metric-container"] {
     background: var(--bg-card);
     border: 1px solid var(--border);
@@ -56,18 +51,16 @@ h1, h2, h3, h4 {
     text-transform: uppercase;
 }
 [data-testid="metric-container"] [data-testid="stMetricValue"] {
-    font-family: 'Space Mono', monospace !important;
+    font-family: 'Cascadia Mono', 'Consolas', ui-monospace, monospace !important;
     font-size: 1.5rem !important;
     color: var(--text-primary) !important;
 }
 
-/* ── Buttons ──────────────────────────────────────────────────────── */
 .stButton > button {
     background: var(--bg-card) !important;
     border: 1px solid var(--border) !important;
     color: var(--text-primary) !important;
     border-radius: var(--radius) !important;
-    font-family: 'DM Sans', sans-serif !important;
     font-weight: 500 !important;
     transition: all 0.18s ease !important;
 }
@@ -88,7 +81,6 @@ h1, h2, h3, h4 {
     border-color: var(--accent-dim) !important;
 }
 
-/* ── Expanders ────────────────────────────────────────────────────── */
 [data-testid="stExpander"] {
     background: var(--bg-card) !important;
     border: 1px solid var(--border) !important;
@@ -97,7 +89,6 @@ h1, h2, h3, h4 {
     overflow: hidden;
 }
 [data-testid="stExpander"] summary {
-    font-family: 'DM Sans', sans-serif !important;
     font-weight: 600 !important;
     font-size: 0.9rem !important;
     padding: 14px 18px !important;
@@ -107,7 +98,6 @@ h1, h2, h3, h4 {
     background: var(--bg-hover) !important;
 }
 
-/* ── Chat messages ────────────────────────────────────────────────── */
 [data-testid="stChatMessage"] {
     background: var(--bg-card) !important;
     border: 1px solid var(--border) !important;
@@ -116,7 +106,6 @@ h1, h2, h3, h4 {
     padding: 4px 8px !important;
 }
 
-/* ── Input ────────────────────────────────────────────────────────── */
 [data-testid="stChatInput"] {
     background: var(--bg-card) !important;
     border: 1px solid var(--border-accent) !important;
@@ -130,9 +119,7 @@ h1, h2, h3, h4 {
     color: var(--text-primary) !important;
 }
 
-/* ── Tabs ─────────────────────────────────────────────────────────── */
 [data-testid="stTabs"] button {
-    font-family: 'DM Sans', sans-serif !important;
     font-weight: 500 !important;
 }
 [data-testid="stTabs"] button[aria-selected="true"] {
@@ -140,13 +127,11 @@ h1, h2, h3, h4 {
     border-bottom-color: var(--accent) !important;
 }
 
-/* ── Dataframe ────────────────────────────────────────────────────── */
 [data-testid="stDataFrame"] {
     border: 1px solid var(--border) !important;
     border-radius: var(--radius) !important;
 }
 
-/* ── Custom components ────────────────────────────────────────────── */
 .entity-tag {
     display: inline-block;
     background: rgba(99,102,241,0.12);
@@ -157,7 +142,6 @@ h1, h2, h3, h4 {
     font-size: 0.78rem;
     font-weight: 500;
     margin: 2px 3px;
-    font-family: 'DM Sans', sans-serif;
 }
 
 .gap-item {
@@ -180,7 +164,7 @@ h1, h2, h3, h4 {
 }
 
 .paper-title {
-    font-family: 'Space Mono', monospace;
+    font-family: 'Cascadia Mono', 'Consolas', ui-monospace, monospace;
     font-size: 1.05rem;
     font-weight: 700;
     color: var(--text-primary);
@@ -202,11 +186,6 @@ h1, h2, h3, h4 {
     font-size: 0.9rem;
 }
 
-.badge-success { color: var(--success); }
-.badge-warning { color: var(--warning); }
-.badge-danger  { color: var(--danger);  }
-
-/* ── Thinking animation ───────────────────────────────────────────── */
 @keyframes thinking-dot {
     0%, 80%, 100% { transform: scale(0.6); opacity: 0.4; }
     40%           { transform: scale(1.0); opacity: 1.0; }
@@ -231,19 +210,16 @@ h1, h2, h3, h4 {
 .thinking-dots span:nth-child(2) { animation-delay: 0.2s; }
 .thinking-dots span:nth-child(3) { animation-delay: 0.4s; }
 
-/* ── Scrollbar ────────────────────────────────────────────────────── */
 ::-webkit-scrollbar { width: 5px; }
 ::-webkit-scrollbar-track { background: var(--bg-primary); }
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
 
-/* ── Progress bar ─────────────────────────────────────────────────── */
 .stProgress > div > div {
     background: var(--accent) !important;
     border-radius: 4px;
 }
 
-/* ── Alerts ───────────────────────────────────────────────────────── */
 [data-testid="stAlert"] {
     border-radius: var(--radius) !important;
     border: 1px solid var(--border) !important;

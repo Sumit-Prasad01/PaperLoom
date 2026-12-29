@@ -1,14 +1,4 @@
-"""End-to-end smoke test for AMARIS API.
-
-Flow:
-1. Check /health
-2. Register (or reuse) smoke-test user and log in
-3. Create chat
-4. Upload sample PDF and wait for ingestion ready
-5. Trigger analysis and wait for completion
-6. Fetch analysis output
-7. Ask one QA question
-"""
+"""End-to-end smoke test for AMARIS PDF-only local Ollama API."""
 
 from __future__ import annotations
 
@@ -104,7 +94,7 @@ def run_smoke(
         print("[3/8] Creating chat ...")
         chat_resp = session.post(
             f"{base_url}/chats",
-            json={"title": "Smoke Test Chat", "llm_id": llm_id, "allow_search": False},
+            json={"title": "Smoke Test Chat", "llm_id": llm_id},
             timeout=15,
         )
         if chat_resp.status_code != 201:
@@ -133,7 +123,6 @@ def run_smoke(
                 label=f"ingest-{idx}",
             )
 
-        # Verify duplicate upload detection returns 409
         with pdf_paths[0].open("rb") as f:
             dup = session.post(
                 f"{base_url}/chats/{chat_id}/upload",
@@ -172,9 +161,8 @@ def run_smoke(
             json={
                 "message": "What model and dataset are evaluated in this paper?",
                 "llm_id": llm_id,
-                "allow_search": False,
             },
-            timeout=60,
+            timeout=120,
         )
         if qa.status_code != 200:
             _fail(f"QA failed: HTTP {qa.status_code} {qa.text}")
@@ -187,8 +175,8 @@ def run_smoke(
         if cleanup and chat_id:
             try:
                 session.delete(f"{base_url}/chats/{chat_id}", timeout=10)
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"[SMOKE WARN] cleanup delete failed: {exc}", file=sys.stderr)
 
 
 def main() -> None:
@@ -196,24 +184,13 @@ def main() -> None:
     parser.add_argument(
         "--base-url",
         default=os.getenv("BACKEND_ORIGIN_URL", "http://127.0.0.1:8000/api/v1"),
-        help="API base URL including /api/v1",
     )
-    parser.add_argument(
-        "--pdf",
-        type=Path,
-        default=Path("tests/fixtures/sample_paper.pdf"),
-        help="Path to primary sample PDF fixture",
-    )
-    parser.add_argument(
-        "--second-pdf",
-        type=Path,
-        default=None,
-        help="Optional second PDF fixture for multi-paper smoke testing",
-    )
+    parser.add_argument("--pdf", type=Path, default=Path("tests/fixtures/sample_paper.pdf"))
+    parser.add_argument("--second-pdf", type=Path, default=None)
     parser.add_argument("--email", default="smoke_test@example.com")
     parser.add_argument("--username", default="smoke_tester")
     parser.add_argument("--password", default="SmokeTestPass123!")
-    parser.add_argument("--llm-id", default="llama-3.1-8b-instant")
+    parser.add_argument("--llm-id", default="qwen3.5:4b")
     parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument("--cleanup", action="store_true")
     args = parser.parse_args()

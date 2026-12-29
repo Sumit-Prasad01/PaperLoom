@@ -1,22 +1,25 @@
-"""auth_ui.py — Login and Register pages"""
+"""Login and Register views routed cleanly through `api_client` (no URL `?sid=` leaks)."""
 
 from __future__ import annotations
-import requests
+
 import streamlit as st
+
+from frontend import state
+from frontend.api_client import api_request
 
 
 def render_login_page(backend: str) -> None:
     st.markdown(
         """
     <div style='text-align:center;padding:60px 0 40px'>
-        <div style='font-family:Space Mono,monospace;font-size:2.2rem;
+        <div style='font-family:monospace;font-size:2.2rem;
                     font-weight:700;letter-spacing:-0.04em;
                     background:linear-gradient(135deg,#6366f1,#a5b4fc);
                     -webkit-background-clip:text;-webkit-text-fill-color:transparent'>
             Research AI
         </div>
         <div style='color:#8888aa;font-size:0.9rem;margin-top:8px'>
-            Multi-Agent Scientific Paper Intelligence System
+            Local PDF Multi-Agent Research Intelligence System
         </div>
     </div>
     """,
@@ -35,24 +38,30 @@ def render_login_page(backend: str) -> None:
             )
             st.markdown("<div style='height:4px'></div>", unsafe_allow_html=True)
             if st.button("Sign In", type="primary", use_container_width=True, key="btn_login"):
-                try:
-                    r = requests.post(
-                        f"{backend}/auth/login",
-                        json={"email": email, "password": password},
-                        timeout=10,
-                    )
-                except requests.RequestException as exc:
-                    st.error(f"Connection error: {exc}")
-                    r = None
+                r = api_request(
+                    backend,
+                    "post",
+                    "/auth/login",
+                    json={"email": email.strip(), "password": password},
+                    include_auth=False,
+                    timeout=10.0,
+                )
                 if r is not None and r.status_code == 200:
                     data = r.json()
-                    st.session_state.token = data["access_token"]
-                    st.session_state.refresh_token = data.get("refresh_token")
-                    st.session_state.user = email
-                    st.query_params["sid"] = data["session_id"]
+                    user_info = data.get("user") if isinstance(data.get("user"), dict) else {}
+                    state.set_auth(
+                        token=data["access_token"],
+                        refresh_token=data.get("refresh_token"),
+                        user=str(user_info.get("username") or email.strip()),
+                        user_id=str(user_info.get("id") or ""),
+                    )
                     st.rerun()
                 elif r is not None:
-                    st.error("Invalid credentials — please try again.")
+                    try:
+                        detail = r.json().get("detail", "Invalid credentials — please try again.")
+                    except ValueError:
+                        detail = "Invalid credentials — please try again."
+                    st.error(detail)
 
         with tab_reg:
             st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
@@ -63,15 +72,18 @@ def render_login_page(backend: str) -> None:
             )
             st.markdown("<div style='height:4px'></div>", unsafe_allow_html=True)
             if st.button("Create Account", type="primary", use_container_width=True, key="btn_reg"):
-                try:
-                    r = requests.post(
-                        f"{backend}/auth/register",
-                        json={"email": r_email, "username": r_username, "password": r_password},
-                        timeout=10,
-                    )
-                except requests.RequestException as exc:
-                    st.error(f"Connection error: {exc}")
-                    r = None
+                r = api_request(
+                    backend,
+                    "post",
+                    "/auth/register",
+                    json={
+                        "email": r_email.strip(),
+                        "username": r_username.strip(),
+                        "password": r_password,
+                    },
+                    include_auth=False,
+                    timeout=10.0,
+                )
                 if r is not None and r.status_code == 201:
                     st.success("✅ Account created — sign in to continue.")
                 elif r is not None:

@@ -1,0 +1,94 @@
+{
+  "metadata": {
+    "suite": "phase17_summary_ablation",
+    "mode": "live_local_corpus",
+    "seed": 42,
+    "git_commit": "d596b8d",
+    "python": "3.12.9",
+    "timestamp_utc": "2026-12-29T12:56:43.057282+00:00",
+    "libraries": {
+      "torch": "2.15.0+cu132",
+      "transformers": "5.27.1",
+      "sentence-transformers": "6.3.0",
+      "pymupdf": "2.3",
+      "pydantic": "2.14.4"
+    },
+    "source": "artifacts/corpus/manifest.csv",
+    "paper_count": 8,
+    "paper_ids": [
+      "1802.04868",
+      "1806.06478",
+      "1808.03752",
+      "1810.12582",
+      "1811.00147",
+      "1901.09590",
+      "1902.10197",
+      "1903.03772"
+    ],
+    "exclude_abstract": true,
+    "device": "cuda"
+  },
+  "metrics": {
+    "bart_beam1": {
+      "rouge_1": 0.0,
+      "rouge_2": 0.0,
+      "rouge_l": 0.0,
+      "semantic_sim": 0.0189,
+      "faithfulness": 0.0,
+      "latency_ms": 2610.9692,
+      "peak_vram_mb": 791.2
+    },
+    "bart_beam2": {
+      "rouge_1": 0.0,
+      "rouge_2": 0.0,
+      "rouge_l": 0.0,
+      "semantic_sim": 0.0189,
+      "faithfulness": 0.0,
+      "latency_ms": 931.5731,
+      "peak_vram_mb": 789.3
+    },
+    "bart_beam4": {
+      "rouge_1": 0.0,
+      "rouge_2": 0.0,
+      "rouge_l": 0.0,
+      "semantic_sim": 0.0189,
+      "faithfulness": 0.0,
+      "latency_ms": 1040.9644,
+      "peak_vram_mb": 797.9
+    }
+  },
+  "markdown": "| Config | ROUGE-1 | ROUGE-2 | ROUGE-L | Semantic Sim | Faithfulness | Avg Latency (ms) | Peak VRAM (MB) |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| bart_beam1 | 0.000 | 0.000 | 0.000 | 0.019 | 0.000 | 2611.0 | 791.2 |\n| bart_beam2 | 0.000 | 0.000 | 0.000 | 0.019 | 0.000 | 931.6 | 789.3 |\n| bart_beam4 | 0.000 | 0.000 | 0.000 | 0.019 | 0.000 | 1041.0 | 797.9 |",
+  "structured_output_benchmark": {
+    "total_cases": 10,
+    "legacy_fail_rate": 0.6,
+    "structured_first_pass_ok": 6,
+    "structured_repaired_ok": 4,
+    "structured_final_fail_rate": 0.0,
+    "by_agent": {
+      "extraction": {
+        "total": 3,
+        "first_pass_ok": 2,
+        "repaired_ok": 1,
+        "failed": 0,
+        "first_pass_fail_rate": 0.3333,
+        "final_fail_rate": 0.0
+      },
+      "critic": {
+        "total": 3,
+        "first_pass_ok": 1,
+        "repaired_ok": 2,
+        "failed": 0,
+        "first_pass_fail_rate": 0.6667,
+        "final_fail_rate": 0.0
+      },
+      "triple_extractor": {
+        "total": 4,
+        "first_pass_ok": 3,
+        "repaired_ok": 1,
+        "failed": 0,
+        "first_pass_fail_rate": 0.25,
+        "final_fail_rate": 0.0
+      }
+    }
+  }
+}

@@ -7,7 +7,6 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from langchain_core.documents import Document
-from rank_bm25 import BM25Okapi
 
 from evaluation.datasets import load_jsonl
 from evaluation.metrics import (
@@ -18,13 +17,14 @@ from evaluation.metrics import (
     ndcg_at_k,
     recall_at_k,
 )
-from src.research_intelligence_system.constants import (
-    DENSE_FETCH_K,
-    FINAL_TOP_K,
-    HF_MODEL_NAME,
-    MODEL_NAME,
+from src.research_intelligence_system.config.settings import settings
+from src.research_intelligence_system.constants import DENSE_FETCH_K, FINAL_TOP_K
+from src.research_intelligence_system.rag.reranker import get_reranker
+from src.research_intelligence_system.rag.retriever import _BM25Index, _rrf_fuse
+from src.research_intelligence_system.rag.vector_store import (
+    active_embedding_dim,
+    active_embedding_model,
 )
-from src.research_intelligence_system.rag.retriever import _rrf_fuse
 from tests.fakes import FakeCrossEncoder, FakeEmbeddings
 
 
@@ -37,18 +37,20 @@ def _cosine(a: List[float], b: List[float]) -> float:
 
 def _get_embedder(mode: str):
     if mode == "fake":
-        return FakeEmbeddings(), "FakeEmbeddings(384d)"
+        dim = active_embedding_dim()
+        return FakeEmbeddings(dim=dim), f"FakeEmbeddings({dim}d)"
     from src.research_intelligence_system.rag.vector_store import _store
 
-    return _store.embeddings, HF_MODEL_NAME
+    return _store.embeddings, active_embedding_model()
 
 
 def _get_reranker(mode: str):
     if mode == "fake":
         return FakeCrossEncoder(), "FakeCrossEncoder(overlap)"
-    from src.research_intelligence_system.rag.reranker import _Reranker
-
-    return _Reranker.get(), MODEL_NAME
+    reranker = get_reranker()
+    if reranker is None:
+        raise RuntimeError(f"Reranker unavailable: {settings.RERANKER_MODEL_NAME}")
+    return reranker, settings.RERANKER_MODEL_NAME
 
 
 async def run_retrieval_eval(
@@ -57,7 +59,6 @@ async def run_retrieval_eval(
     top_k: int = FINAL_TOP_K,
     seed: int = 42,
 ) -> Dict[str, Any]:
-    """Run retrieval ablations across 5 strategies and compute Recall@k, MRR, nDCG@k."""
     papers = load_jsonl("papers.jsonl")
     questions = load_jsonl("qa_benchmark.jsonl", limit=limit)
 
@@ -85,8 +86,7 @@ async def run_retrieval_eval(
 
     doc_texts = [d.page_content for d in docs]
     doc_vecs = embedder.embed_documents(doc_texts)
-    tokenized_corpus = [txt.lower().split() for txt in doc_texts]
-    bm25 = BM25Okapi(tokenized_corpus)
+    bm25_idx = _BM25Index(docs)
 
     strategies = (
         "dense",
@@ -105,7 +105,7 @@ async def run_retrieval_eval(
         rel_chunks = set(q["relevant_chunk_ids"])
         rel_pages = {str(pg) for pg in q["relevant_pages"]}
         q_vec = embedder.embed_query(query)
-        q_toks = query.lower().split()
+        q_toks = set(query.lower().split())
 
         t_dense0 = time.perf_counter()
         dense_scored = sorted(
@@ -116,11 +116,7 @@ async def run_retrieval_eval(
         dense_ms = (time.perf_counter() - t_dense0) * 1000.0
 
         t_bm250 = time.perf_counter()
-        bm25_scores = bm25.get_scores(q_toks)
-        bm25_idx = sorted(range(len(docs)), key=lambda i: bm25_scores[i], reverse=True)[
-            :DENSE_FETCH_K
-        ]
-        bm25_docs = [docs[i] for i in bm25_idx]
+        bm25_docs = bm25_idx.search(query, k=DENSE_FETCH_K)
         bm25_ms = (time.perf_counter() - t_bm250) * 1000.0
 
         t_rrf0 = time.perf_counter()
@@ -142,9 +138,7 @@ async def run_retrieval_eval(
             reranked = []
         rerank_ms = rrf_ms + (time.perf_counter() - t_rerank0) * 1000.0
 
-        # Graph context boosts candidates whose paper graph entities overlap query tokens
         t_graph0 = time.perf_counter()
-        q_words = set(q_toks)
         graph_boosted = []
         for rank, d in enumerate(reranked):
             pid = d.metadata["paper_id"]
@@ -155,7 +149,7 @@ async def run_retrieval_eval(
                 for field in ("subject", "relation", "object")
                 for w in str(tr.get(field, "")).lower().split()
             }
-            boost = 0.25 if (q_words & triple_words) else 0.0
+            boost = 0.25 if (q_toks & triple_words) else 0.0
             graph_boosted.append((d, (len(reranked) - rank) / max(1, len(reranked)) + boost))
         graph_ranked = [d for d, _ in sorted(graph_boosted, key=lambda x: x[1], reverse=True)]
         graph_ms = rerank_ms + (time.perf_counter() - t_graph0) * 1000.0

@@ -1,219 +1,132 @@
-"""Cost and latency evaluation runner measuring per-stage timings and token usage."""
+"""Cost and stage-latency runner benchmarking `pipeline.stages` end-to-end."""
 
 from __future__ import annotations
 
-import uuid
-from types import SimpleNamespace
+import time
 from typing import Any, Dict, List, Optional
 
 from evaluation.datasets import load_jsonl
 from evaluation.metrics import build_provenance_metadata, format_markdown_table, mean
-from src.research_intelligence_system.agents import (
-    comparison_agent,
-    critic_agent,
-    extraction_agent,
-    gap_detection_agent,
-    hallucination_detector,
-    literature_review_agent,
-    orchestrator_agent,
-    summarizer_agent,
+from src.research_intelligence_system.config.settings import settings
+from src.research_intelligence_system.domain.schemas import (
+    CriticEvaluation,
+    ExtractedEntities,
+    GapInterpretationOutput,
+    KnowledgeTriple,
+    ResearchGapItem,
+    TripleListOutput,
 )
-from src.research_intelligence_system.knowledge_graph import triple_extractor
-from tests.fakes import FakeCrossEncoder, FakeLLM
+from src.research_intelligence_system.infra.ollama_client import ChatMessage, ollama_client
+from src.research_intelligence_system.pipeline import stages
+from src.research_intelligence_system.rag import verifier
+from src.research_intelligence_system.utils.observability import begin_stage_usage, end_stage_usage
+from tests.fakes import FakeCrossEncoder
 
 
 async def run_cost_eval(
     mode: str = "fake",
     limit: Optional[int] = 2,
-    llm_id: str = "openrouter/free",
+    llm_id: Optional[str] = None,
     seed: int = 42,
 ) -> Dict[str, Any]:
-    """Run OrchestratorAgent instrumentation to capture per-stage latency and OpenRouter tokens."""
     papers = load_jsonl("papers.jsonl", limit=limit or 2)
+    model = llm_id or settings.OLLAMA_MODEL
     stage_records: List[Dict[str, Any]] = []
 
-    async def _async_val(val: Any) -> Any:
-        return val
+    orig_chat = ollama_client.chat
+    orig_struct = ollama_client.structured_chat
+    orig_score_pairs = verifier.score_pairs
 
-    # Save originals to restore cleanly
-    orig = {
-        "create_run": orchestrator_agent.create_analysis_run,
-        "finish_run": orchestrator_agent.finish_analysis_run,
-        "create_stage": orchestrator_agent.create_stage_run,
-        "finish_stage": orchestrator_agent.finish_stage_run,
-        "set_status": orchestrator_agent.set_analysis_status,
-        "get_paper": orchestrator_agent.get_paper_analysis,
-        "get_papers": orchestrator_agent.get_paper_analyses,
-        "fetch_sections": orchestrator_agent._fetch_sections,
-        "save_entities": orchestrator_agent.save_entities,
-        "save_summaries": orchestrator_agent.save_summaries,
-        "save_critic": orchestrator_agent.save_critic_output,
-        "save_hall": orchestrator_agent.save_hallucination,
-        "save_triples": orchestrator_agent.save_triples,
-        "save_sim": orchestrator_agent.save_similar_papers,
-        "save_gaps": orchestrator_agent.save_gaps,
-        "save_comp": orchestrator_agent.save_comparison,
-        "save_lit": orchestrator_agent.save_literature_review,
-        "kg_build": orchestrator_agent.GraphBuilder.build,
-        "arxiv": orchestrator_agent._fetch_similar_papers,
-        "snapshot": orchestrator_agent.GraphEvolutionTracker.snapshot,
-        "ce": hallucination_detector._get_model,
-        "get_ce": hallucination_detector.get_cross_encoder,
-        "ext_llm": extraction_agent._get_llm,
-        "sum_llm": summarizer_agent._get_llm,
-        "crit_llm": critic_agent._get_llm,
-        "tr_llm": triple_extractor._get_llm,
-        "gap_llm": gap_detection_agent._get_llm,
-        "comp_llm": comparison_agent._get_llm,
-        "lit_llm": literature_review_agent._get_llm,
-        "ext_wait": extraction_agent.wait_for_llm,
-        "sum_wait": summarizer_agent.wait_for_llm,
-        "tr_wait": triple_extractor.wait_for_llm,
-        "gap_wait": gap_detection_agent.wait_for_llm,
-        "gap_edges": gap_detection_agent._compute_missing_edges_from_neo4j,
-        "crit_wait": critic_agent.sync_wait_for_llm,
-        "comp_wait": comparison_agent.sync_wait_for_llm,
-        "lit_wait": literature_review_agent.sync_wait_for_llm,
-        "bart": summarizer_agent._bart_summarize,
-        "notify": orchestrator_agent.notify_llm_complete,
-    }
+    if mode == "fake":
 
-    async def _create_stage(_db, _run_id, _cid, stage, paper_id=None):
-        sid = uuid.uuid4()
-        stage_records.append({"id": str(sid), "stage": stage, "paper_id": paper_id})
-        return SimpleNamespace(id=sid)
+        async def _fake_chat(prompt: str, **_kw: Any) -> ChatMessage:
+            return ChatMessage(
+                content="Transformer uses multi-head self-attention and achieves strong results.",
+                usage_metadata={"input_tokens": 200, "output_tokens": 80, "total_tokens": 280},
+            )
 
-    async def _finish_stage(
-        _db,
-        stage_id,
-        status,
-        duration_ms,
-        model_name=None,
-        input_tokens=None,
-        output_tokens=None,
-        total_tokens=None,
-        error=None,
-    ):
-        rec = next(r for r in stage_records if r["id"] == stage_id)
-        rec.update(
+        async def _fake_struct(prompt: str, schema: Any, **_kw: Any):
+            if schema is ExtractedEntities:
+                return ExtractedEntities(
+                    models=["Transformer"], datasets=["WMT14"], metrics=["BLEU"]
+                ), {"attempts": 1, "repaired": False}
+            if schema is CriticEvaluation:
+                return CriticEvaluation(quality_score=8.0, is_complete=True), {
+                    "attempts": 1,
+                    "repaired": False,
+                }
+            if schema is TripleListOutput:
+                return TripleListOutput(
+                    triples=[
+                        KnowledgeTriple(
+                            subject="Transformer",
+                            relation="EVALUATED_ON",
+                            object="WMT14",
+                            confidence=0.9,
+                        )
+                    ]
+                ), {"attempts": 1, "repaired": False}
+            if schema is GapInterpretationOutput:
+                return GapInterpretationOutput(
+                    research_gaps=[
+                        ResearchGapItem(gap="Low-resource evaluation", novelty_score=7.5)
+                    ],
+                    overall_novelty_score=7.5,
+                ), {"attempts": 1, "repaired": False}
+            raise ValueError(f"Unexpected schema {schema}")
+
+        fake_ce = FakeCrossEncoder()
+        ollama_client.chat = _fake_chat  # type: ignore[method-assign]
+        ollama_client.structured_chat = _fake_struct  # type: ignore[method-assign]
+        verifier.score_pairs = lambda pairs, **_kw: [float(s) for s in fake_ce.predict(pairs)]  # type: ignore[assignment]
+
+    async def _timed(name: str, coro):
+        tok = begin_stage_usage()
+        t0 = time.perf_counter()
+        res = await coro
+        dur_ms = (time.perf_counter() - t0) * 1000.0
+        usage = end_stage_usage(tok)
+        stage_records.append(
             {
-                "status": status,
-                "duration_ms": float(duration_ms),
-                "model_name": model_name or "local",
-                "total_tokens": int(total_tokens or 0),
+                "stage": name,
+                "duration_ms": dur_ms,
+                "total_tokens": float(usage.get("total_tokens") or 0),
             }
         )
+        return res
 
     try:
-        current_paper: Dict[str, Any] = {}
-
-        orchestrator_agent.create_analysis_run = lambda *_a: _async_val(
-            SimpleNamespace(id=uuid.uuid4())
-        )
-        orchestrator_agent.finish_analysis_run = lambda *_a, **_kw: _async_val(None)
-        orchestrator_agent.create_stage_run = _create_stage
-        orchestrator_agent.finish_stage_run = _finish_stage
-        orchestrator_agent.set_analysis_status = lambda *_a, **_kw: _async_val(None)
-        orchestrator_agent.get_paper_analysis = lambda _db, pid: _async_val(
-            SimpleNamespace(id=uuid.UUID(pid), filename=current_paper[pid]["title"] + ".pdf")
-        )
-        orchestrator_agent.get_paper_analyses = lambda *_a: _async_val([])
-        orchestrator_agent._fetch_sections = lambda _cid, pid: _async_val(
-            {ch["section"]: ch["text"] for ch in current_paper[pid]["chunks"]}
-        )
-        orchestrator_agent.save_entities = lambda *_a, **_kw: _async_val(None)
-        orchestrator_agent.save_summaries = lambda *_a, **_kw: _async_val(None)
-        orchestrator_agent.save_critic_output = lambda *_a, **_kw: _async_val(None)
-        orchestrator_agent.save_hallucination = lambda *_a, **_kw: _async_val(None)
-        orchestrator_agent.save_triples = lambda *_a, **_kw: _async_val(None)
-        orchestrator_agent.save_similar_papers = lambda *_a, **_kw: _async_val(None)
-        orchestrator_agent.save_gaps = lambda *_a, **_kw: _async_val(None)
-        orchestrator_agent.save_comparison = lambda *_a, **_kw: _async_val(None)
-        orchestrator_agent.save_literature_review = lambda *_a, **_kw: _async_val(None)
-        orchestrator_agent.GraphBuilder.build = lambda *_a, **_kw: _async_val(None)
-        orchestrator_agent._fetch_similar_papers = lambda *_a, **_kw: _async_val([])
-        orchestrator_agent.GraphEvolutionTracker.snapshot = lambda *_a, **_kw: _async_val(None)
-
-        if mode == "fake":
-            fake_llm = FakeLLM()
-            fake_ce = FakeCrossEncoder()
-            for mod in (
-                extraction_agent,
-                summarizer_agent,
-                critic_agent,
-                triple_extractor,
-                gap_detection_agent,
-                comparison_agent,
-                literature_review_agent,
-            ):
-                mod._get_llm = lambda _lid: fake_llm
-            for mod in (extraction_agent, summarizer_agent, triple_extractor, gap_detection_agent):
-                mod.wait_for_llm = lambda *_a, **_kw: _async_val(None)
-            for mod in (critic_agent, comparison_agent, literature_review_agent):
-                mod.sync_wait_for_llm = lambda *_a, **_kw: None
-            orchestrator_agent.notify_llm_complete = lambda: None
-            summarizer_agent._bart_summarize = lambda text, max_tokens, min_tokens=30: text[:150]
-            hallucination_detector._get_model = lambda: fake_ce
-            hallucination_detector.get_cross_encoder = lambda: fake_ce
-            gap_detection_agent._compute_missing_edges_from_neo4j = lambda _cid, ents: (
-                gap_detection_agent._compute_missing_edges_from_entities(ents)
-            )
-
         for p in papers:
-            pid = str(uuid.uuid4())
-            current_paper[pid] = p
-            await orchestrator_agent.OrchestratorAgent(llm_id=llm_id).run_full_analysis(
-                chat_id=str(uuid.uuid4()),
-                paper_ids=[pid],
-                db=SimpleNamespace(),
+            sections = {ch["section"]: ch["text"] for ch in p["chunks"]}
+            chunks = [{"text": ch["text"], "page": ch.get("page", 1)} for ch in p["chunks"]]
+            entities = await _timed(
+                "entity_extraction", stages.extract_entities(sections, model=model)
+            )
+            sums = await _timed(
+                "summarization", stages.summarize_paper(sections, entities, model=model)
+            )
+            await _timed(
+                "critic_and_verify",
+                stages.critique_and_refine(sums["comprehensive"], entities, chunks, model=model),
+            )
+            triples = await _timed(
+                "triple_extraction", stages.extract_triples(sections, entities, model=model)
+            )
+            await _timed("triple_filter", _wrap_sync(verifier.filter_triples, triples, chunks))
+            await _timed(
+                "gap_detection", stages.detect_paper_gaps("eval", entities, neo4j=None, model=model)
             )
     finally:
-        orchestrator_agent.create_analysis_run = orig["create_run"]
-        orchestrator_agent.finish_analysis_run = orig["finish_run"]
-        orchestrator_agent.create_stage_run = orig["create_stage"]
-        orchestrator_agent.finish_stage_run = orig["finish_stage"]
-        orchestrator_agent.set_analysis_status = orig["set_status"]
-        orchestrator_agent.get_paper_analysis = orig["get_paper"]
-        orchestrator_agent.get_paper_analyses = orig["get_papers"]
-        orchestrator_agent._fetch_sections = orig["fetch_sections"]
-        orchestrator_agent.save_entities = orig["save_entities"]
-        orchestrator_agent.save_summaries = orig["save_summaries"]
-        orchestrator_agent.save_critic_output = orig["save_critic"]
-        orchestrator_agent.save_hallucination = orig["save_hall"]
-        orchestrator_agent.save_triples = orig["save_triples"]
-        orchestrator_agent.save_similar_papers = orig["save_sim"]
-        orchestrator_agent.save_gaps = orig["save_gaps"]
-        orchestrator_agent.save_comparison = orig["save_comp"]
-        orchestrator_agent.save_literature_review = orig["save_lit"]
-        orchestrator_agent.GraphBuilder.build = orig["kg_build"]
-        orchestrator_agent._fetch_similar_papers = orig["arxiv"]
-        orchestrator_agent.GraphEvolutionTracker.snapshot = orig["snapshot"]
-        hallucination_detector._get_model = orig["ce"]
-        hallucination_detector.get_cross_encoder = orig["get_ce"]
-        extraction_agent._get_llm = orig["ext_llm"]
-        summarizer_agent._get_llm = orig["sum_llm"]
-        critic_agent._get_llm = orig["crit_llm"]
-        triple_extractor._get_llm = orig["tr_llm"]
-        gap_detection_agent._get_llm = orig["gap_llm"]
-        comparison_agent._get_llm = orig["comp_llm"]
-        literature_review_agent._get_llm = orig["lit_llm"]
-        extraction_agent.wait_for_llm = orig["ext_wait"]
-        summarizer_agent.wait_for_llm = orig["sum_wait"]
-        triple_extractor.wait_for_llm = orig["tr_wait"]
-        gap_detection_agent.wait_for_llm = orig["gap_wait"]
-        gap_detection_agent._compute_missing_edges_from_neo4j = orig["gap_edges"]
-        critic_agent.sync_wait_for_llm = orig["crit_wait"]
-        comparison_agent.sync_wait_for_llm = orig["comp_wait"]
-        literature_review_agent.sync_wait_for_llm = orig["lit_wait"]
-        summarizer_agent._bart_summarize = orig["bart"]
-        orchestrator_agent.notify_llm_complete = orig["notify"]
+        ollama_client.chat = orig_chat  # type: ignore[method-assign]
+        ollama_client.structured_chat = orig_struct  # type: ignore[method-assign]
+        verifier.score_pairs = orig_score_pairs  # type: ignore[assignment]
 
     grouped: Dict[str, Dict[str, List[float]]] = {}
     for rec in stage_records:
         st = rec["stage"]
         grouped.setdefault(st, {"duration_ms": [], "total_tokens": []})
-        grouped[st]["duration_ms"].append(rec.get("duration_ms", 0.0))
-        grouped[st]["total_tokens"].append(float(rec.get("total_tokens", 0)))
+        grouped[st]["duration_ms"].append(rec["duration_ms"])
+        grouped[st]["total_tokens"].append(rec["total_tokens"])
 
     agg: Dict[str, Dict[str, float]] = {}
     rows = []
@@ -223,14 +136,19 @@ async def run_cost_eval(
         agg[stage_name] = {"avg_duration_ms": d_ms, "avg_tokens": toks}
         rows.append([stage_name, f"{d_ms:.2f}", f"{toks:.1f}"])
 
-    table_md = format_markdown_table(["Stage", "Avg Duration (ms)", "Avg OpenRouter Tokens"], rows)
     return {
         "metadata": build_provenance_metadata(
             suite="cost",
             mode=mode,
             seed=seed,
-            extra={"llm_id": llm_id, "paper_count": len(papers)},
+            extra={"llm_id": model, "paper_count": len(papers)},
         ),
         "metrics": agg,
-        "markdown": table_md,
+        "markdown": format_markdown_table(
+            ["Stage", "Avg Duration (ms)", "Avg Ollama Tokens"], rows
+        ),
     }
+
+
+async def _wrap_sync(fn, *args):
+    return fn(*args)

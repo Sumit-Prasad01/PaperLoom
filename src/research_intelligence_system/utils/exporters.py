@@ -1,14 +1,14 @@
-"""
-exporters.py — BibTeX, RIS, Markdown, DOCX, LaTeX bibliography exporters and
-pure-Python Zotero CSV/BibTeX import parsers.
-"""
+"""BibTeX, RIS, Markdown, DOCX, LaTeX bibliography exporters and BibTeX/CSV importers."""
 
 from __future__ import annotations
 
 import csv
 import io
 import re
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Set
+
+from src.research_intelligence_system.utils.text_utils import clean_paper_title
 
 _LATEX_SPECIAL = (
     ("\\", r"\textbackslash{}"),
@@ -22,17 +22,12 @@ _LATEX_SPECIAL = (
     ("~", r"\textasciitilde{}"),
     ("^", r"\textasciicircum{}"),
 )
-_HASH_PREFIX_RE = re.compile(r"^[a-f0-9]{32}_")
-_PDF_EXT_RE = re.compile(r"\.pdf$", re.IGNORECASE)
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
-_BIB_ENTRY_RE = re.compile(r"@\w+\s*\{\s*([^,]+),([\s\S]*?)\n\s*\}", re.MULTILINE)
-_BIB_FIELD_RE = re.compile(r"(\w+)\s*=\s*(?:\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}|\"([^\"]*)\"|(\d+))")
+_BIB_FIELD_NAME_RE = re.compile(r"\s*(\w+)\s*=\s*")
 
 
-def _clean_title(raw: str) -> str:
-    txt = _HASH_PREFIX_RE.sub("", raw or "")
-    txt = _PDF_EXT_RE.sub("", txt)
-    return txt.replace("_", " ").strip() or "Untitled Paper"
+def _clean_ris(val: Any) -> str:
+    return str(val or "").replace("\r", " ").replace("\n", " ").strip()
 
 
 def escape_latex(text: str) -> str:
@@ -43,7 +38,10 @@ def escape_latex(text: str) -> str:
 
 
 def _escape_bib(text: str) -> str:
-    return str(text or "").replace("{", "").replace("}", "").replace("\n", " ").strip()
+    cleaned = str(text or "").replace("\r", " ").replace("\n", " ")
+    cleaned = cleaned.replace("\\", r"\\").replace("%", r"\%").replace('"', r"\"")
+    cleaned = cleaned.replace("{", "").replace("}", "")
+    return cleaned.strip()
 
 
 def _make_citekey(entry: Dict[str, Any], used: Set[str]) -> str:
@@ -71,7 +69,7 @@ def collect_bibliographic_entries(
     include_related: bool = True,
     include_resolved_refs: bool = True,
 ) -> List[Dict[str, Any]]:
-    """Collect deduplicated bibliographic records across uploaded, related, and resolved refs."""
+    """Collect deduplicated bibliographic records across uploaded papers and local references."""
     entries: List[Dict[str, Any]] = []
     seen: Set[str] = set()
 
@@ -108,7 +106,7 @@ def collect_bibliographic_entries(
         ents = p.get("entities") or {}
         _add(
             {
-                "title": ents.get("title") or _clean_title(p.get("filename", "")),
+                "title": ents.get("title") or clean_paper_title(p.get("filename", "")),
                 "authors": ents.get("authors") or [],
                 "year": ents.get("year") or "",
                 "doi": ents.get("doi") or "",
@@ -122,7 +120,7 @@ def collect_bibliographic_entries(
                 _add(rel, default_source="related")
         if include_resolved_refs:
             for ref in p.get("references") or []:
-                if ref.get("resolved"):
+                if ref.get("title"):
                     _add(ref, default_source="reference")
 
     return entries
@@ -134,7 +132,7 @@ def build_bibtex(
     include_resolved_refs: bool = True,
     extra_entries: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> str:
-    """Render BibTeX (.bib) string for uploaded, related, and resolved reference papers."""
+    """Render BibTeX (.bib) string for uploaded and parsed reference papers."""
     entries = collect_bibliographic_entries(
         papers,
         include_related=include_related,
@@ -175,7 +173,7 @@ def build_ris(
     include_resolved_refs: bool = True,
     extra_entries: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> str:
-    """Render RIS format string for Zotero/Mendeley/EndNote import."""
+    """Render RIS format string with CR/LF stripped to prevent field injection."""
     entries = collect_bibliographic_entries(
         papers,
         include_related=include_related,
@@ -187,19 +185,19 @@ def build_ris(
 
     blocks: List[str] = []
     for entry in entries:
-        lines = ["TY  - JOUR", f"TI  - {entry['title']}"]
+        lines = ["TY  - JOUR", f"TI  - {_clean_ris(entry['title'])}"]
         for author in entry.get("authors") or []:
-            lines.append(f"AU  - {author}")
+            lines.append(f"AU  - {_clean_ris(author)}")
         if entry.get("year"):
-            lines.append(f"PY  - {entry['year']}")
+            lines.append(f"PY  - {_clean_ris(entry['year'])}")
         if entry.get("venue"):
-            lines.append(f"JO  - {entry['venue']}")
+            lines.append(f"JO  - {_clean_ris(entry['venue'])}")
         if entry.get("doi"):
-            lines.append(f"DO  - {entry['doi']}")
+            lines.append(f"DO  - {_clean_ris(entry['doi'])}")
         if entry.get("url"):
-            lines.append(f"UR  - {entry['url']}")
+            lines.append(f"UR  - {_clean_ris(entry['url'])}")
         elif entry.get("arxiv_id"):
-            lines.append(f"UR  - https://arxiv.org/abs/{entry['arxiv_id']}")
+            lines.append(f"UR  - https://arxiv.org/abs/{_clean_ris(entry['arxiv_id'])}")
         lines.append("ER  - ")
         blocks.append("\n".join(lines))
 
@@ -213,6 +211,7 @@ def build_lit_review_markdown(lit: Dict[str, Any]) -> str:
         "# Literature Review",
         "",
         f"**Overall Quality:** {float(lit.get('overall_quality') or 0.0):.1f}/10",
+        f"**Exported (UTC):** {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
         "",
     ]
     if themes:
@@ -223,7 +222,9 @@ def build_lit_review_markdown(lit: Dict[str, Any]) -> str:
     if lit.get("review_text"):
         lines.extend(["## Synthesis", "", str(lit["review_text"]).strip(), ""])
     if lit.get("research_gaps_summary"):
-        lines.extend(["## Research Gaps Summary", "", str(lit["research_gaps_summary"]).strip(), ""])
+        lines.extend(
+            ["## Research Gaps Summary", "", str(lit["research_gaps_summary"]).strip(), ""]
+        )
     if lit.get("future_directions"):
         lines.extend(["## Future Directions", "", str(lit["future_directions"]).strip(), ""])
     bib = lit.get("bibliography") or []
@@ -242,6 +243,9 @@ def build_lit_review_docx(lit: Dict[str, Any]) -> bytes:
     doc = Document()
     doc.add_heading("Literature Review", level=0)
     doc.add_paragraph(f"Overall Quality: {float(lit.get('overall_quality') or 0.0):.1f}/10")
+    doc.add_paragraph(
+        f"Exported (UTC): {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}"
+    )
 
     themes = [t if isinstance(t, str) else t.get("gap", str(t)) for t in (lit.get("themes") or [])]
     if themes:
@@ -279,12 +283,13 @@ def build_lit_review_docx(lit: Dict[str, Any]) -> bytes:
 def build_lit_review_latex(lit: Dict[str, Any], bib_stem: str = "references") -> str:
     """Render literature review as a self-contained LaTeX document paired with a .bib file."""
     themes = [t if isinstance(t, str) else t.get("gap", str(t)) for t in (lit.get("themes") or [])]
+    utc_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     lines = [
         r"\documentclass[11pt]{article}",
         r"\usepackage[utf8]{inputenc}",
         r"\usepackage[hidelinks]{hyperref}",
         r"\title{AMARIS Literature Review}",
-        r"\date{\today}",
+        rf"\date{{{utc_date}}}",
         r"\begin{document}",
         r"\maketitle",
         "",
@@ -343,22 +348,97 @@ def build_lit_review_latex(lit: Dict[str, Any], bib_stem: str = "references") ->
     return "\n".join(lines) + "\n"
 
 
-# ── Zotero import parsers (CSV & BibTeX) ──────────────────────────────────────
+def _iter_bibtex_entries(text: str) -> List[str]:
+    """Brace-counting BibTeX entry extractor handling arbitrary nesting & indentation (M-21)."""
+    entries: List[str] = []
+    n = len(text)
+    pos = 0
+    while pos < n:
+        at = text.find("@", pos)
+        if at == -1:
+            break
+        brace = text.find("{", at + 1)
+        if brace == -1:
+            break
+        depth = 0
+        i = brace
+        while i < n:
+            ch = text[i]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    entries.append(text[brace + 1 : i])
+                    pos = i + 1
+                    break
+            i += 1
+        else:
+            break
+    return entries
+
+
+def _parse_bibtex_fields(body: str) -> Dict[str, str]:
+    comma = body.find(",")
+    if comma == -1:
+        return {}
+    fields: Dict[str, str] = {}
+    i = comma + 1
+    n = len(body)
+    while i < n:
+        m = _BIB_FIELD_NAME_RE.match(body, i)
+        if not m:
+            i += 1
+            continue
+        name = m.group(1).lower()
+        i = m.end()
+        if i >= n:
+            break
+        ch = body[i]
+        if ch == "{":
+            depth = 0
+            start = i + 1
+            while i < n:
+                if body[i] == "{":
+                    depth += 1
+                elif body[i] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        val = body[start:i]
+                        i += 1
+                        break
+                i += 1
+            else:
+                val = body[start:]
+        elif ch == '"':
+            start = i + 1
+            i += 1
+            while i < n and not (body[i] == '"' and body[i - 1] != "\\"):
+                i += 1
+            val = body[start:i]
+            i += 1
+        else:
+            start = i
+            while i < n and body[i] not in ",\n\r}":
+                i += 1
+            val = body[start:i]
+        fields[name] = re.sub(r"\s+", " ", val).strip(" {}")
+        while i < n and body[i] in " \t\r\n,":
+            i += 1
+    return fields
+
+
 def parse_zotero_bibtex(text: str) -> List[Dict[str, Any]]:
-    """Parse Zotero-exported BibTeX entries into AMARIS related-paper dicts."""
+    """Parse BibTeX entries using brace-counting scanner."""
     items: List[Dict[str, Any]] = []
-    for _key, body in _BIB_ENTRY_RE.findall(text or ""):
-        fields: Dict[str, str] = {}
-        for m in _BIB_FIELD_RE.finditer(body):
-            name = m.group(1).lower()
-            val = m.group(2) or m.group(3) or m.group(4) or ""
-            fields[name] = re.sub(r"\s+", " ", val).strip(" {}")
+    for entry_body in _iter_bibtex_entries(text or ""):
+        fields = _parse_bibtex_fields(entry_body)
         title = fields.get("title", "").strip()
         if not title:
             continue
         authors = [a.strip() for a in fields.get("author", "").split(" and ") if a.strip()]
         year_raw = fields.get("year", "")
-        year = int(year_raw) if year_raw.isdigit() else ""
+        year: Any = int(year_raw) if year_raw.isdigit() else ""
         items.append(
             {
                 "title": title,
@@ -369,16 +449,16 @@ def parse_zotero_bibtex(text: str) -> List[Dict[str, Any]]:
                 "venue": fields.get("journal") or fields.get("booktitle") or "",
                 "url": fields.get("url", ""),
                 "abstract": fields.get("abstract", "")[:600],
-                "source": "zotero",
-                "sources": ["zotero"],
-                "why_suggested": "imported from Zotero BibTeX",
+                "source": "bibtex",
+                "sources": ["bibtex"],
+                "why_suggested": "imported from BibTeX",
             }
         )
     return items
 
 
 def parse_zotero_csv(text: str) -> List[Dict[str, Any]]:
-    """Parse Zotero-exported CSV rows into AMARIS related-paper dicts."""
+    """Parse bibliographic CSV rows."""
     items: List[Dict[str, Any]] = []
     reader = csv.DictReader(io.StringIO(text or ""))
     for row in reader:
@@ -389,7 +469,7 @@ def parse_zotero_csv(text: str) -> List[Dict[str, Any]]:
         raw_auth = norm.get("author") or norm.get("authors") or ""
         authors = [a.strip() for a in re.split(r";|\band\b", raw_auth) if a.strip()]
         year_raw = norm.get("publication year") or norm.get("year") or ""
-        year = int(year_raw[:4]) if year_raw[:4].isdigit() else ""
+        year: Any = int(year_raw[:4]) if year_raw[:4].isdigit() else ""
         items.append(
             {
                 "title": title,
@@ -400,9 +480,9 @@ def parse_zotero_csv(text: str) -> List[Dict[str, Any]]:
                 "venue": norm.get("publication title") or norm.get("venue") or "",
                 "url": norm.get("url", ""),
                 "abstract": norm.get("abstract note", norm.get("abstract", ""))[:600],
-                "source": "zotero",
-                "sources": ["zotero"],
-                "why_suggested": "imported from Zotero CSV",
+                "source": "csv",
+                "sources": ["csv"],
+                "why_suggested": "imported from CSV",
             }
         )
     return items

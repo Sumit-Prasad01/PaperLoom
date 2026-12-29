@@ -17,6 +17,13 @@ paper_id_var: ContextVar[Optional[str]] = ContextVar("paper_id", default=None)
 _stage_usage_var: ContextVar[Optional[Dict[str, Any]]] = ContextVar("stage_usage", default=None)
 
 
+def _safe_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value) if value is not None else default
+    except (TypeError, ValueError):
+        return default
+
+
 def get_log_context() -> Dict[str, str]:
     """Return active non-empty correlation IDs (never PII/secrets)."""
     ctx: Dict[str, str] = {}
@@ -46,9 +53,12 @@ def begin_stage_usage() -> Token[Optional[Dict[str, Any]]]:
 
 
 def end_stage_usage(token: Token[Optional[Dict[str, Any]]]) -> Dict[str, Any]:
-    """Read accumulated usage for the current stage and reset the contextvar."""
+    """Read accumulated usage for the current stage and reset the contextvar safely."""
     data = _stage_usage_var.get() or {}
-    _stage_usage_var.reset(token)
+    try:
+        _stage_usage_var.reset(token)
+    except ValueError:
+        _stage_usage_var.set(None)
     if not data.get("has_usage") and not data.get("model_name"):
         return {
             "model_name": None,
@@ -80,9 +90,9 @@ def record_llm_usage(model_name: str, response: Any) -> None:
 
     usage = getattr(response, "usage_metadata", None)
     if isinstance(usage, dict):
-        inp = int(usage.get("input_tokens") or 0)
-        out = int(usage.get("output_tokens") or 0)
-        tot = int(usage.get("total_tokens") or (inp + out))
+        inp = _safe_int(usage.get("input_tokens"))
+        out = _safe_int(usage.get("output_tokens"))
+        tot = _safe_int(usage.get("total_tokens"), inp + out)
         bucket["input_tokens"] += inp
         bucket["output_tokens"] += out
         bucket["total_tokens"] += tot
@@ -92,9 +102,9 @@ def record_llm_usage(model_name: str, response: Any) -> None:
     if isinstance(resp_meta, dict):
         tok = resp_meta.get("token_usage") or resp_meta.get("usage")
         if isinstance(tok, dict):
-            inp = int(tok.get("prompt_tokens") or tok.get("input_tokens") or 0)
-            out = int(tok.get("completion_tokens") or tok.get("output_tokens") or 0)
-            tot = int(tok.get("total_tokens") or (inp + out))
+            inp = _safe_int(tok.get("prompt_tokens") or tok.get("input_tokens"))
+            out = _safe_int(tok.get("completion_tokens") or tok.get("output_tokens"))
+            tot = _safe_int(tok.get("total_tokens"), inp + out)
             bucket["input_tokens"] += inp
             bucket["output_tokens"] += out
             bucket["total_tokens"] += tot

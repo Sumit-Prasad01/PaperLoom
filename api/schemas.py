@@ -1,46 +1,48 @@
-from pydantic import BaseModel, EmailStr, Field
+"""Bounded Pydantic v2 API request/response schemas (PDF-only local Ollama)."""
+
+from __future__ import annotations
+
 from typing import List, Optional
 
+from pydantic import BaseModel, EmailStr, Field
 
-# ── Schemas ───────────────────────────────────────────────────────────────────
+from src.research_intelligence_system.config.settings import settings
+
+
 class RegisterRequest(BaseModel):
     email: EmailStr
-    username: str
-    password: str
+    username: str = Field(..., min_length=2, max_length=64)
+    password: str = Field(..., min_length=1, max_length=128)
 
 
 class LoginRequest(BaseModel):
     email: EmailStr
-    password: str
+    password: str = Field(..., min_length=1, max_length=128)
 
 
 class RefreshRequest(BaseModel):
-    refresh_token: str
+    refresh_token: Optional[str] = Field(default=None, max_length=2048)
 
 
 class LogoutRequest(BaseModel):
-    refresh_token: Optional[str] = None
+    refresh_token: Optional[str] = Field(default=None, max_length=2048)
 
 
 class ChatCreateRequest(BaseModel):
-    title: str = "New Chat"
-    llm_id: str = "openrouter/free"
-    allow_search: bool = False
+    title: str = Field(default="New Chat", max_length=255)
+    llm_id: str = Field(default_factory=lambda: settings.OLLAMA_MODEL, max_length=100)
 
 
 class ChatMessageRequest(BaseModel):
-    message: str
-    llm_id: str = "openrouter/free"
-    allow_search: bool = False
+    message: str = Field(..., min_length=1, max_length=4000)
+    llm_id: str = Field(default_factory=lambda: settings.OLLAMA_MODEL, max_length=100)
 
 
 class ChatUpdateRequest(BaseModel):
-    title: Optional[str] = None
-    llm_id: Optional[str] = None
-    allow_search: Optional[bool] = None
+    title: Optional[str] = Field(default=None, max_length=255)
+    llm_id: Optional[str] = Field(default=None, max_length=100)
 
 
-# ── Graph & Evolution Schemas ─────────────────────────────────────────────────
 class GraphNode(BaseModel):
     id: str
     name: str

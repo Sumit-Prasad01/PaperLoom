@@ -1,16 +1,23 @@
+"""Local cross-encoder reranker (`BAAI/bge-reranker-v2-m3` fp16 via ResourceCoordinator).
+
+Fixes:
+- Single shared accessor used by both retrieval AND faithfulness verification.
+- SHA-256 cache key hashes ALL candidate docs (not just `docs[:5]`).
+- Never skips scoring or fabricates `score=1.0` when `len(docs) <= top_k`.
+- GPU-serialized via `ResourceCoordinator` with safe OOM retry + device tracking.
+"""
+
 from __future__ import annotations
 
 import hashlib
 import threading
 import time
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from sentence_transformers import CrossEncoder
-
-from src.research_intelligence_system.constants import BATCH_SIZE, MODEL_NAME
-from src.research_intelligence_system.ml.model_manager import (
+from src.research_intelligence_system.config.settings import settings
+from src.research_intelligence_system.infra.resources import (
     Priority,
-    model_manager,
+    coordinator,
     restore_order,
     run_with_oom_retry,
     sort_by_length_batches,
@@ -20,105 +27,156 @@ from src.research_intelligence_system.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-_CACHE_TTL = 120  # 2 min rerank cache
+_MODEL_KEY = "reranker"
+_CACHE_TTL = 120.0
 _MAX_CACHE_SIZE = 256
-
-# rerank cache: key → ([(orig_idx, text, score)], timestamp)
 _cache: Dict[str, Tuple[List[Tuple[int, str, float]], float]] = {}
 _cache_lock = threading.Lock()
 
 
 def _cache_key(query: str, docs: List[str], top_k: int) -> str:
-    raw = f"{query}:{','.join(docs[:5])}:{top_k}"
-    return hashlib.md5(raw.encode()).hexdigest()
+    h = hashlib.sha256()
+    h.update(f"{settings.RERANKER_MODEL_NAME}|{top_k}|{len(docs)}|".encode("utf-8"))
+    h.update((query or "").encode("utf-8"))
+    for d in docs:
+        encoded = (d or "").encode("utf-8")
+        h.update(f"|{len(encoded)}:".encode("ascii"))
+        h.update(encoded)
+    return h.hexdigest()
 
 
-def _load_reranker_model(device: str) -> CrossEncoder:
+def _load_reranker(device: str) -> Any:
     import torch
+    from sentence_transformers import CrossEncoder
 
-    kwargs = {"device": device}
+    model_name = (settings.RERANKER_MODEL_NAME or "BAAI/bge-reranker-v2-m3").strip()
+    kwargs: Dict[str, Any] = {"device": device}
     if device == "cuda":
-        kwargs["model_kwargs"] = {"torch_dtype": torch.float16}
+        kwargs["model_kwargs"] = {"dtype": torch.float16}
     try:
-        return load_with_local_fallback(CrossEncoder, MODEL_NAME, **kwargs)
+        model = load_with_local_fallback(CrossEncoder, model_name, **kwargs)
     except TypeError:
-        return load_with_local_fallback(CrossEncoder, MODEL_NAME, device=device)
+        if device == "cuda":
+            kwargs["model_kwargs"] = {"torch_dtype": torch.float16}
+        model = load_with_local_fallback(CrossEncoder, model_name, **kwargs)
+    logger.info(f"[RERANKER] loaded {model_name} on {device.upper()}")
+    return model
 
 
-class _RerankerModel:
-    _instance: CrossEncoder | None = None
-    _lock = threading.Lock()
+def _unload_reranker(model: Any) -> None:
+    inner = getattr(model, "model", None)
+    if inner is not None and hasattr(inner, "to"):
+        inner.to("cpu")
 
-    @classmethod
-    def get(cls) -> CrossEncoder:
-        if cls._instance is None:
-            with cls._lock:
-                if cls._instance is None:
-                    model_manager.register(
-                        "reranker",
-                        loader=_load_reranker_model,
-                        approx_gb=0.60,
-                        dtype="float16",
-                    )
-                    cls._instance = model_manager.get("reranker")
-        return cls._instance
+
+def get_reranker(prefer_gpu: bool = True) -> Any:
+    """Register (if needed) and return the shared `BAAI/bge-reranker-v2-m3` model."""
+    approx_gb = 1.15 if "v2-m3" in (settings.RERANKER_MODEL_NAME or "").lower() else 0.60
+    coordinator.register(
+        _MODEL_KEY,
+        loader=_load_reranker,
+        approx_gb=approx_gb,
+        policy="resident",
+        unloader=_unload_reranker,
+        dtype="float16",
+    )
+    return coordinator.get(_MODEL_KEY, prefer_gpu=prefer_gpu)
+
+
+def score_pairs(
+    pairs: List[Tuple[str, str]],
+    *,
+    priority: Priority = Priority.QA,
+    model: Optional[Any] = None,
+    batch_size: Optional[int] = None,
+) -> List[float]:
+    """Score `(query, text)` pairs in length-sorted batches on the serialized GPU lane."""
+    if not pairs:
+        return []
+    bs = max(1, int(batch_size or settings.RERANKER_BATCH_SIZE or 8))
+    order, _ = sort_by_length_batches(pairs, bs, key=lambda p: len(p[0]) + len(p[1]))
+    sorted_pairs = [pairs[i] for i in order]
+
+    def _run(target_model: Any, active_device: str) -> List[float]:
+        import torch
+
+        def _predict(batch: List[Tuple[str, str]], dev: str) -> List[float]:
+            if dev == "cpu" and active_device != "cpu":
+                inner = getattr(target_model, "model", None)
+                if inner is not None and hasattr(inner, "to"):
+                    inner.to("cpu").float()
+                if hasattr(target_model, "_target_device"):
+                    target_model._target_device = "cpu"
+                coordinator.set_device(_MODEL_KEY, "cpu")
+            with torch.inference_mode():
+                raw = target_model.predict(batch)
+            return [float(s) for s in raw]
+
+        sorted_scores = run_with_oom_retry(
+            _predict,
+            sorted_pairs,
+            batch_size=bs,
+            device=active_device,
+        )
+        return restore_order(order, sorted_scores)
+
+    if model is not None:
+        return _run(model, "cpu")
+
+    approx_gb = 1.15 if "v2-m3" in (settings.RERANKER_MODEL_NAME or "").lower() else 0.60
+    coordinator.register(
+        _MODEL_KEY,
+        loader=_load_reranker,
+        approx_gb=approx_gb,
+        policy="resident",
+        unloader=_unload_reranker,
+        dtype="float16",
+    )
+    with coordinator.acquire(_MODEL_KEY, priority=priority, release_on_exit=False) as active_model:
+        dev = coordinator.status()["models"][_MODEL_KEY]["device"]
+        return _run(active_model, dev)
 
 
 def rerank_documents_with_scores(
-    query: str, docs: List[str], top_k: int = 5
+    query: str,
+    docs: List[str],
+    top_k: int = 5,
+    *,
+    model: Optional[Any] = None,
 ) -> List[Tuple[int, str, float]]:
-    """Rerank docs and return top_k `(original_index, doc_text, score)` tuples."""
+    """Rerank ALL docs and return top-k `(orig_idx, doc_text, real_logit_score)`."""
     if not docs or top_k <= 0:
         return []
-    if len(docs) <= top_k:
-        return [(idx, d, 1.0) for idx, d in enumerate(docs)]
 
-    now = time.time()
+    now = time.monotonic()
     key = _cache_key(query, docs, top_k)
-    with _cache_lock:
-        entry = _cache.get(key)
-        if entry and now - entry[1] < _CACHE_TTL:
-            logger.debug("[RERANK CACHE HIT]")
-            return entry[0]
+    if model is None:
+        with _cache_lock:
+            entry = _cache.get(key)
+            if entry and now - entry[1] < _CACHE_TTL:
+                return list(entry[0])
 
-    model = _RerankerModel.get()
     pairs = [(query, d) for d in docs]
-    order, _ = sort_by_length_batches(pairs, BATCH_SIZE, key=lambda p: len(p[0]) + len(p[1]))
-    sorted_pairs = [pairs[i] for i in order]
-
-    def _predict(batch: List[Tuple[str, str]], active_device: str) -> List[float]:
-        import torch
-
-        if active_device == "cpu" and hasattr(model, "model"):
-            try:
-                model.model.to("cpu").float()
-            except Exception:
-                pass
-        with torch.inference_mode():
-            return [float(s) for s in model.predict(batch)]
-
-    with model_manager.semaphore.slot(priority=Priority.QA):
-        sorted_scores = run_with_oom_retry(_predict, sorted_pairs, batch_size=BATCH_SIZE)
-    scores = restore_order(order, sorted_scores)
-
+    scores = score_pairs(pairs, priority=Priority.QA, model=model)
     ranked = sorted(
-        [(idx, d, s) for idx, (d, s) in enumerate(zip(docs, scores))],
-        key=lambda x: x[2],
+        [(idx, docs[idx], scores[idx]) for idx in range(len(docs))],
+        key=lambda item: item[2],
         reverse=True,
-    )
-    result = ranked[:top_k]
+    )[:top_k]
 
-    with _cache_lock:
-        if len(_cache) >= _MAX_CACHE_SIZE:
-            expired = [k for k, (_, ts) in _cache.items() if now - ts >= _CACHE_TTL]
-            for k in expired:
-                del _cache[k]
+    if model is None:
+        with _cache_lock:
             if len(_cache) >= _MAX_CACHE_SIZE:
-                oldest = min(_cache, key=lambda k: _cache[k][1])
-                del _cache[oldest]
-        _cache[key] = (result, now)
-    return result
+                expired = [k for k, (_, ts) in _cache.items() if now - ts >= _CACHE_TTL]
+                for k in expired:
+                    del _cache[k]
+                if len(_cache) >= _MAX_CACHE_SIZE:
+                    oldest = min(_cache, key=lambda k: _cache[k][1])
+                    del _cache[oldest]
+            _cache[key] = (ranked, now)
+    return list(ranked)
 
 
-def rerank_documents(query: str, docs: List[str], top_k: int = 5) -> List[str]:
-    return [doc for _, doc, _ in rerank_documents_with_scores(query, docs, top_k=top_k)]
+def clear_rerank_cache() -> None:
+    with _cache_lock:
+        _cache.clear()

@@ -1,11 +1,8 @@
-"""
-api_client.py — Resilient Streamlit API client with timeouts, retries on
-idempotent GETs, automatic JWT refresh, uniform error toasts, session-expiry
-handling, and short-TTL Streamlit data caching.
-"""
+"""Resilient Streamlit API client with retries, auto JWT refresh, and user-scoped caches."""
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import Any, Dict, List, Optional
 
@@ -13,6 +10,8 @@ import requests
 import streamlit as st
 
 from frontend import state
+
+logger = logging.getLogger(__name__)
 
 _RETRYABLE_STATUS = frozenset({502, 503, 504})
 _DEFAULT_GET_TIMEOUT = 15.0
@@ -36,32 +35,33 @@ def _notify_error(message: str, icon: str = "⚠️") -> None:
         try:
             toast(message, icon=icon)
             return
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("toast unavailable: %s", exc)
     st.error(message)
 
 
 def refresh_access_token(backend_url: str, session: Optional[requests.Session] = None) -> bool:
     refresh_tok = state.get_refresh_token()
-    if not refresh_tok:
-        state.clear_auth(expired=True)
-        return False
     sess = session or get_http_session()
+    payload: Dict[str, Any] = {"refresh_token": refresh_tok} if refresh_tok else {}
     try:
         r = sess.post(
             f"{backend_url}/auth/refresh",
-            json={"refresh_token": refresh_tok},
+            json=payload,
             timeout=10,
         )
         if r.status_code == 200:
             data = r.json()
+            user_obj = data.get("user") if isinstance(data.get("user"), dict) else {}
             state.set_auth(
                 token=data["access_token"],
                 refresh_token=data.get("refresh_token", refresh_tok),
+                user=user_obj.get("username") if user_obj else None,
+                user_id=user_obj.get("id") if user_obj else None,
             )
             return True
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Token refresh failed: %s", exc)
     state.clear_auth(expired=True)
     return False
 
@@ -74,9 +74,9 @@ def api_request(
     retries: Optional[int] = None,
     timeout: Optional[float] = None,
     session: Optional[requests.Session] = None,
+    include_auth: bool = True,
     **kw: Any,
 ) -> Optional[requests.Response]:
-    """Send an authenticated HTTP request with retry on GET and auto token refresh."""
     meth = method.lower()
     is_get = meth == "get"
     max_retries = _GET_RETRIES if (retries is None and is_get) else int(retries or 0)
@@ -92,13 +92,14 @@ def api_request(
     refreshed = False
     for attempt in range(max_retries + 1):
         try:
+            headers = auth_headers() if include_auth else {}
             resp = getattr(sess, meth)(
                 url,
-                headers=auth_headers(),
+                headers=headers,
                 timeout=req_timeout,
                 **kw,
             )
-            if resp.status_code == 401 and not refreshed:
+            if include_auth and resp.status_code == 401 and not refreshed:
                 refreshed = True
                 if refresh_access_token(backend_url, session=sess):
                     continue
@@ -114,7 +115,7 @@ def api_request(
                 detail = ""
                 try:
                     detail = str(resp.json().get("detail") or "")
-                except Exception:
+                except ValueError:
                     detail = ""
                 _notify_error(detail or f"Server error ({resp.status_code}) on {path}")
             return resp
@@ -130,9 +131,13 @@ def api_request(
     return None
 
 
-# ── Short-TTL cached GET helpers ──────────────────────────────────────────────
 @st.cache_data(ttl=30, max_entries=16, show_spinner=False)
-def fetch_chats_cached(backend_url: str, _token: str) -> Optional[List[Dict[str, Any]]]:
+def fetch_chats_cached(
+    backend_url: str,
+    user_scope: str,
+    _token: str,
+) -> Optional[List[Dict[str, Any]]]:
+    _ = user_scope
     sess = get_http_session()
     try:
         r = sess.get(
@@ -142,15 +147,20 @@ def fetch_chats_cached(backend_url: str, _token: str) -> Optional[List[Dict[str,
         )
         if r.status_code == 200:
             return r.json()
-    except Exception:
-        pass
+        logger.warning("fetch_chats_cached HTTP %s", r.status_code)
+    except Exception as exc:
+        logger.warning("fetch_chats_cached error: %s", exc)
     return None
 
 
 @st.cache_data(ttl=60, max_entries=32, show_spinner=False)
 def fetch_analysis_cached(
-    backend_url: str, _token: str, chat_id: str
+    backend_url: str,
+    user_scope: str,
+    _token: str,
+    chat_id: str,
 ) -> Optional[Dict[str, Any]]:
+    _ = user_scope
     sess = get_http_session()
     try:
         r = sess.get(
@@ -160,20 +170,28 @@ def fetch_analysis_cached(
         )
         if r.status_code == 200:
             return r.json()
-    except Exception:
-        pass
+        logger.warning("fetch_analysis_cached HTTP %s", r.status_code)
+    except Exception as exc:
+        logger.warning("fetch_analysis_cached error: %s", exc)
     return None
 
 
 def invalidate_data_caches() -> None:
-    """Invalidate short-TTL cached reads after mutations."""
+    """Clear all short-TTL user-facing caches after mutations or logout (fixes H-20)."""
     fetch_chats_cached.clear()
     fetch_analysis_cached.clear()
     try:
-        from frontend.graph_ui import fetch_graph, fetch_graph_evolution, fetch_persistent_gaps
+        from frontend.graph_ui import fetch_evolution, fetch_graph, fetch_persistent_gaps
 
         fetch_graph.clear()
-        fetch_graph_evolution.clear()
+        fetch_evolution.clear()
         fetch_persistent_gaps.clear()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed clearing graph caches: %s", exc)
+    try:
+        from frontend.page_viewer import fetch_figure_png, fetch_page_png
+
+        fetch_page_png.clear()
+        fetch_figure_png.clear()
+    except Exception as exc:
+        logger.warning("Failed clearing page viewer caches: %s", exc)

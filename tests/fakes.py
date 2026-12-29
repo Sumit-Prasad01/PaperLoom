@@ -20,11 +20,17 @@ class FakeLLM:
 
     def __init__(self, handler: Optional[Callable[[str], str]] = None) -> None:
         self.calls: List[str] = []
+        self.call_kwargs: List[Dict[str, Any]] = []
         self._handler = handler
 
-    def invoke(self, prompt: Any) -> FakeAIMessage:
+    def invoke(
+        self,
+        prompt: Any,
+        response_format: Optional[Dict[str, Any]] = None,
+    ) -> FakeAIMessage:
         text = prompt if isinstance(prompt, str) else str(prompt)
         self.calls.append(text)
+        self.call_kwargs.append({"response_format": response_format})
         out = self._handler(text) if self._handler is not None else self._default_response(text)
         in_tok = max(1, len(text.split()))
         out_tok = max(1, len(out.split()))
@@ -177,9 +183,9 @@ class FakeLLM:
 
 
 class FakeEmbeddings:
-    """Deterministic hash-based 384-dimensional unit-normalized embeddings."""
+    """Deterministic hash-based unit-normalized embeddings (default 768d for embeddinggemma-2)."""
 
-    def __init__(self, dim: int = 384) -> None:
+    def __init__(self, dim: int = 768) -> None:
         self.dim = dim
 
     def _embed(self, text: str) -> List[float]:
@@ -253,6 +259,8 @@ class FakeRedis:
             self.ttls[key] = ex
 
     async def setex(self, key: str, ttl: int, value: str) -> None:
+        if ttl <= 0:
+            raise ValueError("invalid expire time in 'setex' command")
         self.kv[key] = value
         self.ttls[key] = ttl
 
@@ -338,9 +346,7 @@ class FakeRedis:
             del zs[m]
         return len(drop)
 
-    async def zrange(
-        self, key: str, start: int, end: int, withscores: bool = False
-    ) -> List[Any]:
+    async def zrange(self, key: str, start: int, end: int, withscores: bool = False) -> List[Any]:
         zs = self.zsets.get(key, {})
         ordered = sorted(zs.items(), key=lambda kv: kv[1])
         slice_end = None if end == -1 else end + 1

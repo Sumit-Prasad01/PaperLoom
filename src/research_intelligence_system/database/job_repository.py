@@ -1,4 +1,4 @@
-"""Repository operations for durable jobs and idempotent stage checkpoints."""
+"""Single durable job & stage checkpoint repository (replaces dual analysis_runs)."""
 
 from __future__ import annotations
 
@@ -6,119 +6,132 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from sqlalchemy import and_, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
-from src.research_intelligence_system.database.models import Job, JobStage
+from src.research_intelligence_system.database.models import Job, JobStage, PaperAnalysis
 
 
-class ConcurrentAnalysisError(ValueError):
-    """Raised when an analyze job is already queued or running for a chat."""
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 async def create_job(
     db: AsyncSession,
     chat_id: str,
     job_type: str,
-    payload: Optional[Dict[str, Any]] = None,
+    *,
     paper_id: Optional[str] = None,
+    payload: Optional[Dict[str, Any]] = None,
+    max_attempts: int = 3,
 ) -> Job:
     job = Job(
-        id=uuid.uuid4(),
-        chat_id=uuid.UUID(chat_id),
-        paper_id=uuid.UUID(paper_id) if paper_id else None,
+        chat_id=uuid.UUID(str(chat_id)),
+        paper_id=uuid.UUID(str(paper_id)) if paper_id else None,
         job_type=job_type,
         status="queued",
-        payload=payload or {},
-        attempts=0,
-        cancel_requested=False,
+        payload=dict(payload or {}),
+        max_attempts=max_attempts,
     )
     db.add(job)
-    try:
-        await db.commit()
-    except IntegrityError as exc:
-        await db.rollback()
-        if job_type == "analyze":
-            raise ConcurrentAnalysisError(
-                "An analysis job is already queued or running for this chat."
-            ) from exc
-        raise
+    await db.commit()
     await db.refresh(job)
     return job
 
 
 async def get_job(db: AsyncSession, job_id: str) -> Optional[Job]:
-    return await db.scalar(
-        select(Job).where(Job.id == uuid.UUID(job_id)).options(selectinload(Job.stages))
-    )
+    stmt = select(Job).where(Job.id == uuid.UUID(str(job_id)))
+    return (await db.execute(stmt)).scalar_one_or_none()
 
 
-async def get_active_job(db: AsyncSession, chat_id: str, job_type: str) -> Optional[Job]:
-    return await db.scalar(
+async def get_latest_job(
+    db: AsyncSession,
+    chat_id: str,
+    job_type: str,
+) -> Optional[Job]:
+    stmt = (
         select(Job)
-        .where(
-            Job.chat_id == uuid.UUID(chat_id),
-            Job.job_type == job_type,
-            Job.status.in_(["queued", "running"]),
-        )
+        .where(Job.chat_id == uuid.UUID(str(chat_id)), Job.job_type == job_type)
+        .order_by(Job.created_at.desc())
+        .limit(1)
+    )
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def get_latest_jobs_for_chats(
+    db: AsyncSession,
+    chat_ids: List[str],
+    job_type: str,
+) -> Dict[str, Job]:
+    """Fetch latest job per chat in one query (eliminates frontend N+1 polling)."""
+    if not chat_ids:
+        return {}
+    uuids = [uuid.UUID(str(c)) for c in chat_ids]
+    stmt = (
+        select(Job)
+        .where(Job.chat_id.in_(uuids), Job.job_type == job_type)
         .order_by(Job.created_at.desc())
     )
+    out: Dict[str, Job] = {}
+    for job in (await db.execute(stmt)).scalars().all():
+        cid = str(job.chat_id)
+        if cid not in out:
+            out[cid] = job
+    return out
 
 
-async def get_jobs_for_chat(
-    db: AsyncSession, chat_id: str, job_type: Optional[str] = None, limit: int = 50
+async def get_active_job(
+    db: AsyncSession,
+    chat_id: str,
+    job_type: str,
+) -> Optional[Job]:
+    stmt = (
+        select(Job)
+        .where(
+            Job.chat_id == uuid.UUID(str(chat_id)),
+            Job.job_type == job_type,
+            Job.status.in_(("queued", "running")),
+        )
+        .order_by(Job.created_at.desc())
+        .limit(1)
+    )
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def list_chat_jobs(
+    db: AsyncSession,
+    chat_id: str,
+    job_type: Optional[str] = None,
+    limit: int = 20,
 ) -> List[Job]:
-    stmt = select(Job).where(Job.chat_id == uuid.UUID(chat_id))
+    conds = [Job.chat_id == uuid.UUID(str(chat_id))]
     if job_type:
-        stmt = stmt.where(Job.job_type == job_type)
-    stmt = stmt.order_by(Job.created_at.desc()).limit(limit)
-    result = await db.execute(stmt)
-    return list(result.scalars().all())
+        conds.append(Job.job_type == job_type)
+    stmt = select(Job).where(*conds).order_by(Job.created_at.desc()).limit(limit)
+    return list((await db.execute(stmt)).scalars().all())
 
 
-async def get_latest_job(db: AsyncSession, chat_id: str, job_type: str) -> Optional[Job]:
-    return await db.scalar(
-        select(Job)
-        .where(
-            Job.chat_id == uuid.UUID(chat_id),
-            Job.job_type == job_type,
-        )
-        .options(selectinload(Job.stages))
-        .order_by(Job.created_at.desc())
-    )
-
-
-async def claim_job_running(db: AsyncSession, job_id: str, worker_id: str) -> Optional[Job]:
-    """Atomically move a queued job to running; return None if already claimed or cancelled."""
-    now = datetime.now(timezone.utc)
-    result = await db.execute(
-        update(Job)
-        .where(
-            Job.id == uuid.UUID(job_id),
-            Job.status == "queued",
-            Job.cancel_requested.is_(False),
-        )
-        .values(
-            status="running",
-            worker_id=worker_id,
-            started_at=now,
-            heartbeat_at=now,
-            attempts=Job.attempts + 1,
-        )
-    )
-    await db.commit()
-    if result.rowcount == 0:
+async def mark_job_running(db: AsyncSession, job_id: str, worker_id: str) -> Optional[Job]:
+    now = _utcnow()
+    job = await get_job(db, job_id)
+    if job is None:
         return None
-    return await get_job(db, job_id)
+    job.status = "running"  # type: ignore[assignment]
+    job.worker_id = worker_id  # type: ignore[assignment]
+    job.attempts = int(job.attempts or 0) + 1  # type: ignore[assignment]
+    job.started_at = job.started_at or now  # type: ignore[assignment]
+    job.heartbeat_at = now  # type: ignore[assignment]
+    job.error = None  # type: ignore[assignment]
+    await db.commit()
+    await db.refresh(job)
+    return job
 
 
 async def heartbeat_job(db: AsyncSession, job_id: str) -> None:
     await db.execute(
         update(Job)
-        .where(Job.id == uuid.UUID(job_id), Job.status == "running")
-        .values(heartbeat_at=datetime.now(timezone.utc))
+        .where(Job.id == uuid.UUID(str(job_id)), Job.status == "running")
+        .values(heartbeat_at=_utcnow())
     )
     await db.commit()
 
@@ -127,124 +140,184 @@ async def finish_job(
     db: AsyncSession,
     job_id: str,
     status: str,
-    error: str = "",
-    paper_id: Optional[str] = None,
+    *,
+    result: Optional[Dict[str, Any]] = None,
+    error: Optional[str] = None,
+    duration_ms: Optional[int] = None,
 ) -> None:
-    values: Dict[str, Any] = {
-        "status": status,
-        "error": error,
-        "finished_at": datetime.now(timezone.utc),
-    }
-    if paper_id:
-        values["paper_id"] = uuid.UUID(paper_id)
-    await db.execute(update(Job).where(Job.id == uuid.UUID(job_id)).values(**values))
+    now = _utcnow()
+    values: Dict[str, Any] = {"status": status, "finished_at": now, "heartbeat_at": now}
+    if result is not None:
+        values["result"] = result
+    if error is not None:
+        values["error"] = error[:4000]
+    if duration_ms is not None:
+        values["duration_ms"] = int(duration_ms)
+    await db.execute(update(Job).where(Job.id == uuid.UUID(str(job_id))).values(**values))
     await db.commit()
 
 
-async def request_job_cancel(db: AsyncSession, chat_id: str) -> Optional[Job]:
-    """Request cancellation on the active analyze job for chat_id."""
-    active = await get_active_job(db, chat_id, "analyze")
-    if not active:
-        return None
-    now = datetime.now(timezone.utc)
-    values: Dict[str, Any] = {"cancel_requested": True}
-    if active.status == "queued":
-        values["status"] = "cancelled"
-        values["error"] = "Cancelled by user before execution."
-        values["finished_at"] = now
-    await db.execute(update(Job).where(Job.id == active.id).values(**values))
+async def request_job_cancel(db: AsyncSession, job_id: str) -> bool:
+    res = await db.execute(
+        update(Job)
+        .where(Job.id == uuid.UUID(str(job_id)), Job.status.in_(("queued", "running")))
+        .values(cancel_requested=True)
+    )
     await db.commit()
-    return await get_job(db, str(active.id))
+    return bool(getattr(res, "rowcount", 0))
 
 
 async def is_job_cancelled(db: AsyncSession, job_id: str) -> bool:
-    row = await db.scalar(select(Job.cancel_requested).where(Job.id == uuid.UUID(job_id)))
-    return bool(row)
+    stmt: Any = select(Job.cancel_requested).where(Job.id == uuid.UUID(str(job_id)))
+    return bool((await db.execute(stmt)).scalar_one_or_none())
 
 
-async def create_job_stage(
+async def start_job_stage(
     db: AsyncSession,
     job_id: str,
     chat_id: str,
-    stage: str,
+    stage_name: str,
+    *,
     paper_id: Optional[str] = None,
-    status: str = "running",
-    attempts: int = 1,
-    output_pointer: Optional[str] = None,
+    fingerprint: Optional[str] = None,
 ) -> JobStage:
-    now = datetime.now(timezone.utc)
-    row = JobStage(
-        id=uuid.uuid4(),
-        job_id=uuid.UUID(job_id),
-        chat_id=uuid.UUID(chat_id),
-        paper_id=uuid.UUID(paper_id) if paper_id else None,
-        stage=stage,
-        status=status,
-        attempts=attempts,
-        output_pointer=output_pointer,
-        started_at=now,
-        finished_at=now if status in ("succeeded", "skipped", "failed") else None,
-        duration_ms=0.0 if status == "skipped" else None,
+    stage = JobStage(
+        job_id=uuid.UUID(str(job_id)),
+        chat_id=uuid.UUID(str(chat_id)),
+        paper_id=uuid.UUID(str(paper_id)) if paper_id else None,
+        stage_name=stage_name,
+        fingerprint=fingerprint,
+        status="running",
+        started_at=_utcnow(),
     )
-    db.add(row)
+    db.add(stage)
     await db.commit()
-    await db.refresh(row)
-    return row
+    await db.refresh(stage)
+    return stage
 
 
 async def finish_job_stage(
     db: AsyncSession,
     stage_id: str,
     status: str,
-    duration_ms: float,
-    attempts: int = 1,
+    *,
+    duration_ms: Optional[int] = None,
     output_pointer: Optional[str] = None,
     error: Optional[str] = None,
+    model_name: Optional[str] = None,
+    input_tokens: Optional[int] = None,
+    output_tokens: Optional[int] = None,
+    total_tokens: Optional[int] = None,
 ) -> None:
     values: Dict[str, Any] = {
         "status": status,
-        "duration_ms": round(duration_ms, 2),
-        "attempts": attempts,
-        "error": error,
-        "finished_at": datetime.now(timezone.utc),
+        "finished_at": _utcnow(),
     }
+    if duration_ms is not None:
+        values["duration_ms"] = int(duration_ms)
     if output_pointer is not None:
-        values["output_pointer"] = output_pointer
-    await db.execute(update(JobStage).where(JobStage.id == uuid.UUID(stage_id)).values(**values))
+        values["output_pointer"] = output_pointer[:255]
+    if error is not None:
+        values["error"] = error[:4000]
+    if model_name is not None:
+        values["model_name"] = model_name[:100]
+    if input_tokens is not None:
+        values["input_tokens"] = int(input_tokens)
+    if output_tokens is not None:
+        values["output_tokens"] = int(output_tokens)
+    if total_tokens is not None:
+        values["total_tokens"] = int(total_tokens)
+    await db.execute(
+        update(JobStage).where(JobStage.id == uuid.UUID(str(stage_id))).values(**values)
+    )
     await db.commit()
+
+
+async def get_job_stages(db: AsyncSession, job_id: str) -> List[Dict[str, Any]]:
+    stmt = (
+        select(JobStage)
+        .where(JobStage.job_id == uuid.UUID(str(job_id)))
+        .order_by(JobStage.started_at.asc())
+    )
+    rows = (await db.execute(stmt)).scalars().all()
+    return [
+        {
+            "stage": r.stage_name,
+            "paper_id": str(r.paper_id) if r.paper_id else None,
+            "status": r.status,
+            "duration_ms": r.duration_ms,
+            "model_name": r.model_name,
+            "input_tokens": r.input_tokens,
+            "output_tokens": r.output_tokens,
+            "total_tokens": r.total_tokens,
+            "output_pointer": r.output_pointer,
+            "error": r.error,
+        }
+        for r in rows
+    ]
 
 
 async def get_completed_stage_keys(
-    db: AsyncSession, chat_id: str
+    db: AsyncSession,
+    chat_id: str,
+    fingerprint: Optional[str] = None,
 ) -> Set[Tuple[Optional[str], str]]:
-    """Return {(paper_id_or_None, stage)} pairs that previously succeeded for this chat."""
-    result = await db.execute(
-        select(JobStage.paper_id, JobStage.stage).where(
-            JobStage.chat_id == uuid.UUID(chat_id),
-            JobStage.status == "succeeded",
-        )
-    )
-    return {(str(row[0]) if row[0] else None, str(row[1])) for row in result.all()}
+    """Return `(paper_id, stage_name)` succeeded checkpoints matching `fingerprint` (fixes H-13)."""
+    conds: List[Any] = [
+        JobStage.chat_id == uuid.UUID(str(chat_id)),
+        JobStage.status == "succeeded",
+    ]
+    if fingerprint:
+        conds.append(JobStage.fingerprint == fingerprint)
+    stmt: Any = select(JobStage.paper_id, JobStage.stage_name).where(*conds)
+    rows = (await db.execute(stmt)).all()
+    return {(str(pid) if pid else None, str(stage)) for pid, stage in rows}
 
 
-async def recover_stale_jobs(db: AsyncSession, stale_after_seconds: int = 300) -> int:
-    """Mark abandoned 'running' jobs with expired heartbeats (or missing worker heartbeat) failed."""
-    now = datetime.now(timezone.utc)
-    cutoff = now - timedelta(seconds=stale_after_seconds)
-    stmt = (
+async def recover_stale_jobs(
+    db: AsyncSession,
+    stale_seconds: int = 180,
+    worker_id: Optional[str] = None,
+) -> int:
+    """Fail orphaned running jobs AND reset linked PaperAnalysis rows (fixes H-05)."""
+    cutoff = _utcnow() - timedelta(seconds=stale_seconds)
+    hb_col: Any = Job.heartbeat_at
+    conds: List[Any] = [
+        Job.status == "running",
+        or_(hb_col.is_(None), hb_col < cutoff),
+    ]
+    if worker_id:
+        wid_col: Any = Job.worker_id
+        conds.append(or_(wid_col.is_(None), wid_col == worker_id))
+    stale_stmt: Any = select(Job.id, Job.chat_id, Job.job_type).where(and_(*conds))
+    stale_rows = (await db.execute(stale_stmt)).all()
+    if not stale_rows:
+        return 0
+
+    job_ids = [r[0] for r in stale_rows]
+    analyze_chat_ids = [r[1] for r in stale_rows if r[2] == "analyze"]
+
+    await db.execute(
         update(Job)
-        .where(
-            and_(
-                Job.status == "running",
-                (Job.heartbeat_at.is_(None)) | (Job.heartbeat_at < cutoff),
-            )
-        )
+        .where(Job.id.in_(job_ids))
         .values(
             status="failed",
-            error="Worker restarted or timed out while job was running; resume available.",
-            finished_at=now,
+            error="Worker restarted while job was running (stale heartbeat).",
+            finished_at=_utcnow(),
         )
     )
-    result = await db.execute(stmt)
+    if analyze_chat_ids:
+        await db.execute(
+            update(PaperAnalysis)
+            .where(
+                PaperAnalysis.chat_id.in_(analyze_chat_ids),
+                PaperAnalysis.analysis_status == "running",
+            )
+            .values(
+                analysis_status="failed",
+                error_message="Worker restarted during analysis.",
+                updated_at=_utcnow(),
+            )
+        )
     await db.commit()
-    return int(result.rowcount or 0)
+    return len(job_ids)

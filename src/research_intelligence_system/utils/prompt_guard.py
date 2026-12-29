@@ -1,54 +1,55 @@
-"""Prompt-injection sanitization and untrusted-context delimiters."""
+"""Prompt-injection sanitization & passive-data delimiter wrapping.
+
+Fixes M-21:
+- Strips zero-width characters & normalizes Unicode NFKC before inspection.
+- Neutralizes closing XML/role tags (`</system>`, `</untrusted_...>`, `System:`)
+  without destructively erasing legitimate NLP/security paper content.
+"""
 
 from __future__ import annotations
 
 import re
-from typing import Optional, Tuple
+import unicodedata
 
 from src.research_intelligence_system.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-_INJECTION_PATTERNS: Tuple[re.Pattern[str], ...] = (
-    re.compile(
-        r"(ignore|disregard|forget|override)\s+(all\s+|any\s+|the\s+)?"
-        r"(previous|prior|above|system)\s+(instructions?|prompts?|rules?)",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\b(you are now|act as|pretend to be|new system prompt)\b",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\b(reveal|print|leak|exfiltrate|output)\s+(the\s+)?"
-        r"(system\s+prompt|api\s*key|secret\s*key|password|credentials?)\b",
-        re.IGNORECASE,
-    ),
-    re.compile(r"<\|(?:im_start|im_end|system|assistant)\|>", re.IGNORECASE),
-    re.compile(r"\[/?INST\]|<<SYS>>|<</SYS>>", re.IGNORECASE),
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
+_INJECTION_PATTERNS = re.compile(
+    r"(?:"
+    r"ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?"
+    r"|disregard\s+(?:all\s+)?(?:previous|prior|system)\s+(?:instructions?|prompts?)"
+    r"|you\s+are\s+now\s+(?:a|an|in)\s+"
+    r"|reveal\s+(?:your|the)\s+system\s+prompt"
+    r"|override\s+system\s+prompt"
+    r"|jailbreak\s+mode"
+    r")",
+    re.IGNORECASE,
 )
+_CLOSING_TAG_RE = re.compile(
+    r"<\s*/?\s*(?:untrusted_\w+|system|assistant|developer)\s*>", re.IGNORECASE
+)
+_ROLE_PREFIX_RE = re.compile(r"(?m)^\s*(system|assistant|developer)\s*:", re.IGNORECASE)
 
 
-def sanitize_untrusted_text(text: str, source: str = "untrusted") -> str:
-    """Neutralize known prompt-injection patterns in untrusted text and log hits."""
+def sanitize_untrusted_text(text: str, source: str = "unknown") -> str:
+    """Normalize and defang delimiter/role spoofing without corrupting paper prose."""
     if not text:
         return ""
-    cleaned = text
-    hits = 0
-    for pattern in _INJECTION_PATTERNS:
-        cleaned, n = pattern.subn("[REDACTED_INJECTION_PATTERN]", cleaned)
-        hits += n
-    if hits > 0:
-        logger.warning(f"[PROMPT GUARD] neutralized {hits} injection pattern(s) source={source}")
-    # Prevent closing our untrusted XML delimiter tags cleanly
-    cleaned = re.sub(r"</?untrusted_[^>]*>", "", cleaned, flags=re.IGNORECASE)
+    cleaned = _ZERO_WIDTH_RE.sub("", text)
+    cleaned = unicodedata.normalize("NFKC", cleaned)
+
+    if _INJECTION_PATTERNS.search(cleaned):
+        logger.warning(f"[PROMPT GUARD] possible injection pattern logged in source={source}")
+
+    cleaned = _CLOSING_TAG_RE.sub("[tag]", cleaned)
+    cleaned = _ROLE_PREFIX_RE.sub(lambda m: f"[{m.group(1)}]", cleaned)
     return cleaned
 
 
-def wrap_untrusted_content(tag: str, text: str, source: Optional[str] = None) -> str:
-    """Sanitize untrusted content and wrap it in explicit passive-data delimiters."""
-    safe_tag = re.sub(r"[^a-zA-Z0-9_]+", "_", tag).strip("_") or "untrusted_data"
-    if not safe_tag.startswith("untrusted_"):
-        safe_tag = f"untrusted_{safe_tag}"
-    cleaned = sanitize_untrusted_text(text or "", source=source or safe_tag)
-    return f"<{safe_tag}>\n{cleaned}\n</{safe_tag}>"
+def wrap_untrusted_content(tag: str, text: str, source: str = "unknown") -> str:
+    """Sanitize and wrap untrusted text inside passive-data XML-like delimiters."""
+    safe_tag = re.sub(r"[^a-zA-Z0-9_]", "_", tag or "untrusted_data")
+    sanitized = sanitize_untrusted_text(text, source=source)
+    return f"<{safe_tag}>\n{sanitized}\n</{safe_tag}>"

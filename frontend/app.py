@@ -1,13 +1,10 @@
-"""
-app.py — Main Streamlit entrypoint
-Modular single-page UI: auth → sidebar → upload → non-blocking fragments → analysis → chat
-"""
+"""Main Streamlit entrypoint (PDF-only local Ollama, native SSE parser, XSS-safe rendering)."""
 
 from __future__ import annotations
 
 import html
 import json
-import re
+import logging
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -16,14 +13,9 @@ _ROOT = str(Path(__file__).resolve().parent.parent)
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-import sseclient  # noqa: E402
 import streamlit as st  # noqa: E402
 
-from src.research_intelligence_system.config.settings import settings  # noqa: E402
-from src.research_intelligence_system.constants import LLM_OPTIONS  # noqa: E402
-
 from frontend import state  # noqa: E402
-from frontend.state import filter_chat_messages  # noqa: E402
 from frontend.analysis_ui import render_analysis  # noqa: E402
 from frontend.api_client import (  # noqa: E402
     api_request,
@@ -38,47 +30,13 @@ from frontend.auth_ui import render_login_page  # noqa: E402
 from frontend.export_ui import clean_paper_name  # noqa: E402
 from frontend.page_viewer import render_view_page_button  # noqa: E402
 from frontend.sidebar_ui import render_sidebar  # noqa: E402
+from frontend.state import filter_chat_messages  # noqa: E402
 from frontend.styles import GLOBAL_CSS, THINKING_HTML  # noqa: E402
+from src.research_intelligence_system.config.settings import settings  # noqa: E402
+from src.research_intelligence_system.constants import LLM_OPTIONS  # noqa: E402
 
+logger = logging.getLogger(__name__)
 BACKEND = settings.BACKEND_ORIGIN_URL
-
-st.set_page_config(
-    page_title="Research AI",
-    page_icon="⬡",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
-st.markdown(GLOBAL_CSS, unsafe_allow_html=True)
-
-
-# ── Session init ──────────────────────────────────────────────────────────────
-def _restore_session(sid: str) -> bool:
-    try:
-        r = get_http_session().get(f"{BACKEND}/auth/session/{sid}", timeout=5)
-        if r.status_code == 200:
-            data = r.json()
-            state.set_auth(
-                token=data["token"],
-                refresh_token=data.get("refresh_token"),
-                user=data["user"],
-            )
-            st.query_params.pop("sid", None)
-            return True
-    except Exception:
-        pass
-    st.query_params.pop("sid", None)
-    return False
-
-
-def _init() -> None:
-    state.init_state(LLM_OPTIONS[0])
-    if not state.get_token():
-        sid = st.query_params.get("sid")
-        if sid:
-            _restore_session(sid)
-
-
-_init()
 
 
 def _api(method: str, path: str, show_error: bool = True, **kw: Any):
@@ -96,7 +54,24 @@ def _stage_badge(status: str) -> str:
     }.get(status, "○")
 
 
-# ── Chat management ───────────────────────────────────────────────────────────
+def _apply_inline_statuses(cid: str, chat: Dict[str, Any], item: Dict[str, Any]) -> None:
+    """Apply bulk job statuses returned inline by `GET /chats` (eliminates 2N startup polls)."""
+    ing = item.get("ingest_status")
+    ana = item.get("analysis_status")
+    if ing == "succeeded":
+        chat["ready"] = True
+    elif ing in ("queued", "running"):
+        state.set_poll_ingest_chat_id(cid)
+    if ana == "succeeded":
+        chat["ready"] = True
+        chat["analyzed"] = True
+    elif ana in ("queued", "running"):
+        chat["ready"] = True
+        state.set_poll_analysis_chat_id(cid)
+    elif ana in ("failed", "cancelled"):
+        chat["ready"] = True
+
+
 def _sync_chat_status(cid: str, chat: Dict[str, Any]) -> None:
     if chat.get("ready") and chat.get("analyzed"):
         return
@@ -107,7 +82,7 @@ def _sync_chat_status(cid: str, chat: Dict[str, Any]) -> None:
         if status == "complete":
             chat["ready"] = chat["analyzed"] = True
             return
-        if status in ("running", "pending"):
+        if status == "running":
             chat["ready"] = True
             state.set_poll_analysis_chat_id(cid)
             return
@@ -115,9 +90,6 @@ def _sync_chat_status(cid: str, chat: Dict[str, Any]) -> None:
             chat["ready"] = True
             if data.get("error"):
                 chat["analysis_error"] = data["error"]
-            return
-        if status == "ready":
-            chat["ready"] = True
             return
     if not chat.get("ready"):
         r3 = _api("get", f"/chats/{cid}/status", show_error=False)
@@ -133,7 +105,7 @@ def _load_chats() -> None:
     tok = state.get_token()
     if not tok:
         return
-    items = fetch_chats_cached(BACKEND, tok)
+    items = fetch_chats_cached(BACKEND, state.get_user_scope(), tok)
     if items is None:
         return
     chats = state.get_chats()
@@ -141,21 +113,17 @@ def _load_chats() -> None:
         cid = c["id"]
         if cid not in chats:
             chats[cid] = {
-                "title": c["title"],
+                "title": c.get("title") or "New Chat",
                 "messages": [],
                 "ready": False,
                 "analyzed": False,
                 "llm_id": c.get("llm_id", LLM_OPTIONS[0]),
-                "allow_search": bool(c.get("allow_search", False)),
             }
         else:
-            if c["title"] != "New Chat":
+            if c.get("title") and c["title"] != "New Chat":
                 chats[cid]["title"] = c["title"]
             chats[cid]["llm_id"] = c.get("llm_id", chats[cid].get("llm_id", LLM_OPTIONS[0]))
-            chats[cid]["allow_search"] = bool(
-                c.get("allow_search", chats[cid].get("allow_search", False))
-            )
-        _sync_chat_status(cid, chats[cid])
+        _apply_inline_statuses(cid, chats[cid], c)
     state.set_chats_loaded(True)
 
 
@@ -163,11 +131,7 @@ def _new_chat() -> None:
     r = _api(
         "post",
         "/chats",
-        json={
-            "title": "New Chat",
-            "llm_id": state.get_llm_id(LLM_OPTIONS[0]),
-            "allow_search": state.get_allow_search(),
-        },
+        json={"title": "New Chat", "llm_id": state.get_llm_id(LLM_OPTIONS[0])},
     )
     if r and r.status_code == 201:
         data = r.json()
@@ -178,7 +142,6 @@ def _new_chat() -> None:
             "ready": False,
             "analyzed": False,
             "llm_id": data["llm_id"],
-            "allow_search": bool(data.get("allow_search", False)),
         }
         state.set_current_chat_id(cid)
         invalidate_data_caches()
@@ -203,7 +166,6 @@ def _switch_chat(cid: str) -> None:
     state.set_current_chat_id(cid)
     chat = state.get_chats()[cid]
     state.set_llm_id(chat.get("llm_id", LLM_OPTIONS[0]))
-    state.set_allow_search(bool(chat.get("allow_search", False)))
     if not chat["messages"]:
         r = _api("get", f"/chats/{cid}/history")
         if r and r.status_code == 200:
@@ -212,18 +174,12 @@ def _switch_chat(cid: str) -> None:
     st.rerun()
 
 
-def _update_chat_settings(cid: str, llm_id: str, allow_search: bool) -> None:
-    chat = state.get_chats().get(cid)
-    if chat is not None:
-        chat["llm_id"] = llm_id
-        chat["allow_search"] = allow_search
-    r = _api(
-        "patch",
-        f"/chats/{cid}",
-        json={"llm_id": llm_id, "allow_search": allow_search},
-        show_error=False,
-    )
+def _update_chat_settings(cid: str, llm_id: str) -> None:
+    r = _api("patch", f"/chats/{cid}", json={"llm_id": llm_id}, show_error=False)
     if r and r.status_code == 200:
+        chat = state.get_chats().get(cid)
+        if chat is not None:
+            chat["llm_id"] = r.json().get("llm_id", llm_id)
         invalidate_data_caches()
 
 
@@ -242,20 +198,19 @@ def _remove_paper(cid: str, paper_id: str) -> None:
         st.rerun()
 
 
-# ── Upload & analysis ─────────────────────────────────────────────────────────
-def _upload(cid: str, file) -> Tuple[str, str]:
+def _upload(cid: str, file: Any) -> Tuple[str, str]:
     r = _api(
         "post",
         f"/chats/{cid}/upload",
-        files={"file": (file.name, file.getvalue(), "application/pdf")},
+        files={"file": (file.name, file, "application/pdf")},
     )
     if r is None:
         return "error", "Connection failed."
-    if r.status_code == 200:
+    if r.status_code in (200, 202):
         return "ok", ""
     try:
-        detail = r.json().get("detail", r.text)
-    except Exception:
+        detail = str(r.json().get("detail", r.text))
+    except ValueError:
         detail = r.text
     if r.status_code == 409:
         return "duplicate", detail
@@ -279,7 +234,7 @@ def _start_analysis(cid: str, resume: bool = True, force: bool = False) -> bool:
     if r is not None:
         try:
             detail = r.json().get("detail", f"HTTP {r.status_code}")
-        except Exception:
+        except ValueError:
             detail = f"HTTP {r.status_code}"
         st.error(f"Failed to start analysis: {detail}")
     return False
@@ -297,10 +252,9 @@ def _fetch_analysis(cid: str, force_refresh: bool = False) -> Optional[Dict[str,
         return None
     if force_refresh:
         fetch_analysis_cached.clear()
-    return fetch_analysis_cached(BACKEND, tok, cid)
+    return fetch_analysis_cached(BACKEND, state.get_user_scope(), tok, cid)
 
 
-# ── Non-blocking polling fragments ────────────────────────────────────────────
 @st.fragment(run_every="2s")
 def _ingest_status_fragment(cid: str) -> None:
     r = _api("get", f"/chats/{cid}/status", show_error=False)
@@ -333,12 +287,16 @@ def _analysis_status_fragment(cid: str) -> None:
         return
     data = r.json()
     status = data.get("status", "unknown")
+    job_status = data.get("job_status", status)
     stages = data.get("stages") or []
 
     done_n = sum(1 for stg in stages if stg.get("status") in ("succeeded", "complete", "skipped"))
     total_n = max(len(stages), 1)
     if status == "running":
-        st.progress(min(int(done_n / total_n * 100), 95), text=f"🤖 Running analysis ({done_n}/{len(stages)} stages finished)")
+        st.progress(
+            min(int(done_n / total_n * 100), 95),
+            text=f"🤖 Running analysis ({done_n}/{len(stages)} stages finished)",
+        )
         if stages:
             with st.expander("Stage progress", expanded=True):
                 for stg in stages[-12:]:
@@ -365,69 +323,89 @@ def _analysis_status_fragment(cid: str) -> None:
         st.success("✅ Analysis complete!")
         st.rerun()
 
-    if status == "failed":
-        err_msg = str(data.get("error") or "Analysis did not complete.")
+    # Stop polling on failed, cancelled, pending, or not_started (fixes M-19)
+    if status in ("failed", "cancelled", "pending", "not_started") or job_status == "cancelled":
+        err_msg = str(
+            data.get("error")
+            or (
+                "Analysis cancelled." if job_status == "cancelled" else "Analysis did not complete."
+            )
+        )
         chat = state.get_chats().get(cid)
-        if chat is not None:
+        if chat is not None and status in ("failed", "cancelled"):
             chat["analysis_error"] = err_msg
         state.set_poll_analysis_chat_id(None)
-        state.set_last_analysis_error(err_msg)
-        st.error(f"❌ Analysis stopped: {err_msg}")
+        if status in ("failed", "cancelled"):
+            state.set_last_analysis_error(err_msg)
+            st.error(f"❌ Analysis stopped: {err_msg}")
         st.rerun()
 
 
-# ── Streaming ─────────────────────────────────────────────────────────────────
-_RE_LIST_ITEM = re.compile(r"(\S)\s{0,2}(\d+\.\s+\*\*)")
-_RE_SUMMARY_HDR = re.compile(r"(\S)\s{0,2}(\*\*Summary)")
-_RE_MULTI_NL = re.compile(r"\n{3,}")
+def parse_sse_lines(lines: Any) -> Any:
+    """Minimal RFC-compliant SSE parser yielding `(event_name, data_str)` tuples (replaces sseclient)."""
+    event_name = "message"
+    data_lines: List[str] = []
+    for raw in lines:
+        line = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+        line = line.rstrip("\r\n")
+        if not line:
+            if data_lines:
+                yield event_name, "\n".join(data_lines)
+            event_name = "message"
+            data_lines = []
+            continue
+        if line.startswith(":"):
+            continue
+        if line.startswith("event:"):
+            event_name = line[6:].strip() or "message"
+        elif line.startswith("data:"):
+            data_lines.append(line[5:].lstrip(" "))
+    if data_lines:
+        yield event_name, "\n".join(data_lines)
 
 
-def _fix_format(text: str) -> str:
-    text = _RE_LIST_ITEM.sub(r"\1\n\n\2", text)
-    text = _RE_SUMMARY_HDR.sub(r"\1\n\n\2", text)
-    text = _RE_MULTI_NL.sub("\n\n", text)
-    return text.strip()
-
-
-def _read_sse_stream(resp, placeholder) -> Tuple[str, List[Dict]]:
+def _read_sse_stream(resp: Any, placeholder: Any) -> Tuple[str, List[Dict[str, Any]]]:
     full = ""
-    sources: List[Dict] = []
+    sources: List[Dict[str, Any]] = []
     final_answer = ""
-    for event in sseclient.SSEClient(resp).events():
-        if event.data == "[DONE]":
+    for event_name, data in parse_sse_lines(resp.iter_lines(decode_unicode=True)):
+        if data == "[DONE]":
             break
-        if event.event == "sources":
+        if event_name == "sources":
             try:
-                payload = json.loads(event.data)
+                payload = json.loads(data)
                 if isinstance(payload, dict):
                     sources = list(payload.get("sources") or [])
                     final_answer = str(payload.get("answer") or "")
-            except Exception:
-                pass
+            except json.JSONDecodeError as exc:
+                logger.warning("Malformed SSE sources event: %s", exc)
             continue
-        if event.event and event.event != "message":
-            continue
-        if event.data.startswith("[ERROR]"):
-            return event.data, []
-        full += event.data.replace(chr(160), " ")
-        placeholder.markdown(full + "▌", unsafe_allow_html=True)
+        if event_name == "error":
+            try:
+                return f"[ERROR] {json.loads(data).get('detail', 'Stream error.')}", []
+            except json.JSONDecodeError:
+                return f"[ERROR] {data}", []
+        try:
+            payload = json.loads(data)
+            delta = str(payload.get("delta") or "") if isinstance(payload, dict) else data
+        except json.JSONDecodeError:
+            delta = data
+        full += delta
+        # Never render untrusted streamed tokens with unsafe_allow_html (fixes H-20)
+        placeholder.markdown(full + "▌")
     return final_answer or full, sources
 
 
-def _stream_answer(
-    cid: str, message: str, llm_id: str, allow_search: bool
-) -> Tuple[str, List[Dict]]:
+def _stream_answer(cid: str, message: str, llm_id: str) -> Tuple[str, List[Dict[str, Any]]]:
     placeholder = st.empty()
     placeholder.markdown(THINKING_HTML, unsafe_allow_html=True)
-    full = ""
-    sources: List[Dict] = []
     try:
 
         def _open_stream():
             return get_http_session().post(
                 f"{BACKEND}/chats/{cid}/stream",
                 headers=auth_headers(),
-                json={"message": message, "llm_id": llm_id, "allow_search": allow_search},
+                json={"message": message, "llm_id": llm_id},
                 stream=True,
                 timeout=120,
             )
@@ -436,31 +414,33 @@ def _stream_answer(
             if resp.status_code == 401 and refresh_access_token(BACKEND):
                 with _open_stream() as retried:
                     full, sources = _read_sse_stream(retried, placeholder)
-            else:
+            elif resp.status_code == 200:
                 full, sources = _read_sse_stream(resp, placeholder)
-            full = _fix_format(full)
-        placeholder.markdown(full, unsafe_allow_html=True)
+            else:
+                raise RuntimeError(f"Stream HTTP {resp.status_code}")
+        placeholder.markdown(full)
         return full, sources
-    except Exception:
-        r = _api(
-            "post",
-            f"/chats/{cid}/message",
-            json={"message": message, "llm_id": llm_id, "allow_search": allow_search},
-        )
-        data = r.json() if r else {}
-        answer = data.get("answer", "Error.")
-        sources = list(data.get("sources") or [])
-        placeholder.markdown(answer, unsafe_allow_html=True)
+    except Exception as exc:
+        logger.warning("SSE stream failed, falling back to /message: %s", exc)
+        r = _api("post", f"/chats/{cid}/message", json={"message": message, "llm_id": llm_id})
+        if r is not None and r.status_code == 200:
+            data = r.json()
+            answer = str(data.get("answer") or "Error.")
+            sources = list(data.get("sources") or [])
+        else:
+            answer = "Failed to get a response from the server."
+            sources = []
+        placeholder.markdown(answer)
         return answer, sources
 
 
-def _render_sources_expander(chat_id: str, sources: List[Dict], msg_idx: int) -> None:
+def _render_sources_expander(chat_id: str, sources: List[Dict[str, Any]], msg_idx: int) -> None:
     if not sources:
         return
     with st.expander(f"📚 Sources ({len(sources)})"):
         for s_idx, src in enumerate(sources, 1):
             cite_num = src.get("index", s_idx)
-            fname = html.escape(clean_paper_name(str(src.get("filename") or "Paper")))
+            fname = clean_paper_name(str(src.get("filename") or "Paper"))
             page_num = src.get("page", 1)
             snippet = str(src.get("snippet") or "").strip()
             score = src.get("score")
@@ -482,187 +462,184 @@ def _render_sources_expander(chat_id: str, sources: List[Dict], msg_idx: int) ->
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# MAIN
-# ══════════════════════════════════════════════════════════════════════════════
-if not state.get_token():
-    if state.is_session_expired():
-        st.warning("🔒 Your session expired — please sign in again.")
-    render_login_page(BACKEND)
-    st.stop()
+def _render_page() -> None:
+    if not state.get_token():
+        if state.is_session_expired():
+            st.warning("🔒 Your session expired — please sign in again.")
+        render_login_page(BACKEND)
+        st.stop()
 
-if not state.get_chats_loaded():
-    _load_chats()
+    if not state.get_chats_loaded():
+        _load_chats()
 
-# ── Sidebar ───────────────────────────────────────────────────────────────────
-action = render_sidebar(LLM_OPTIONS, _api, on_settings_change=_update_chat_settings)
-if action == "__new__":
-    _new_chat()
-elif action and action.startswith("__select__"):
-    _switch_chat(action.replace("__select__", ""))
-elif action and action.startswith("__delete__"):
-    _delete_chat(action.replace("__delete__", ""))
+    action = render_sidebar(LLM_OPTIONS, _api, on_settings_change=_update_chat_settings)
+    if action == "__new__":
+        _new_chat()
+    elif action and action.startswith("__select__"):
+        _switch_chat(action.replace("__select__", ""))
+    elif action and action.startswith("__delete__"):
+        _delete_chat(action.replace("__delete__", ""))
 
-# ── Landing ───────────────────────────────────────────────────────────────────
-cid = state.get_current_chat_id()
-if not cid or cid not in state.get_chats():
+    cid = state.get_current_chat_id()
+    if not cid or cid not in state.get_chats():
+        st.markdown(
+            """
+        <div style='display:flex;flex-direction:column;align-items:center;
+                    justify-content:center;min-height:60vh;text-align:center'>
+            <div style='font-family:monospace;font-size:3rem;
+                        font-weight:700;letter-spacing:-0.04em;
+                        background:linear-gradient(135deg,#6366f1,#a5b4fc,#10b981);
+                        -webkit-background-clip:text;-webkit-text-fill-color:transparent;
+                        margin-bottom:16px'>
+                Research AI
+            </div>
+            <div style='color:#8888aa;font-size:1rem;max-width:480px;line-height:1.7;
+                        margin-bottom:32px'>
+                Upload scientific PDFs and run local AI-powered analysis —
+                summaries, entities, research gaps, knowledge graphs, and more.
+            </div>
+            <div style='color:#55556a;font-size:0.82rem'>
+                ← Create a new chat to get started
+            </div>
+        </div>
+        """,
+            unsafe_allow_html=True,
+        )
+        st.stop()
+
+    chat = state.get_chats()[cid]
+
     st.markdown(
-        """
-    <div style='display:flex;flex-direction:column;align-items:center;
-                justify-content:center;min-height:60vh;text-align:center'>
-        <div style='font-family:Space Mono,monospace;font-size:3rem;
-                    font-weight:700;letter-spacing:-0.04em;
-                    background:linear-gradient(135deg,#6366f1,#a5b4fc,#10b981);
-                    -webkit-background-clip:text;-webkit-text-fill-color:transparent;
-                    margin-bottom:16px'>
-            Research AI
-        </div>
-        <div style='color:#8888aa;font-size:1rem;max-width:480px;line-height:1.7;
-                    margin-bottom:32px'>
-            Upload scientific papers and get instant AI-powered analysis —
-            summaries, entities, research gaps, knowledge graphs, and more.
-        </div>
-        <div style='color:#55556a;font-size:0.82rem'>
-            ← Create a new chat to get started
-        </div>
-    </div>
-    """,
+        f"<h1 style='font-family:monospace;font-size:1.4rem;"
+        f"font-weight:700;letter-spacing:-0.03em;margin-bottom:4px'>"
+        f"{html.escape(str(chat.get('title') or 'Chat'))}</h1>",
         unsafe_allow_html=True,
     )
-    st.stop()
 
-chat = state.get_chats()[cid]
+    with st.expander("📎 Upload PDF(s)", expanded=not chat["ready"]):
+        files = st.file_uploader(
+            "Drop research papers here",
+            type=["pdf"],
+            accept_multiple_files=True,
+            key=f"up_{cid}",
+            label_visibility="collapsed",
+        )
+        if files and st.button("Upload & Process", type="primary"):
+            any_queued = False
+            for f in files:
+                with st.spinner(f"Uploading {f.name} …"):
+                    outcome, detail = _upload(cid, f)
+                if outcome == "duplicate":
+                    chat["ready"] = True
+                    st.warning(f"ℹ️ Duplicate skipped: {f.name} is already uploaded in this chat.")
+                    continue
+                if outcome != "ok":
+                    st.error(f"Upload failed ({f.name}): {detail}")
+                    continue
+                any_queued = True
+                st.toast(f"Queued {f.name} for indexing.", icon="📄")
+            if any_queued:
+                state.set_poll_ingest_chat_id(cid)
+                invalidate_data_caches()
+                st.rerun()
 
-# ── Chat title ────────────────────────────────────────────────────────────────
-st.markdown(
-    f"<h1 style='font-family:Space Mono,monospace;font-size:1.4rem;"
-    f"font-weight:700;letter-spacing:-0.03em;margin-bottom:4px'>"
-    f"{html.escape(str(chat['title']))}</h1>",
-    unsafe_allow_html=True,
-)
+    if state.get_poll_ingest_chat_id() == cid:
+        _ingest_status_fragment(cid)
 
-# ── PDF Upload ────────────────────────────────────────────────────────────────
-with st.expander("📎 Upload PDF(s)", expanded=not chat["ready"]):
-    files = st.file_uploader(
-        "Drop research papers here",
-        type=["pdf"],
-        accept_multiple_files=True,
-        key=f"up_{cid}",
-        label_visibility="collapsed",
-    )
-    if files and st.button("Upload & Process", type="primary"):
-        any_queued = False
-        for f in files:
-            with st.spinner(f"Uploading {f.name} …"):
-                outcome, detail = _upload(cid, f)
-            if outcome == "duplicate":
-                chat["ready"] = True
-                st.warning(f"ℹ️ Duplicate skipped: {f.name} is already uploaded in this chat.")
-                continue
-            if outcome != "ok":
-                st.error(f"Upload failed ({f.name}): {detail}")
-                continue
-            any_queued = True
-            st.toast(f"Queued {f.name} for indexing.", icon="📄")
-        if any_queued:
-            state.set_poll_ingest_chat_id(cid)
-            invalidate_data_caches()
-            st.rerun()
+    if not chat["ready"]:
+        st.markdown(
+            "<div style='text-align:center;padding:40px;color:#55556a;"
+            "font-size:0.9rem'>Upload at least one PDF to begin.</div>",
+            unsafe_allow_html=True,
+        )
+        st.stop()
 
-if state.get_poll_ingest_chat_id() == cid:
-    _ingest_status_fragment(cid)
+    if state.get_poll_analysis_chat_id() == cid:
+        _analysis_status_fragment(cid)
+    elif not chat.get("analyzed"):
+        st.markdown(
+            '<div class="analysis-banner">'
+            "✅ Paper ready — run the full local analysis pipeline to extract "
+            "entities, summaries, references, research gaps, knowledge graph, comparison, "
+            "and literature review."
+            "</div>",
+            unsafe_allow_html=True,
+        )
+        prev_err = chat.get("analysis_error") or state.get_last_analysis_error()
+        if prev_err:
+            st.warning(f"Previous run stopped: {prev_err}")
+            a1, a2 = st.columns(2)
+            with a1:
+                if st.button("↻ Resume Failed Analysis", type="primary", use_container_width=True):
+                    if _start_analysis(cid, resume=True, force=False):
+                        st.rerun()
+            with a2:
+                if st.button("⬡ Rerun From Scratch", use_container_width=True):
+                    if _start_analysis(cid, resume=False, force=True):
+                        st.rerun()
+        elif st.button("⬡ Run Analysis", type="primary", use_container_width=True):
+            if _start_analysis(cid, resume=True, force=False):
+                st.rerun()
 
-if not chat["ready"]:
-    st.markdown(
-        "<div style='text-align:center;padding:40px;color:#55556a;"
-        "font-size:0.9rem'>Upload at least one PDF to begin.</div>",
-        unsafe_allow_html=True,
-    )
-    st.stop()
-
-# ── Run / Resume / Cancel Analysis ────────────────────────────────────────────
-if state.get_poll_analysis_chat_id() == cid:
-    _analysis_status_fragment(cid)
-elif not chat.get("analyzed"):
-    st.markdown(
-        '<div class="analysis-banner">'
-        "✅ Paper ready — run the full multi-agent analysis pipeline to extract "
-        "entities, summaries, references, research gaps, knowledge graph, comparison, "
-        "and literature review."
-        "</div>",
-        unsafe_allow_html=True,
-    )
-    prev_err = chat.get("analysis_error") or state.get_last_analysis_error()
-    if prev_err:
-        st.warning(f"Previous run stopped: {prev_err}")
-        a1, a2 = st.columns(2)
-        with a1:
-            if st.button("↻ Resume Failed Analysis", type="primary", use_container_width=True):
-                if _start_analysis(cid, resume=True, force=False):
-                    st.rerun()
-        with a2:
-            if st.button("⬡ Rerun From Scratch", use_container_width=True):
-                if _start_analysis(cid, resume=False, force=True):
-                    st.rerun()
-    elif st.button("⬡ Run Analysis", type="primary", use_container_width=True):
-        if _start_analysis(cid, resume=True, force=False):
-            st.rerun()
-
-# ── Analysis results ──────────────────────────────────────────────────────────
-if chat.get("analyzed"):
-    analysis = state.get_analysis_cache().get(cid)
-    if not analysis:
-        analysis = _fetch_analysis(cid)
+    if chat.get("analyzed"):
+        analysis = state.get_analysis_cache().get(cid)
+        if not analysis:
+            analysis = _fetch_analysis(cid)
+            if analysis:
+                state.get_analysis_cache()[cid] = analysis
         if analysis:
-            state.get_analysis_cache()[cid] = analysis
-    if analysis:
-        render_analysis(
-            analysis,
-            backend_url=BACKEND,
-            headers=auth_headers(),
-            chat_id=cid,
-            on_remove_paper=_remove_paper,
+            render_analysis(
+                analysis,
+                backend_url=BACKEND,
+                headers=auth_headers(),
+                chat_id=cid,
+                on_remove_paper=_remove_paper,
+            )
+
+    st.markdown("<div style='height:12px'></div>", unsafe_allow_html=True)
+    history_query = ""
+    if chat["messages"]:
+        history_query = st.text_input(
+            "Search chat history",
+            placeholder="Search messages in this chat …",
+            key=f"{state.SessionKeys.CHAT_SEARCH}_{cid}",
         )
 
-# ── Chat history with search ──────────────────────────────────────────────────
-st.markdown("<div style='height:12px'></div>", unsafe_allow_html=True)
-history_query = ""
-if chat["messages"]:
-    history_query = st.text_input(
-        "Search chat history",
-        placeholder="Search messages in this chat …",
-        key=f"{state.SessionKeys.CHAT_SEARCH}_{cid}",
-    )
+    visible_messages = filter_chat_messages(chat["messages"], history_query)
+    if history_query.strip() and not visible_messages:
+        st.caption(f"No messages matching `{history_query.strip()}`.")
 
-visible_messages = filter_chat_messages(chat["messages"], history_query)
-if history_query.strip() and not visible_messages:
-    st.caption(f"No messages matching `{history_query.strip()}`.")
+    for msg_idx, msg in enumerate(visible_messages):
+        with st.chat_message(msg["role"]):
+            st.markdown(str(msg.get("content") or ""))
+            if msg["role"] == "assistant":
+                if msg.get("sources"):
+                    _render_sources_expander(cid, msg["sources"], msg_idx)
+                if msg.get("source"):
+                    st.caption(f"📌 {msg['source']} · 🎯 confidence {msg.get('confidence', '')}")
 
-for msg_idx, msg in enumerate(visible_messages):
-    with st.chat_message(msg["role"]):
-        st.markdown(msg["content"], unsafe_allow_html=True)
-        if msg["role"] == "assistant":
-            if msg.get("sources"):
-                _render_sources_expander(cid, msg["sources"], msg_idx)
-            if msg.get("source"):
-                st.caption(f"📌 {msg['source']} · 🎯 confidence {msg.get('confidence', '')}")
+    user_input = st.chat_input("Ask anything about your research paper …")
+    if user_input:
+        chat["messages"].append({"role": "user", "content": user_input})
+        with st.chat_message("user"):
+            st.markdown(user_input)
 
-# ── Chat input ────────────────────────────────────────────────────────────────
-user_input = st.chat_input("Ask anything about your research paper …")
+        with st.chat_message("assistant"):
+            answer, sources = _stream_answer(cid, user_input, state.get_llm_id(LLM_OPTIONS[0]))
 
-if user_input:
-    chat["messages"].append({"role": "user", "content": user_input})
-    with st.chat_message("user"):
-        st.markdown(user_input)
-
-    with st.chat_message("assistant"):
-        answer, sources = _stream_answer(
-            cid,
-            user_input,
-            state.get_llm_id(LLM_OPTIONS[0]),
-            state.get_allow_search(),
+        chat["messages"].append(
+            {"role": "assistant", "content": answer, "source": "stream", "sources": sources}
         )
+        st.rerun()
 
-    chat["messages"].append(
-        {"role": "assistant", "content": answer, "source": "stream", "sources": sources}
+
+if __name__ == "__main__":
+    st.set_page_config(
+        page_title="Research AI",
+        page_icon="⬡",
+        layout="wide",
+        initial_sidebar_state="expanded",
     )
-    st.rerun()
+    st.markdown(GLOBAL_CSS, unsafe_allow_html=True)
+    state.init_state(LLM_OPTIONS[0])
+    _render_page()

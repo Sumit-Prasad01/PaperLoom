@@ -1,16 +1,15 @@
+"""Scoped, batched async repository for paper analyses, tables, figures, refs, triples, graphs."""
+
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import uuid
-from typing import List, Optional, Any, Dict
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from src.research_intelligence_system.database.models import (
-    AnalysisRun,
-    AnalysisStageRun,
     GraphSnapshot,
     KnowledgeTriple,
     LiteratureReview,
@@ -20,463 +19,585 @@ from src.research_intelligence_system.database.models import (
     PaperReference,
     PaperTable,
 )
-from src.research_intelligence_system.utils.logger import get_logger
 
-logger = get_logger(__name__)
+# Explicit allowlist prevents arbitrary column overwrites via **kwargs (M-14)
+_ALLOWED_PAPER_FIELDS: frozenset[str] = frozenset(
+    {
+        "filename",
+        "file_hash",
+        "paper_year",
+        "analysis_status",
+        "error_message",
+        "entities",
+        "summaries",
+        "refined_summary",
+        "quality_score",
+        "critic_validated",
+        "missing_entities",
+        "faithfulness_score",
+        "hallucination_score",
+        "hallucinated_sentences",
+        "summary_sentence_support",
+        "triples",
+        "missing_edges",
+        "research_gaps",
+        "future_directions",
+        "novelty_score",
+        "references_raw",
+    }
+)
 
 
-# ── PaperAnalysis ─────────────────────────────────────────────────────────────
-async def get_paper_analyses(db: AsyncSession, chat_id: str) -> List[PaperAnalysis]:
-    result = await db.execute(
-        select(PaperAnalysis)
-        .where(PaperAnalysis.chat_id == uuid.UUID(chat_id))
-        .order_by(PaperAnalysis.created_at)
-    )
-    return list(result.scalars().all())
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+async def get_paper_analysis(
+    db: AsyncSession,
+    paper_id: str,
+    chat_id: Optional[str] = None,
+) -> Optional[PaperAnalysis]:
+    conds: List[Any] = [PaperAnalysis.id == uuid.UUID(str(paper_id))]
+    if chat_id is not None:
+        conds.append(PaperAnalysis.chat_id == uuid.UUID(str(chat_id)))
+    return (await db.execute(select(PaperAnalysis).where(*conds))).scalar_one_or_none()
 
 
 async def get_paper_by_hash(
-    db: AsyncSession, chat_id: str, file_hash: str
+    db: AsyncSession,
+    chat_id: str,
+    file_hash: str,
 ) -> Optional[PaperAnalysis]:
-    """Find an existing PaperAnalysis in the same chat with the same MD5 hash."""
-    return await db.scalar(
-        select(PaperAnalysis).where(
-            PaperAnalysis.chat_id == uuid.UUID(chat_id),
-            PaperAnalysis.file_hash == file_hash,
-        )
+    stmt = select(PaperAnalysis).where(
+        PaperAnalysis.chat_id == uuid.UUID(str(chat_id)),
+        PaperAnalysis.file_hash == file_hash,
     )
+    return (await db.execute(stmt)).scalar_one_or_none()
 
 
-async def get_paper_analysis(db: AsyncSession, paper_id: str) -> Optional[PaperAnalysis]:
-    return await db.scalar(select(PaperAnalysis).where(PaperAnalysis.id == uuid.UUID(paper_id)))
-
-
-async def delete_paper_analysis(db: AsyncSession, chat_id: str, paper_id: str) -> bool:
-    """Hard-delete one paper analysis (cascading triples, tables, figures, references)."""
-    result = await db.execute(
-        delete(PaperAnalysis).where(
-            PaperAnalysis.id == uuid.UUID(paper_id),
-            PaperAnalysis.chat_id == uuid.UUID(chat_id),
-        )
+async def get_chat_analyses(db: AsyncSession, chat_id: str) -> List[PaperAnalysis]:
+    stmt = (
+        select(PaperAnalysis)
+        .where(PaperAnalysis.chat_id == uuid.UUID(str(chat_id)))
+        .order_by(PaperAnalysis.created_at.asc())
     )
-    await db.commit()
-    return (result.rowcount or 0) > 0
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def count_chat_papers(db: AsyncSession, chat_id: str) -> int:
+    stmt = select(func.count(PaperAnalysis.id)).where(
+        PaperAnalysis.chat_id == uuid.UUID(str(chat_id))
+    )
+    return int((await db.execute(stmt)).scalar() or 0)
 
 
 async def update_paper_analysis(
     db: AsyncSession,
     paper_id: str,
-    **kwargs,
+    *,
+    chat_id: Optional[str] = None,
+    **kwargs: Any,
 ) -> None:
-    """Update any fields on PaperAnalysis by keyword args."""
-    await db.execute(
-        update(PaperAnalysis).where(PaperAnalysis.id == uuid.UUID(paper_id)).values(**kwargs)
-    )
+    invalid = set(kwargs) - _ALLOWED_PAPER_FIELDS
+    if invalid:
+        raise ValueError(f"Disallowed PaperAnalysis fields: {sorted(invalid)}")
+    values = {**kwargs, "updated_at": _utcnow()}
+    conds: List[Any] = [PaperAnalysis.id == uuid.UUID(str(paper_id))]
+    if chat_id is not None:
+        conds.append(PaperAnalysis.chat_id == uuid.UUID(str(chat_id)))
+    await db.execute(update(PaperAnalysis).where(*conds).values(**values))
     await db.commit()
 
 
-async def set_analysis_status(
+async def delete_paper_analysis(db: AsyncSession, paper_id: str, chat_id: str) -> bool:
+    paper = await get_paper_analysis(db, paper_id, chat_id=chat_id)
+    if not paper:
+        return False
+    await db.delete(paper)
+    await db.commit()
+    return True
+
+
+async def save_triples(
     db: AsyncSession,
     paper_id: str,
-    status: str,
-    error: str = "",
+    chat_id: str,
+    triples: List[Dict[str, Any]],
 ) -> None:
-    await update_paper_analysis(
-        db,
-        paper_id,
-        analysis_status=status,
-        analysis_error=error,
-    )
-
-
-async def save_entities(db: AsyncSession, paper_id: str, entities: dict) -> None:
-    await update_paper_analysis(db, paper_id, entities=entities)
-
-
-async def save_summaries(db: AsyncSession, paper_id: str, summaries: dict) -> None:
-    await update_paper_analysis(db, paper_id, summaries=summaries)
-
-
-async def save_critic_output(
-    db: AsyncSession,
-    paper_id: str,
-    refined_summary: str,
-    quality_score: float,
-    missing_entities: list,
-    critic_validated: bool,
-) -> None:
-    await update_paper_analysis(
-        db,
-        paper_id,
-        refined_summary=refined_summary,
-        quality_score=quality_score,
-        missing_entities=missing_entities,
-        critic_validated=critic_validated,
-    )
-
-
-async def save_triples(db: AsyncSession, paper_id: str, chat_id: str, triples: list) -> None:
-    """Idempotently save filtered+rejected triples to KnowledgeTriple and supported triples to PaperAnalysis.triples."""
-    pid = uuid.UUID(paper_id)
-    cid = uuid.UUID(chat_id)
-
-    supported_triples = [t for t in triples if t.get("is_supported", True)]
-
+    """Replace paper triples atomically; keep PaperAnalysis.triples aligned to supported rows."""
+    pid = uuid.UUID(str(paper_id))
+    cid = uuid.UUID(str(chat_id))
     await db.execute(delete(KnowledgeTriple).where(KnowledgeTriple.paper_id == pid))
-    await db.execute(
-        update(PaperAnalysis).where(PaperAnalysis.id == pid).values(triples=supported_triples)
-    )
 
+    supported: List[Dict[str, Any]] = []
     for t in triples:
-        triple = KnowledgeTriple(
+        is_sup = t.get("is_supported")
+        row = KnowledgeTriple(
             paper_id=pid,
             chat_id=cid,
-            subject=t.get("subject", ""),
-            relation=t.get("relation", ""),
-            object=t.get("object", ""),
-            confidence=t.get("confidence", 1.0),
+            subject=str(t.get("subject", ""))[:255],
+            relation=str(t.get("relation", ""))[:100],
+            object=str(t.get("object", ""))[:255],
+            confidence=float(t.get("confidence", 1.0)),
             faithfulness_score=t.get("faithfulness_score"),
-            is_supported=t.get("is_supported", True),
+            is_supported=is_sup,
             rejected_reason=t.get("rejected_reason"),
         )
-        db.add(triple)
+        db.add(row)
+        if is_sup is True:
+            supported.append(t)
+
+    await db.execute(
+        update(PaperAnalysis)
+        .where(PaperAnalysis.id == pid, PaperAnalysis.chat_id == cid)
+        .values(triples=supported, updated_at=_utcnow())
+    )
     await db.commit()
 
 
-async def save_similar_papers(db: AsyncSession, paper_id: str, similar_papers: list) -> None:
-    await update_paper_analysis(db, paper_id, similar_papers=similar_papers)
-
-
-async def save_gaps(
+async def get_paper_triples(
     db: AsyncSession,
     paper_id: str,
-    research_gaps: list,
-    missing_edges: list,
-    future_directions: list,
-    novelty_score: float,
-) -> None:
-    await update_paper_analysis(
-        db,
-        paper_id,
-        research_gaps=research_gaps,
-        missing_edges=missing_edges,
-        future_directions=future_directions,
-        novelty_score=novelty_score,
-    )
+    supported_only: bool = True,
+) -> List[Dict[str, Any]]:
+    conds: List[Any] = [KnowledgeTriple.paper_id == uuid.UUID(str(paper_id))]
+    if supported_only:
+        conds.append(KnowledgeTriple.is_supported.is_(True))
+    rows = (await db.execute(select(KnowledgeTriple).where(*conds))).scalars().all()
+    return [
+        {
+            "subject": r.subject,
+            "relation": r.relation,
+            "object": r.object,
+            "confidence": r.confidence,
+            "faithfulness_score": r.faithfulness_score,
+            "is_supported": r.is_supported,
+            "rejected_reason": r.rejected_reason,
+        }
+        for r in rows
+    ]
 
 
 async def save_references_raw(db: AsyncSession, paper_id: str, references_raw: str) -> None:
-    await update_paper_analysis(db, paper_id, references_raw=references_raw or "")
+    await update_paper_analysis(db, paper_id, references_raw=references_raw)
 
 
 async def save_paper_tables(
     db: AsyncSession,
     paper_id: str,
     chat_id: str,
-    tables: list,
+    tables: List[Any],
 ) -> None:
-    """Idempotently store extracted PDF tables for a paper."""
-    pid = uuid.UUID(paper_id)
-    cid = uuid.UUID(chat_id)
+    pid = uuid.UUID(str(paper_id))
+    cid = uuid.UUID(str(chat_id))
     await db.execute(delete(PaperTable).where(PaperTable.paper_id == pid))
     for tbl in tables:
-        if isinstance(tbl, dict):
-            page = int(tbl.get("page", 0))
-            caption = str(tbl.get("caption") or "")
-            rows = list(tbl.get("rows") or [])
-            markdown = str(tbl.get("markdown") or "")
-        else:
-            page = int(getattr(tbl, "page", 0))
-            caption = str(getattr(tbl, "caption", "") or "")
-            rows = list(getattr(tbl, "rows", []) or [])
-            markdown = str(getattr(tbl, "markdown", "") or "")
         db.add(
             PaperTable(
                 paper_id=pid,
                 chat_id=cid,
-                page=page + 1 if page >= 0 else 1,
-                caption=caption[:500],
-                rows=rows,
-                markdown=markdown,
+                page=int(getattr(tbl, "page", 0)),
+                caption=str(getattr(tbl, "caption", "") or ""),
+                rows=list(getattr(tbl, "rows", None) or []),
+                markdown=str(getattr(tbl, "markdown", "") or ""),
             )
         )
     await db.commit()
-
-
-async def get_paper_tables(db: AsyncSession, paper_id: str) -> List[PaperTable]:
-    result = await db.execute(
-        select(PaperTable)
-        .where(PaperTable.paper_id == uuid.UUID(paper_id))
-        .order_by(PaperTable.page.asc())
-    )
-    return list(result.scalars().all())
 
 
 async def save_paper_figures(
     db: AsyncSession,
     paper_id: str,
     chat_id: str,
-    figures: list,
+    figures: List[Any],
 ) -> None:
-    """Idempotently store extracted PDF figures/images for a paper."""
-    pid = uuid.UUID(paper_id)
-    cid = uuid.UUID(chat_id)
+    pid = uuid.UUID(str(paper_id))
+    cid = uuid.UUID(str(chat_id))
     await db.execute(delete(PaperFigure).where(PaperFigure.paper_id == pid))
     for fig in figures:
-        if isinstance(fig, dict):
-            page = int(fig.get("page", 0))
-            caption = str(fig.get("caption") or "")
-            width = int(fig.get("width") or 0)
-            height = int(fig.get("height") or 0)
-            image_path = str(fig.get("image_path") or "")
-            ocr_text = str(fig.get("ocr_text") or "")
-        else:
-            page = int(getattr(fig, "page", 0))
-            caption = str(getattr(fig, "caption", "") or "")
-            width = int(getattr(fig, "width", 0) or 0)
-            height = int(getattr(fig, "height", 0) or 0)
-            image_path = str(getattr(fig, "image_path", "") or "")
-            ocr_text = str(getattr(fig, "ocr_text", "") or "")
         db.add(
             PaperFigure(
                 paper_id=pid,
                 chat_id=cid,
-                page=page + 1 if page >= 0 else 1,
-                caption=caption[:500],
-                width=width,
-                height=height,
-                image_path=image_path[:1000],
-                ocr_text=ocr_text,
+                page=int(getattr(fig, "page", 0)),
+                caption=str(getattr(fig, "caption", "") or ""),
+                image_path=str(getattr(fig, "image_path", "") or ""),
+                width=int(getattr(fig, "width", 0)),
+                height=int(getattr(fig, "height", 0)),
+                ocr_text=str(getattr(fig, "ocr_text", "") or ""),
             )
         )
     await db.commit()
-
-
-async def get_paper_figures(db: AsyncSession, paper_id: str) -> List[PaperFigure]:
-    result = await db.execute(
-        select(PaperFigure)
-        .where(PaperFigure.paper_id == uuid.UUID(paper_id))
-        .order_by(PaperFigure.page.asc())
-    )
-    return list(result.scalars().all())
 
 
 async def save_paper_references(
     db: AsyncSession,
     paper_id: str,
     chat_id: str,
-    references: list,
+    refs: List[Dict[str, Any]],
 ) -> None:
-    """Idempotently store parsed/resolved bibliographic references for a paper."""
-    pid = uuid.UUID(paper_id)
-    cid = uuid.UUID(chat_id)
+    pid = uuid.UUID(str(paper_id))
+    cid = uuid.UUID(str(chat_id))
     await db.execute(delete(PaperReference).where(PaperReference.paper_id == pid))
-    for i, ref in enumerate(references, 1):
-        raw_linked = ref.get("linked_paper_id")
-        linked_uuid = None
-        if raw_linked:
-            try:
-                linked_uuid = uuid.UUID(str(raw_linked))
-            except ValueError:
-                linked_uuid = None
-        year_val = ref.get("year")
-        try:
-            year_int = int(year_val) if year_val not in (None, "") else None
-        except (TypeError, ValueError):
-            year_int = None
-        cites_val = ref.get("citation_count")
-        try:
-            cites_int = int(cites_val) if cites_val not in (None, "") else None
-        except (TypeError, ValueError):
-            cites_int = None
+    for ref in refs:
+        linked = ref.get("linked_paper_id")
         db.add(
             PaperReference(
                 paper_id=pid,
                 chat_id=cid,
-                ref_index=int(ref.get("ref_index") or i),
-                raw_text=str(ref.get("raw_text") or "")[:2000],
-                title=str(ref.get("title") or "")[:500],
-                authors=list(ref.get("authors") or [])[:12],
-                year=year_int,
-                doi=str(ref.get("doi") or "")[:200],
-                arxiv_id=str(ref.get("arxiv_id") or "")[:80],
-                venue=str(ref.get("venue") or "")[:300],
-                url=str(ref.get("url") or "")[:1000],
-                external_id=str(ref.get("external_id") or "")[:200],
-                resolved=bool(ref.get("resolved", False)),
-                resolved_source=str(ref.get("resolved_source") or "")[:50],
-                citation_count=cites_int,
-                linked_paper_id=linked_uuid,
+                raw_text=str(ref.get("raw_text") or ""),
+                title=str(ref.get("title") or ""),
+                authors=list(ref.get("authors") or []),
+                year=ref.get("year"),
+                doi=ref.get("doi"),
+                arxiv_id=ref.get("arxiv_id"),
+                linked_paper_id=uuid.UUID(str(linked)) if linked else None,
             )
         )
     await db.commit()
 
 
-async def get_paper_references(db: AsyncSession, paper_id: str) -> List[PaperReference]:
-    result = await db.execute(
-        select(PaperReference)
-        .where(PaperReference.paper_id == uuid.UUID(paper_id))
-        .order_by(PaperReference.ref_index.asc())
+# ── Batched chat-level reads (eliminates N+1 in GET /analysis, fixes M-06) ────
+async def get_chat_tables_grouped(
+    db: AsyncSession, chat_id: str
+) -> Dict[str, List[Dict[str, Any]]]:
+    rows = (
+        (
+            await db.execute(
+                select(PaperTable)
+                .where(PaperTable.chat_id == uuid.UUID(str(chat_id)))
+                .order_by(PaperTable.page.asc())
+            )
+        )
+        .scalars()
+        .all()
     )
-    return list(result.scalars().all())
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    for r in rows:
+        grouped.setdefault(str(r.paper_id), []).append(
+            {
+                "id": str(r.id),
+                "page": r.page + 1,
+                "caption": r.caption,
+                "rows": r.rows,
+                "markdown": r.markdown,
+            }
+        )
+    return grouped
 
 
-async def get_chat_references(db: AsyncSession, chat_id: str) -> List[PaperReference]:
-    result = await db.execute(
-        select(PaperReference)
-        .where(PaperReference.chat_id == uuid.UUID(chat_id))
-        .order_by(PaperReference.paper_id.asc(), PaperReference.ref_index.asc())
+async def get_chat_figures_grouped(
+    db: AsyncSession, chat_id: str
+) -> Dict[str, List[Dict[str, Any]]]:
+    rows = (
+        (
+            await db.execute(
+                select(PaperFigure)
+                .where(PaperFigure.chat_id == uuid.UUID(str(chat_id)))
+                .order_by(PaperFigure.page.asc())
+            )
+        )
+        .scalars()
+        .all()
     )
-    return list(result.scalars().all())
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    for r in rows:
+        grouped.setdefault(str(r.paper_id), []).append(
+            {
+                "id": str(r.id),
+                "page": r.page + 1,
+                "caption": r.caption,
+                "width": r.width,
+                "height": r.height,
+                "ocr_text": r.ocr_text,
+                "has_image": bool(r.image_path),
+            }
+        )
+    return grouped
 
 
-# ── KnowledgeTriple ───────────────────────────────────────────────────────────
-async def get_triples_for_chat(
-    db: AsyncSession, chat_id: str, supported_only: bool = True
-) -> List[KnowledgeTriple]:
-    stmt = select(KnowledgeTriple).where(KnowledgeTriple.chat_id == uuid.UUID(chat_id))
-    if supported_only:
-        stmt = stmt.where(KnowledgeTriple.is_supported.is_(True))
-    result = await db.execute(stmt)
-    return list(result.scalars().all())
+async def get_chat_references_grouped(
+    db: AsyncSession, chat_id: str
+) -> Dict[str, List[Dict[str, Any]]]:
+    rows = (
+        (
+            await db.execute(
+                select(PaperReference).where(PaperReference.chat_id == uuid.UUID(str(chat_id)))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    for r in rows:
+        grouped.setdefault(str(r.paper_id), []).append(
+            {
+                "id": str(r.id),
+                "raw_text": r.raw_text,
+                "title": r.title,
+                "authors": r.authors or [],
+                "year": r.year,
+                "doi": r.doi,
+                "arxiv_id": r.arxiv_id,
+                "linked_paper_id": str(r.linked_paper_id) if r.linked_paper_id else None,
+            }
+        )
+    return grouped
 
 
-# ── PaperComparison ───────────────────────────────────────────────────────────
+async def get_paper_figure_by_id(
+    db: AsyncSession,
+    chat_id: str,
+    paper_id: str,
+    figure_id: str,
+) -> Optional[PaperFigure]:
+    """Direct single-row figure lookup (fixes L-05)."""
+    stmt = select(PaperFigure).where(
+        PaperFigure.id == uuid.UUID(str(figure_id)),
+        PaperFigure.paper_id == uuid.UUID(str(paper_id)),
+        PaperFigure.chat_id == uuid.UUID(str(chat_id)),
+    )
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def get_paper_tables(
+    db: AsyncSession, paper_id: str, chat_id: Optional[str] = None
+) -> List[Dict[str, Any]]:
+    conds: List[Any] = [PaperTable.paper_id == uuid.UUID(str(paper_id))]
+    if chat_id:
+        conds.append(PaperTable.chat_id == uuid.UUID(str(chat_id)))
+    rows = (
+        (await db.execute(select(PaperTable).where(*conds).order_by(PaperTable.page.asc())))
+        .scalars()
+        .all()
+    )
+    return [
+        {
+            "id": str(r.id),
+            "page": r.page + 1,
+            "caption": r.caption,
+            "rows": r.rows,
+            "markdown": r.markdown,
+        }
+        for r in rows
+    ]
+
+
+async def get_paper_figures(
+    db: AsyncSession, paper_id: str, chat_id: Optional[str] = None
+) -> List[Dict[str, Any]]:
+    conds: List[Any] = [PaperFigure.paper_id == uuid.UUID(str(paper_id))]
+    if chat_id:
+        conds.append(PaperFigure.chat_id == uuid.UUID(str(chat_id)))
+    rows = (
+        (await db.execute(select(PaperFigure).where(*conds).order_by(PaperFigure.page.asc())))
+        .scalars()
+        .all()
+    )
+    return [
+        {
+            "id": str(r.id),
+            "page": r.page + 1,
+            "caption": r.caption,
+            "image_path": r.image_path,
+            "width": r.width,
+            "height": r.height,
+            "ocr_text": r.ocr_text,
+        }
+        for r in rows
+    ]
+
+
+async def get_paper_references(
+    db: AsyncSession, paper_id: str, chat_id: Optional[str] = None
+) -> List[Dict[str, Any]]:
+    conds: List[Any] = [PaperReference.paper_id == uuid.UUID(str(paper_id))]
+    if chat_id:
+        conds.append(PaperReference.chat_id == uuid.UUID(str(chat_id)))
+    rows = (await db.execute(select(PaperReference).where(*conds))).scalars().all()
+    return [
+        {
+            "id": str(r.id),
+            "raw_text": r.raw_text,
+            "title": r.title,
+            "authors": r.authors or [],
+            "year": r.year,
+            "doi": r.doi,
+            "arxiv_id": r.arxiv_id,
+            "linked_paper_id": str(r.linked_paper_id) if r.linked_paper_id else None,
+        }
+        for r in rows
+    ]
+
+
+# ── Upsert comparison & literature review (no duplicate rows on re-analysis) ──
 async def save_comparison(
     db: AsyncSession,
     chat_id: str,
-    paper_ids: list,
-    comparison_type: str,
-    comparison_table: dict,
-    ranking: list,
+    comparison_table: Dict[str, Any],
+    ranking: List[str],
     evolution_trends: str,
     positioning: str,
-    web_papers_used: list,
 ) -> PaperComparison:
-    comp = PaperComparison(
-        chat_id=uuid.UUID(chat_id),
-        paper_ids=paper_ids,
-        comparison_type=comparison_type,
+    cid = uuid.UUID(str(chat_id))
+    existing = (
+        await db.execute(select(PaperComparison).where(PaperComparison.chat_id == cid))
+    ).scalar_one_or_none()
+    if existing:
+        existing.comparison_table = comparison_table  # type: ignore[assignment]
+        existing.ranking = list(ranking or [])  # type: ignore[assignment]
+        existing.evolution_trends = evolution_trends  # type: ignore[assignment]
+        existing.positioning = positioning  # type: ignore[assignment]
+        existing.updated_at = _utcnow()  # type: ignore[assignment]
+        await db.commit()
+        await db.refresh(existing)
+        return existing
+    row = PaperComparison(
+        chat_id=cid,
         comparison_table=comparison_table,
-        ranking=ranking,
+        ranking=list(ranking or []),
         evolution_trends=evolution_trends,
         positioning=positioning,
-        web_papers_used=web_papers_used,
     )
-    db.add(comp)
+    db.add(row)
     await db.commit()
-    await db.refresh(comp)
-    return comp
+    await db.refresh(row)
+    return row
 
 
 async def get_comparison(db: AsyncSession, chat_id: str) -> Optional[PaperComparison]:
-    return await db.scalar(
-        select(PaperComparison)
-        .where(PaperComparison.chat_id == uuid.UUID(chat_id))
-        .order_by(PaperComparison.created_at.desc())
-    )
+    return (
+        await db.execute(
+            select(PaperComparison).where(PaperComparison.chat_id == uuid.UUID(str(chat_id)))
+        )
+    ).scalar_one_or_none()
 
 
-# ── LiteratureReview ──────────────────────────────────────────────────────────
 async def save_literature_review(
     db: AsyncSession,
     chat_id: str,
-    paper_ids: list,
-    themes: list,
+    *,
+    themes: List[str],
     review_text: str,
     research_gaps_summary: str,
     future_directions: str,
+    cross_paper_gaps: List[Dict[str, Any]],
+    cross_paper_novelty: float,
+    field_insight: str,
     overall_quality: float,
-    cross_paper_gaps: Optional[list] = None,
-    field_level_insight: str = "",
-    cross_paper_novelty: float = 0.0,
-    bibliography: Optional[list] = None,
+    bibliography: Optional[List[Dict[str, Any]]] = None,
 ) -> LiteratureReview:
-    review = LiteratureReview(
-        chat_id=uuid.UUID(chat_id),
-        paper_ids=paper_ids,
-        themes=themes,
+    cid = uuid.UUID(str(chat_id))
+    existing = (
+        await db.execute(select(LiteratureReview).where(LiteratureReview.chat_id == cid))
+    ).scalar_one_or_none()
+    if existing:
+        existing.themes = list(themes or [])  # type: ignore[assignment]
+        existing.review_text = review_text  # type: ignore[assignment]
+        existing.research_gaps_summary = research_gaps_summary  # type: ignore[assignment]
+        existing.future_directions = future_directions  # type: ignore[assignment]
+        existing.cross_paper_gaps = list(cross_paper_gaps or [])  # type: ignore[assignment]
+        existing.cross_paper_novelty = float(cross_paper_novelty)  # type: ignore[assignment]
+        existing.field_insight = field_insight  # type: ignore[assignment]
+        existing.overall_quality = float(overall_quality)  # type: ignore[assignment]
+        existing.bibliography = list(bibliography or [])  # type: ignore[assignment]
+        existing.updated_at = _utcnow()  # type: ignore[assignment]
+        await db.commit()
+        await db.refresh(existing)
+        return existing
+    row = LiteratureReview(
+        chat_id=cid,
+        themes=list(themes or []),
         review_text=review_text,
         research_gaps_summary=research_gaps_summary,
         future_directions=future_directions,
-        overall_quality=overall_quality,
-        cross_paper_gaps=cross_paper_gaps or [],
-        field_level_insight=field_level_insight,
-        cross_paper_novelty=cross_paper_novelty,
-        bibliography=bibliography or [],
+        cross_paper_gaps=list(cross_paper_gaps or []),
+        cross_paper_novelty=float(cross_paper_novelty),
+        field_insight=field_insight,
+        overall_quality=float(overall_quality),
+        bibliography=list(bibliography or []),
     )
-    db.add(review)
+    db.add(row)
     await db.commit()
-    await db.refresh(review)
-    return review
+    await db.refresh(row)
+    return row
 
 
 async def get_literature_review(db: AsyncSession, chat_id: str) -> Optional[LiteratureReview]:
-    return await db.scalar(
-        select(LiteratureReview)
-        .where(LiteratureReview.chat_id == uuid.UUID(chat_id))
-        .order_by(LiteratureReview.created_at.desc())
-    )
+    return (
+        await db.execute(
+            select(LiteratureReview).where(LiteratureReview.chat_id == uuid.UUID(str(chat_id)))
+        )
+    ).scalar_one_or_none()
 
 
-# ── SaveHallucination ──────────────────────────────────────────────────────────
-async def save_hallucination(
-    db: AsyncSession,
-    paper_id: str,
-    hallucination_score: float,
-    faithfulness_score: float,
-    hallucinated_sentences: list,
-    summary_sentence_support: Optional[list] = None,
-) -> None:
-    fields: Dict[str, Any] = {
-        "hallucination_score": hallucination_score,
-        "faithfulness_score": faithfulness_score,
-        "hallucinated_sentences": hallucinated_sentences,
-    }
-    if summary_sentence_support is not None:
-        fields["summary_sentence_support"] = summary_sentence_support
-    await update_paper_analysis(db, paper_id, **fields)
-
-
-# ── GraphSnapshot ──────────────────────────────────────────────────────────────
-
-
+# ── Graph snapshots (upsert by (chat_id, paper_id)) ───────────────────────────
 async def save_snapshot(
     db: AsyncSession,
     chat_id: str,
     paper_id: str,
-    paper_year: int,
+    *,
+    paper_year: Optional[int],
+    paper_label: str,
     snapshot_order: int,
     node_count: int,
     edge_count: int,
     gap_count: int,
+    node_delta: int,
+    edge_delta: int,
+    gap_delta: int,
     gaps_closed: int,
     gaps_opened: int,
     closure_rate: float,
     velocity: float,
-    node_delta: int,
-    edge_delta: int,
-    snapshot_data: dict,
-) -> "GraphSnapshot":
-    """
-    Save a graph evolution snapshot to the database.
-    Called by GraphEvolutionTracker.snapshot() after each paper is processed.
-    """
+    gap_keys: List[str],
+    gaps_detail: List[Dict[str, Any]],
+) -> GraphSnapshot:
+    cid = uuid.UUID(str(chat_id))
+    pid = uuid.UUID(str(paper_id))
+    existing = (
+        await db.execute(
+            select(GraphSnapshot).where(GraphSnapshot.chat_id == cid, GraphSnapshot.paper_id == pid)
+        )
+    ).scalar_one_or_none()
+    if existing:
+        existing.paper_year = paper_year  # type: ignore[assignment]
+        existing.paper_label = paper_label[:255]  # type: ignore[assignment]
+        existing.snapshot_order = int(snapshot_order)  # type: ignore[assignment]
+        existing.node_count = int(node_count)  # type: ignore[assignment]
+        existing.edge_count = int(edge_count)  # type: ignore[assignment]
+        existing.gap_count = int(gap_count)  # type: ignore[assignment]
+        existing.node_delta = int(node_delta)  # type: ignore[assignment]
+        existing.edge_delta = int(edge_delta)  # type: ignore[assignment]
+        existing.gap_delta = int(gap_delta)  # type: ignore[assignment]
+        existing.gaps_closed = int(gaps_closed)  # type: ignore[assignment]
+        existing.gaps_opened = int(gaps_opened)  # type: ignore[assignment]
+        existing.closure_rate = float(closure_rate)  # type: ignore[assignment]
+        existing.velocity = float(velocity)  # type: ignore[assignment]
+        existing.gap_keys = list(gap_keys)  # type: ignore[assignment]
+        existing.gaps_detail = list(gaps_detail)  # type: ignore[assignment]
+        await db.commit()
+        await db.refresh(existing)
+        return existing
+
     snap = GraphSnapshot(
-        chat_id=uuid.UUID(chat_id),
-        paper_id=uuid.UUID(paper_id),
+        chat_id=cid,
+        paper_id=pid,
         paper_year=paper_year,
-        snapshot_order=snapshot_order,
-        node_count=node_count,
-        edge_count=edge_count,
-        node_delta=node_delta,
-        edge_delta=edge_delta,
-        gap_count=gap_count,
-        gaps_closed=gaps_closed,
-        gaps_opened=gaps_opened,
-        closure_rate=closure_rate,
-        velocity=velocity,
-        snapshot_data=snapshot_data,
+        paper_label=paper_label[:255],
+        snapshot_order=int(snapshot_order),
+        node_count=int(node_count),
+        edge_count=int(edge_count),
+        gap_count=int(gap_count),
+        node_delta=int(node_delta),
+        edge_delta=int(edge_delta),
+        gap_delta=int(gap_delta),
+        gaps_closed=int(gaps_closed),
+        gaps_opened=int(gaps_opened),
+        closure_rate=float(closure_rate),
+        velocity=float(velocity),
+        gap_keys=list(gap_keys),
+        gaps_detail=list(gaps_detail),
     )
     db.add(snap)
     await db.commit()
@@ -484,163 +605,10 @@ async def save_snapshot(
     return snap
 
 
-async def get_snapshots(
-    db: AsyncSession,
-    chat_id: str,
-) -> List["GraphSnapshot"]:
-    """
-    Return all snapshots for a chat, ordered by snapshot_order ascending.
-    Used by GraphEvolutionTracker to compute deltas and by the API endpoint.
-    """
-    result = await db.execute(
+async def get_chat_snapshots(db: AsyncSession, chat_id: str) -> List[GraphSnapshot]:
+    stmt = (
         select(GraphSnapshot)
-        .where(GraphSnapshot.chat_id == uuid.UUID(chat_id))
+        .where(GraphSnapshot.chat_id == uuid.UUID(str(chat_id)))
         .order_by(GraphSnapshot.snapshot_order.asc())
     )
-    return list(result.scalars().all())
-
-
-async def get_latest_snapshot(
-    db: AsyncSession,
-    chat_id: str,
-) -> Optional["GraphSnapshot"]:
-    """
-    Return the most recent snapshot for a chat.
-    """
-    return await db.scalar(
-        select(GraphSnapshot)
-        .where(GraphSnapshot.chat_id == uuid.UUID(chat_id))
-        .order_by(GraphSnapshot.snapshot_order.desc())
-    )
-
-
-# ── AnalysisRun / AnalysisStageRun ───────────────────────────────────────────
-async def create_analysis_run(
-    db: AsyncSession,
-    chat_id: str,
-    llm_id: str,
-) -> AnalysisRun:
-    run = AnalysisRun(
-        id=uuid.uuid4(),
-        chat_id=uuid.UUID(chat_id),
-        llm_id=llm_id,
-        status="running",
-        started_at=datetime.now(timezone.utc),
-    )
-    db.add(run)
-    await db.commit()
-    await db.refresh(run)
-    return run
-
-
-async def finish_analysis_run(
-    db: AsyncSession,
-    run_id: str,
-    status: str,
-    duration_ms: float,
-    error: str = "",
-) -> None:
-    await db.execute(
-        update(AnalysisRun)
-        .where(AnalysisRun.id == uuid.UUID(run_id))
-        .values(
-            status=status,
-            duration_ms=round(duration_ms, 2),
-            error=error,
-            finished_at=datetime.now(timezone.utc),
-        )
-    )
-    await db.commit()
-
-
-async def create_stage_run(
-    db: AsyncSession,
-    run_id: str,
-    chat_id: str,
-    stage: str,
-    paper_id: Optional[str] = None,
-) -> AnalysisStageRun:
-    stage_run = AnalysisStageRun(
-        id=uuid.uuid4(),
-        run_id=uuid.UUID(run_id),
-        chat_id=uuid.UUID(chat_id),
-        paper_id=uuid.UUID(paper_id) if paper_id else None,
-        stage=stage,
-        status="running",
-        started_at=datetime.now(timezone.utc),
-    )
-    db.add(stage_run)
-    await db.commit()
-    await db.refresh(stage_run)
-    return stage_run
-
-
-async def finish_stage_run(
-    db: AsyncSession,
-    stage_id: str,
-    status: str,
-    duration_ms: float,
-    model_name: Optional[str] = None,
-    input_tokens: Optional[int] = None,
-    output_tokens: Optional[int] = None,
-    total_tokens: Optional[int] = None,
-    error: Optional[str] = None,
-) -> None:
-    await db.execute(
-        update(AnalysisStageRun)
-        .where(AnalysisStageRun.id == uuid.UUID(stage_id))
-        .values(
-            status=status,
-            duration_ms=round(duration_ms, 2),
-            model_name=model_name,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            total_tokens=total_tokens,
-            error=error,
-            finished_at=datetime.now(timezone.utc),
-        )
-    )
-    await db.commit()
-
-
-async def get_latest_analysis_run_with_stages(
-    db: AsyncSession,
-    chat_id: str,
-) -> Optional[Dict[str, Any]]:
-    run = await db.scalar(
-        select(AnalysisRun)
-        .where(AnalysisRun.chat_id == uuid.UUID(chat_id))
-        .options(selectinload(AnalysisRun.stages))
-        .order_by(AnalysisRun.started_at.desc())
-    )
-    if not run:
-        return None
-    stages_sorted = sorted(
-        run.stages,
-        key=lambda s: s.started_at or datetime.min.replace(tzinfo=timezone.utc),
-    )
-    return {
-        "run_id": str(run.id),
-        "status": run.status,
-        "error": run.error or None,
-        "llm_id": run.llm_id,
-        "duration_ms": run.duration_ms,
-        "started_at": run.started_at.isoformat() if run.started_at else None,
-        "finished_at": run.finished_at.isoformat() if run.finished_at else None,
-        "stages": [
-            {
-                "stage": s.stage,
-                "paper_id": str(s.paper_id) if s.paper_id else None,
-                "status": s.status,
-                "duration_ms": s.duration_ms,
-                "model_name": s.model_name,
-                "input_tokens": s.input_tokens,
-                "output_tokens": s.output_tokens,
-                "total_tokens": s.total_tokens,
-                "error": s.error,
-                "started_at": s.started_at.isoformat() if s.started_at else None,
-                "finished_at": s.finished_at.isoformat() if s.finished_at else None,
-            }
-            for s in stages_sorted
-        ],
-    }
+    return list((await db.execute(stmt)).scalars().all())

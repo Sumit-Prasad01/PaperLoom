@@ -1,58 +1,66 @@
-"""
-paper_router.py — PDF upload + analysis pipeline endpoints
-POST /chats/{chat_id}/upload
-GET  /chats/{chat_id}/status
-POST /chats/{chat_id}/analyze
-GET  /chats/{chat_id}/analysis-status
-GET  /chats/{chat_id}/analysis
-"""
+"""PDF upload, analysis job lifecycle, batched analysis retrieval, and figure/page serving."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import mimetypes
 import os
 import re
+import shutil
 import uuid
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import aiofiles
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.deps import enforce_rate_limit, get_current_user
+from api.deps import enforce_rate_limit, get_current_user, get_owned_chat
 from src.research_intelligence_system.constants import (
     BASE_DIR,
     MAX_FILES_PER_CHAT,
     MAX_MB,
     MAX_USER_STORAGE_MB,
 )
-from src.research_intelligence_system.database.chat_repository import get_chat, get_user_chats
+from src.research_intelligence_system.database.chat_repository import (
+    get_chat,
+    get_user_chats,
+    update_chat_title,
+)
 from src.research_intelligence_system.database.database import get_db
 from src.research_intelligence_system.database.job_repository import (
-    ConcurrentAnalysisError,
     create_job,
+    finish_job,
     get_active_job,
-    get_jobs_for_chat,
+    get_job_stages,
     get_latest_job,
+    list_chat_jobs,
     request_job_cancel,
 )
+from src.research_intelligence_system.database.models import PaperAnalysis
 from src.research_intelligence_system.database.paper_repository import (
     delete_paper_analysis,
+    get_chat_analyses,
+    get_chat_figures_grouped,
+    get_chat_references_grouped,
+    get_chat_snapshots,
+    get_chat_tables_grouped,
     get_comparison,
-    get_latest_analysis_run_with_stages,
     get_literature_review,
-    get_paper_analyses,
     get_paper_analysis,
-    get_paper_by_hash,
-    get_paper_figures,
+    get_paper_figure_by_id,
     get_paper_references,
-    get_paper_tables,
-    get_snapshots,
 )
+from src.research_intelligence_system.rag.retriever import invalidate_retriever_cache
+from src.research_intelligence_system.rag.vector_store import (
+    async_delete_by_paper,
+    invalidate_search_cache,
+)
+from src.research_intelligence_system.services.redis_service import bump_chat_version
 from src.research_intelligence_system.utils.logger import get_logger
-from src.research_intelligence_system.utils.observability import chat_id_var
+from src.research_intelligence_system.utils.text_utils import clean_paper_title
 from src.research_intelligence_system.worker import enqueue_job, signal_job_cancel
 
 logger = get_logger(__name__)
@@ -79,10 +87,12 @@ def _scan_dirs_bytes(base_dir: str, chat_ids: List[str]) -> int:
         chat_dir = os.path.join(base_dir, cid)
         if not os.path.isdir(chat_dir):
             continue
-        with os.scandir(chat_dir) as entries:
-            for entry in entries:
-                if entry.is_file():
-                    total += entry.stat().st_size
+        for root, _dirs, files in os.walk(chat_dir):
+            for name in files:
+                try:
+                    total += os.path.getsize(os.path.join(root, name))
+                except OSError:
+                    continue
     return total
 
 
@@ -94,19 +104,20 @@ async def _user_storage_bytes(db: AsyncSession, user_id: str) -> int:
     return await asyncio.to_thread(_scan_dirs_bytes, BASE_DIR, chat_ids)
 
 
-def _remove_file_quietly(file_path: str) -> None:
-    try:
-        os.remove(file_path)
-    except OSError:
-        pass
+def _remove_file_sync(file_path: str) -> None:
+    if file_path and os.path.exists(file_path):
+        try:
+            os.remove(file_path)
+        except OSError as exc:
+            logger.debug(f"[PAPER] failed removing {file_path}: {exc}")
 
 
-async def _get_owned_chat(db: AsyncSession, chat_id: str, user: dict):
-    chat_id_var.set(chat_id)
-    chat = await get_chat(db, chat_id, user["sub"])
-    if not chat:
-        raise HTTPException(404, "Chat not found.")
-    return chat
+def _remove_dir_sync(dir_path: str) -> None:
+    if dir_path and os.path.isdir(dir_path):
+        try:
+            shutil.rmtree(dir_path)
+        except OSError as exc:
+            logger.warning(f"[PAPER] failed removing dir {dir_path}: {exc}")
 
 
 def _resolve_paper_pdf_path(chat_id: str, filename: str) -> Optional[str]:
@@ -128,9 +139,9 @@ def _resolve_paper_pdf_path(chat_id: str, filename: str) -> Optional[str]:
 
 
 def _render_pdf_page_png(pdf_path: str, page_number: int, highlight: Optional[str] = None) -> bytes:
-    import fitz
+    import pymupdf
 
-    with fitz.open(pdf_path) as doc:
+    with pymupdf.open(pdf_path) as doc:
         if page_number < 1 or page_number > len(doc):
             raise ValueError(f"Page {page_number} out of range (1..{len(doc)}).")
         page = doc[page_number - 1]
@@ -149,14 +160,13 @@ def _render_pdf_page_png(pdf_path: str, page_number: int, highlight: Optional[st
                     break
             for rect in rects[:8]:
                 page.add_highlight_annot(rect)
-        pix = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(1.5, 1.5), alpha=False)
         return pix.tobytes("png")
 
 
-# ── Endpoints ─────────────────────────────────────────────────────────────────
 @router.post("/{chat_id}/upload")
 async def upload_pdf(
-    chat_id: str,
+    chat_id: uuid.UUID,
     request: Request,
     file: UploadFile = File(...),
     user: dict = Depends(get_current_user),
@@ -165,30 +175,29 @@ async def upload_pdf(
     await enforce_rate_limit(
         request, "chat_upload", limit=10, window_seconds=60, subject=str(user.get("sub") or "")
     )
-    await _get_owned_chat(db, chat_id, user)
+    await get_owned_chat(db, chat_id, user)
+    cid = str(chat_id)
 
     orig_name = _sanitize_filename(file.filename or "document.pdf")
     if not orig_name.lower().endswith(".pdf"):
         raise HTTPException(400, "Only PDF files accepted.")
 
-    remaining_user_quota: Optional[int] = None
-    if db is not None:
-        existing_analyses = await get_paper_analyses(db, chat_id)
-        if len(existing_analyses) >= MAX_FILES_PER_CHAT:
-            raise HTTPException(400, f"Maximum PDFs per chat ({MAX_FILES_PER_CHAT}) reached.")
-        used_bytes = await _user_storage_bytes(db, str(user["sub"]))
-        quota_bytes = MAX_USER_STORAGE_MB * 1024 * 1024
-        if used_bytes >= quota_bytes:
-            raise HTTPException(413, f"User storage quota ({MAX_USER_STORAGE_MB} MB) exceeded.")
-        remaining_user_quota = quota_bytes - used_bytes
+    existing_analyses = await get_chat_analyses(db, cid)
+    if len(existing_analyses) >= MAX_FILES_PER_CHAT:
+        raise HTTPException(400, f"Maximum PDFs per chat ({MAX_FILES_PER_CHAT}) reached.")
+    used_bytes = await _user_storage_bytes(db, str(user["sub"]))
+    quota_bytes = MAX_USER_STORAGE_MB * 1024 * 1024
+    if used_bytes >= quota_bytes:
+        raise HTTPException(413, f"User storage quota ({MAX_USER_STORAGE_MB} MB) exceeded.")
+    remaining_user_quota = quota_bytes - used_bytes
 
     max_bytes = MAX_MB * 1024 * 1024
-    chat_dir = os.path.join(BASE_DIR, chat_id)
-    os.makedirs(chat_dir, exist_ok=True)
+    chat_dir = os.path.join(BASE_DIR, cid)
+    await asyncio.to_thread(os.makedirs, chat_dir, exist_ok=True)
     safe_name = f"{uuid.uuid4().hex}_{orig_name}"
     file_path = os.path.join(chat_dir, safe_name)
 
-    hasher = hashlib.md5()
+    hasher = hashlib.sha256()
     total_bytes = 0
     header_checked = False
     try:
@@ -204,7 +213,7 @@ async def upload_pdf(
                 total_bytes += len(chunk)
                 if total_bytes > max_bytes:
                     raise HTTPException(413, f"File exceeds {MAX_MB} MB.")
-                if remaining_user_quota is not None and total_bytes > remaining_user_quota:
+                if total_bytes > remaining_user_quota:
                     raise HTTPException(
                         413, f"User storage quota ({MAX_USER_STORAGE_MB} MB) exceeded."
                     )
@@ -215,58 +224,93 @@ async def upload_pdf(
             raise HTTPException(400, "Invalid PDF file (empty upload).")
 
         file_hash = hasher.hexdigest()
-        existing_paper = await get_paper_by_hash(db, chat_id, file_hash)
-        if existing_paper:
-            _remove_file_quietly(file_path)
-            return JSONResponse(
-                status_code=409,
-                content={
-                    "detail": "This PDF has already been uploaded to this chat.",
-                    "duplicate": True,
-                    "paper_id": str(existing_paper.id),
-                    "filename": existing_paper.filename,
-                },
-            )
     except Exception:
-        _remove_file_quietly(file_path)
+        await asyncio.to_thread(_remove_file_sync, file_path)
         raise
 
-    logger.info(f"[INGEST] queuing durable job chat_id={chat_id} path={file_path}")
+    # Reserve PaperAnalysis atomically to prevent TOCTOU duplicate uploads (M-08)
+    paper = PaperAnalysis(
+        id=uuid.uuid4(),
+        chat_id=chat_id,
+        filename=safe_name,
+        file_hash=file_hash,
+        analysis_status="pending",
+    )
+    db.add(paper)
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        await asyncio.to_thread(_remove_file_sync, file_path)
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": "This PDF has already been uploaded to this chat.",
+                "duplicate": True,
+            },
+        )
+    await db.refresh(paper)
+    pid = str(paper.id)
+
+    # Set chat title on first uploaded PDF only
+    if not existing_analyses:
+        chat_row = await get_chat(db, cid)
+        if chat_row and (chat_row.title or "").strip() in ("", "New Chat"):
+            await update_chat_title(db, cid, clean_paper_title(orig_name)[:100])
+
     job = await create_job(
         db,
-        chat_id=chat_id,
+        chat_id=cid,
         job_type="ingest",
-        payload={"file_path": file_path, "source_filename": orig_name},
+        paper_id=pid,
+        payload={
+            "file_path": file_path,
+            "source_filename": orig_name,
+            "paper_id": pid,
+            "file_hash": file_hash,
+        },
     )
-    await enqueue_job(str(job.id), "ingest")
-    return {"status": "processing", "filename": safe_name, "job_id": str(job.id)}
+    try:
+        await enqueue_job(str(job.id), "ingest")
+    except Exception as exc:
+        logger.error(f"[UPLOAD] Redis enqueue failed for job={job.id}: {exc}")
+        await finish_job(db, str(job.id), "failed", error=f"Queue unavailable: {exc}")
+        await delete_paper_analysis(db, pid, cid)
+        await asyncio.to_thread(_remove_file_sync, file_path)
+        raise HTTPException(503, "Job queue is temporarily unavailable.")
+
+    return {
+        "status": "processing",
+        "filename": clean_paper_title(orig_name),
+        "stored_filename": safe_name,
+        "paper_id": pid,
+        "job_id": str(job.id),
+    }
 
 
 @router.get("/{chat_id}/status")
 async def ingest_status(
-    chat_id: str,
+    chat_id: uuid.UUID,
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _get_owned_chat(db, chat_id, user)
-
-    jobs = await get_jobs_for_chat(db, chat_id, job_type="ingest") if db is not None else []
-    analyses = await get_paper_analyses(db, chat_id) if db is not None else []
+    await get_owned_chat(db, chat_id, user)
+    cid = str(chat_id)
+    jobs = await list_chat_jobs(db, cid, job_type="ingest", limit=20)
+    analyses = await get_chat_analyses(db, cid)
     paper_ids = [str(a.id) for a in analyses]
-    for j in jobs:
-        if j.paper_id and str(j.paper_id) not in paper_ids:
-            paper_ids.append(str(j.paper_id))
+    latest = jobs[0] if jobs else None
 
     if any(j.status in ("queued", "running") for j in jobs):
         mapped = "processing"
-    elif paper_ids or (jobs and jobs[0].status == "succeeded"):
-        mapped = "ready"
-    elif jobs and jobs[0].status in ("failed", "cancelled"):
+    elif latest and latest.status in ("failed", "cancelled"):
+        # Surface latest failed upload explicitly (fixes M-11)
         mapped = "failed"
+    elif paper_ids or (latest and latest.status == "succeeded"):
+        mapped = "ready"
     else:
         mapped = "unknown"
 
-    latest = jobs[0] if jobs else None
     return {
         "status": mapped,
         "paper_ids": paper_ids,
@@ -277,33 +321,31 @@ async def ingest_status(
 
 @router.post("/{chat_id}/analyze")
 async def trigger_analysis(
-    chat_id: str,
+    chat_id: uuid.UUID,
     resume: bool = Query(default=True),
     force: bool = Query(default=False),
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Queue durable multi-agent analysis pipeline on uploaded papers."""
-    chat = await _get_owned_chat(db, chat_id, user)
+    chat = await get_owned_chat(db, chat_id, user)
+    cid = str(chat_id)
 
-    active_ingest = await get_active_job(db, chat_id, "ingest")
-    if active_ingest is not None:
+    if await get_active_job(db, cid, "ingest") is not None:
         raise HTTPException(400, "PDF still processing — please wait.")
 
-    analyses = await get_paper_analyses(db, chat_id)
+    analyses = await get_chat_analyses(db, cid)
     paper_ids = [str(a.id) for a in analyses]
     if not paper_ids:
         raise HTTPException(400, "No papers found. Upload a PDF first.")
 
-    existing_analyze = await get_active_job(db, chat_id, "analyze")
-    if existing_analyze is not None:
+    if await get_active_job(db, cid, "analyze") is not None:
         raise HTTPException(409, "An analysis job is already running for this chat.")
 
     effective_resume = False if force else resume
     try:
         job = await create_job(
             db,
-            chat_id=chat_id,
+            chat_id=cid,
             job_type="analyze",
             payload={
                 "paper_ids": paper_ids,
@@ -312,10 +354,17 @@ async def trigger_analysis(
                 "force": force,
             },
         )
-    except ConcurrentAnalysisError as exc:
-        raise HTTPException(409, str(exc))
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "An analysis job is already running for this chat.")
 
-    await enqueue_job(str(job.id), "analyze")
+    try:
+        await enqueue_job(str(job.id), "analyze")
+    except Exception as exc:
+        logger.error(f"[ANALYZE] Redis enqueue failed for job={job.id}: {exc}")
+        await finish_job(db, str(job.id), "failed", error=f"Queue unavailable: {exc}")
+        raise HTTPException(503, "Job queue is temporarily unavailable.")
+
     return {
         "status": "running",
         "paper_count": len(paper_ids),
@@ -327,154 +376,113 @@ async def trigger_analysis(
 
 @router.post("/{chat_id}/analysis/cancel")
 async def cancel_analysis(
-    chat_id: str,
+    chat_id: uuid.UUID,
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Request cooperative cancellation of an active analyze job."""
-    await _get_owned_chat(db, chat_id, user)
-
-    job = await request_job_cancel(db, chat_id)
-    if not job:
+    await get_owned_chat(db, chat_id, user)
+    cid = str(chat_id)
+    active = await get_active_job(db, cid, "analyze")
+    if not active:
         raise HTTPException(404, "No active analysis job to cancel.")
 
-    await signal_job_cancel(str(job.id))
+    await request_job_cancel(db, str(active.id))
+    try:
+        await signal_job_cancel(str(active.id))
+    except Exception as exc:
+        logger.warning(f"[CANCEL] Redis cancel flag failed (DB flag recorded): {exc}")
     return {
-        "status": "cancelling" if job.status == "running" else job.status,
-        "job_id": str(job.id),
+        "status": "cancelling" if active.status == "running" else active.status,
+        "job_id": str(active.id),
     }
 
 
 @router.get("/{chat_id}/analysis-status")
 async def analysis_status(
-    chat_id: str,
+    chat_id: uuid.UUID,
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _get_owned_chat(db, chat_id, user)
+    """Read exclusively from consolidated `jobs` + `job_stages` (fixes H-02)."""
+    await get_owned_chat(db, chat_id, user)
+    latest_job = await get_latest_job(db, str(chat_id), "analyze")
+    if latest_job is None:
+        return {"status": "not_started", "error": None, "stages": []}
 
-    latest_job = await get_latest_job(db, chat_id, "analyze") if db is not None else None
-    run_data = await get_latest_analysis_run_with_stages(db, chat_id) if db is not None else None
-
-    if latest_job is not None:
-        mapped_status = _ANALYSIS_STATUS_MAP.get(latest_job.status, latest_job.status)
-        if run_data and run_data.get("stages"):
-            stages = run_data["stages"]
-        else:
-            stages = [
-                {
-                    "stage": s.stage,
-                    "paper_id": str(s.paper_id) if s.paper_id else None,
-                    "status": s.status,
-                    "duration_ms": s.duration_ms,
-                    "error": s.error,
-                    "output_pointer": s.output_pointer,
-                    "attempts": s.attempts,
-                    "started_at": s.started_at.isoformat() if s.started_at else None,
-                    "finished_at": s.finished_at.isoformat() if s.finished_at else None,
-                }
-                for s in (latest_job.stages or [])
-            ]
-        resp: Dict[str, object] = {
-            "status": mapped_status,
-            "job_status": latest_job.status,
-            "job_id": str(latest_job.id),
-            "error": latest_job.error or (run_data["error"] if run_data else None) or None,
-            "stages": stages,
-        }
-        if run_data:
-            resp["run_id"] = run_data["run_id"]
-            resp["duration_ms"] = run_data["duration_ms"]
-        return resp
-
-    if run_data:
-        return {
-            "status": run_data["status"],
-            "error": run_data["error"],
-            "run_id": run_data["run_id"],
-            "duration_ms": run_data["duration_ms"],
-            "stages": run_data["stages"],
-        }
-
-    return {"status": "not_started", "error": None, "stages": []}
+    stages = await get_job_stages(db, str(latest_job.id))
+    job_status = str(latest_job.status)
+    return {
+        "status": _ANALYSIS_STATUS_MAP.get(job_status, job_status),
+        "job_status": job_status,
+        "job_id": str(latest_job.id),
+        "duration_ms": latest_job.duration_ms,
+        "error": latest_job.error or None,
+        "stages": stages,
+    }
 
 
 @router.get("/{chat_id}/analysis")
 async def get_analysis(
-    chat_id: str,
+    chat_id: uuid.UUID,
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Return all agent outputs for this chat."""
-    await _get_owned_chat(db, chat_id, user)
-
-    analyses = await get_paper_analyses(db, chat_id)
+    """Return full analysis using batched chat-scoped queries (3 queries vs 3N+4, M-06)."""
+    await get_owned_chat(db, chat_id, user)
+    cid = str(chat_id)
+    analyses = await get_chat_analyses(db, cid)
     if not analyses:
         raise HTTPException(404, "No analysis found. Run analysis first.")
 
-    comparison = await get_comparison(db, chat_id)
-    lit_review = await get_literature_review(db, chat_id)
+    comparison = await get_comparison(db, cid)
+    lit_review = await get_literature_review(db, cid)
+    tables_by_paper = await get_chat_tables_grouped(db, cid)
+    figs_by_paper = await get_chat_figures_grouped(db, cid)
+    refs_by_paper = await get_chat_references_grouped(db, cid)
+    snapshots = await get_chat_snapshots(db, cid)
 
-    paper_list = []
+    paper_list: List[Dict[str, Any]] = []
     for a in analyses:
-        figs = await get_paper_figures(db, str(a.id)) if db is not None else []
-        refs = await get_paper_references(db, str(a.id)) if db is not None else []
-        tbls = await get_paper_tables(db, str(a.id)) if db is not None else []
-        resolved_count = sum(1 for r in refs if r.resolved)
+        pid = str(a.id)
+        refs = refs_by_paper.get(pid, [])
+        linked_count = sum(1 for r in refs if r.get("linked_paper_id"))
         paper_list.append(
             {
-                "paper_id": str(a.id),
-                "filename": a.filename,
+                "paper_id": pid,
+                "filename": clean_paper_title(str(a.filename)),
+                "stored_filename": a.filename,
+                "paper_year": a.paper_year,
                 "status": a.analysis_status,
-                "entities": a.entities,
-                "summaries": a.summaries,
-                "refined_summary": a.refined_summary,
+                "error_message": a.error_message,
+                "entities": a.entities or {},
+                "summaries": a.summaries or {},
+                "refined_summary": a.refined_summary or "",
                 "quality_score": a.quality_score,
-                "research_gaps": a.research_gaps,
-                "future_directions": a.future_directions,
-                "triples": a.triples,
-                "similar_papers": a.similar_papers,
+                "critic_validated": bool(a.critic_validated),
+                "missing_entities": a.missing_entities or [],
+                "research_gaps": a.research_gaps or [],
+                "future_directions": a.future_directions or [],
+                "novelty_score": a.novelty_score,
+                "triples": a.triples or [],
                 "hallucination_score": a.hallucination_score,
                 "faithfulness_score": a.faithfulness_score,
-                "hallucinated_sentences": a.hallucinated_sentences,
-                "summary_sentence_support": getattr(a, "summary_sentence_support", None) or [],
-                "references": [_serialize_reference(r) for r in refs],
-                "tables": [
-                    {
-                        "id": str(t.id),
-                        "page": t.page,
-                        "caption": t.caption or "",
-                        "rows": t.rows or [],
-                        "markdown": t.markdown or "",
-                    }
-                    for t in tbls
-                ],
+                "hallucinated_sentences": a.hallucinated_sentences or [],
+                "summary_sentence_support": a.summary_sentence_support or [],
+                "references": refs,
+                "tables": tables_by_paper.get(pid, []),
+                "figures": figs_by_paper.get(pid, []),
                 "reference_stats": {
                     "total": len(refs),
-                    "resolved": resolved_count,
-                    "unresolved": len(refs) - resolved_count,
-                    "resolution_rate": round(resolved_count / len(refs), 4) if refs else 0.0,
+                    "linked": linked_count,
                 },
-                "figures": [
-                    {
-                        "id": str(f.id),
-                        "page": f.page,
-                        "caption": f.caption,
-                        "width": f.width,
-                        "height": f.height,
-                        "has_image": bool(f.image_path),
-                        "description": getattr(f, "ocr_text", "") or "",
-                    }
-                    for f in figs
-                ],
             }
         )
 
-    snapshots = await get_snapshots(db, chat_id) if db is not None else []
     evolution_curve = [
         {
             "order": s.snapshot_order,
             "paper_id": str(s.paper_id),
+            "paper_label": s.paper_label or f"Paper {s.snapshot_order}",
             "year": s.paper_year or 0,
             "nodes": s.node_count or 0,
             "edges": s.edge_count or 0,
@@ -492,160 +500,127 @@ async def get_analysis(
     return {
         "papers": paper_list,
         "evolution": {"curve": evolution_curve},
-        "comparison": {
-            "comparison_table": comparison.comparison_table if comparison else {},
-            "ranking": comparison.ranking if comparison else [],
-            "evolution_trends": comparison.evolution_trends if comparison else "",
-            "positioning": comparison.positioning if comparison else "",
-            "web_papers_used": comparison.web_papers_used if comparison else [],
-            "comparison_type": comparison.comparison_type if comparison else "",
-        }
-        if comparison
-        else {},
-        "literature_review": {
-            "themes": lit_review.themes if lit_review else [],
-            "review_text": lit_review.review_text if lit_review else "",
-            "research_gaps_summary": lit_review.research_gaps_summary if lit_review else "",
-            "future_directions": lit_review.future_directions if lit_review else "",
-            "overall_quality": lit_review.overall_quality if lit_review else 0.0,
-            "bibliography": getattr(lit_review, "bibliography", None) or [] if lit_review else [],
-        }
-        if lit_review
-        else {},
-        "cross_paper_gaps": {
-            "gaps": lit_review.cross_paper_gaps if lit_review else [],
-            "field_insight": lit_review.field_level_insight if lit_review else "",
-            "novelty_score": lit_review.cross_paper_novelty if lit_review else 0.0,
-        }
-        if lit_review
-        else {},
-    }
-
-
-def _serialize_reference(r) -> Dict[str, object]:
-    return {
-        "id": str(r.id),
-        "ref_index": r.ref_index,
-        "title": r.title,
-        "authors": r.authors or [],
-        "year": r.year,
-        "doi": r.doi or "",
-        "arxiv_id": r.arxiv_id or "",
-        "venue": r.venue or "",
-        "url": r.url or "",
-        "resolved": bool(r.resolved),
-        "resolved_source": r.resolved_source or "",
-        "citation_count": r.citation_count,
-        "linked_paper_id": str(r.linked_paper_id) if r.linked_paper_id else None,
-        "raw_text": r.raw_text or "",
+        "comparison": (
+            {
+                "comparison_table": comparison.comparison_table or {},
+                "ranking": comparison.ranking or [],
+                "evolution_trends": comparison.evolution_trends or "",
+                "positioning": comparison.positioning or "",
+            }
+            if comparison
+            else {}
+        ),
+        "literature_review": (
+            {
+                "themes": lit_review.themes or [],
+                "review_text": lit_review.review_text or "",
+                "research_gaps_summary": lit_review.research_gaps_summary or "",
+                "future_directions": lit_review.future_directions or "",
+                "overall_quality": lit_review.overall_quality or 0.0,
+                "bibliography": lit_review.bibliography or [],
+            }
+            if lit_review
+            else {}
+        ),
+        "cross_paper_gaps": (
+            {
+                "gaps": lit_review.cross_paper_gaps or [],
+                "field_insight": lit_review.field_insight or "",
+                "novelty_score": lit_review.cross_paper_novelty or 0.0,
+            }
+            if lit_review
+            else {}
+        ),
     }
 
 
 @router.get("/{chat_id}/papers/{paper_id}/references")
 async def get_paper_refs(
-    chat_id: str,
-    paper_id: str,
+    chat_id: uuid.UUID,
+    paper_id: uuid.UUID,
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Return parsed and resolved bibliographic references for a single uploaded paper."""
-    await _get_owned_chat(db, chat_id, user)
-    try:
-        uuid.UUID(paper_id)
-    except ValueError:
-        raise HTTPException(400, "Invalid paper_id.")
-
-    paper = await get_paper_analysis(db, paper_id)
-    if not paper or str(paper.chat_id) != str(chat_id):
+    await get_owned_chat(db, chat_id, user)
+    cid, pid = str(chat_id), str(paper_id)
+    paper = await get_paper_analysis(db, pid, chat_id=cid)
+    if not paper:
         raise HTTPException(404, "Paper not found.")
-
-    refs = await get_paper_references(db, paper_id) if db is not None else []
-    resolved = sum(1 for r in refs if r.resolved)
+    refs = await get_paper_references(db, pid, chat_id=cid)
+    linked = sum(1 for r in refs if r.get("linked_paper_id"))
     return {
-        "paper_id": paper_id,
+        "paper_id": pid,
         "total": len(refs),
-        "resolved": resolved,
-        "unresolved": len(refs) - resolved,
-        "resolution_rate": round(resolved / len(refs), 4) if refs else 0.0,
-        "references": [_serialize_reference(r) for r in refs],
+        "linked": linked,
+        "references": refs,
     }
 
 
 @router.delete("/{chat_id}/papers/{paper_id}")
 async def remove_paper(
-    chat_id: str,
-    paper_id: str,
+    chat_id: uuid.UUID,
+    paper_id: uuid.UUID,
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Remove an individual paper from a chat (Postgres, Qdrant, Neo4j, disk)."""
-    await _get_owned_chat(db, chat_id, user)
-    try:
-        uuid.UUID(paper_id)
-    except ValueError:
-        raise HTTPException(400, "Invalid paper_id.")
+    await get_owned_chat(db, chat_id, user)
+    cid, pid = str(chat_id), str(paper_id)
 
-    paper = await get_paper_analysis(db, paper_id)
-    if not paper or str(paper.chat_id) != str(chat_id):
+    if await get_active_job(db, cid, "ingest") or await get_active_job(db, cid, "analyze"):
+        raise HTTPException(409, "Cannot delete a paper while an ingest or analysis job is active.")
+
+    paper = await get_paper_analysis(db, pid, chat_id=cid)
+    if not paper:
         raise HTTPException(404, "Paper not found.")
 
-    pdf_path = _resolve_paper_pdf_path(chat_id, paper.filename)
-    ok = await delete_paper_analysis(db, chat_id, paper_id)
+    pdf_path = await asyncio.to_thread(_resolve_paper_pdf_path, cid, str(paper.filename))
+    figures_dir = os.path.join(BASE_DIR, cid, "figures", pid)
+
+    ok = await delete_paper_analysis(db, pid, cid)
     if not ok:
         raise HTTPException(404, "Paper not found.")
 
-    # Best-effort cleanup across Qdrant, Neo4j, retriever cache, and disk
     try:
-        from src.research_intelligence_system.rag.vector_store import _store
-
-        await asyncio.to_thread(_store.delete_by_paper, paper_id)
+        await async_delete_by_paper(pid, chat_id=cid)
     except Exception as exc:
-        logger.warning(f"[PAPER DELETE] Qdrant cleanup skipped for {paper_id}: {exc}")
+        logger.warning(f"[PAPER DELETE] Qdrant cleanup failed for {pid}: {exc}")
 
     try:
         from src.research_intelligence_system.knowledge_graph.neo4j_service import Neo4jService
 
-        await asyncio.to_thread(lambda: Neo4jService().delete_paper_graph(paper_id))
+        await asyncio.to_thread(lambda: Neo4jService().delete_paper_graph(pid, chat_id=cid))
     except Exception as exc:
-        logger.warning(f"[PAPER DELETE] Neo4j cleanup skipped for {paper_id}: {exc}")
+        logger.warning(f"[PAPER DELETE] Neo4j cleanup failed for {pid}: {exc}")
 
-    try:
-        from src.research_intelligence_system.rag.retriever import invalidate_retriever_cache
-
-        invalidate_retriever_cache(chat_id)
-    except Exception as exc:
-        logger.warning(f"[PAPER DELETE] retriever cache invalidation skipped: {exc}")
+    invalidate_retriever_cache(cid)
+    invalidate_search_cache(cid)
+    await bump_chat_version(cid)
 
     if pdf_path:
-        _remove_file_quietly(pdf_path)
-
-    return {"deleted": True, "paper_id": paper_id, "chat_id": chat_id}
+        await asyncio.to_thread(_remove_file_sync, pdf_path)
+    await asyncio.to_thread(_remove_dir_sync, figures_dir)
+    return {"deleted": True, "paper_id": pid, "chat_id": cid}
 
 
 @router.get("/{chat_id}/papers/{paper_id}/page/{page_number}.png")
 async def get_paper_page_image(
-    chat_id: str,
-    paper_id: str,
+    chat_id: uuid.UUID,
+    paper_id: uuid.UUID,
     page_number: int,
     highlight: Optional[str] = Query(default=None, max_length=500),
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Render a 1-indexed PDF page as PNG with optional snippet highlighting."""
-    await _get_owned_chat(db, chat_id, user)
+    await get_owned_chat(db, chat_id, user)
     if page_number < 1:
         raise HTTPException(400, "Page number must be >= 1.")
 
-    try:
-        uuid.UUID(paper_id)
-    except ValueError:
-        raise HTTPException(400, "Invalid paper_id.")
-
-    paper = await get_paper_analysis(db, paper_id)
-    if not paper or str(paper.chat_id) != str(chat_id):
+    cid, pid = str(chat_id), str(paper_id)
+    paper = await get_paper_analysis(db, pid, chat_id=cid)
+    if not paper:
         raise HTTPException(404, "Paper not found.")
 
-    pdf_path = _resolve_paper_pdf_path(chat_id, paper.filename)
+    pdf_path = await asyncio.to_thread(_resolve_paper_pdf_path, cid, str(paper.filename))
     if not pdf_path:
         raise HTTPException(404, "PDF file not found on disk.")
 
@@ -662,31 +637,21 @@ async def get_paper_page_image(
 
 @router.get("/{chat_id}/papers/{paper_id}/figures/{figure_id}.png")
 async def get_paper_figure_image(
-    chat_id: str,
-    paper_id: str,
-    figure_id: str,
+    chat_id: uuid.UUID,
+    paper_id: uuid.UUID,
+    figure_id: uuid.UUID,
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Serve an extracted embedded figure PNG with ownership and path-containment checks."""
-    await _get_owned_chat(db, chat_id, user)
-    try:
-        uuid.UUID(paper_id)
-        uuid.UUID(figure_id)
-    except ValueError:
-        raise HTTPException(400, "Invalid paper_id or figure_id.")
+    await get_owned_chat(db, chat_id, user)
+    cid, pid, fid = str(chat_id), str(paper_id), str(figure_id)
 
-    paper = await get_paper_analysis(db, paper_id)
-    if not paper or str(paper.chat_id) != str(chat_id):
-        raise HTTPException(404, "Paper not found.")
-
-    figs = await get_paper_figures(db, paper_id)
-    target = next((f for f in figs if str(f.id) == str(figure_id)), None)
+    target = await get_paper_figure_by_id(db, cid, pid, fid)
     if not target or not target.image_path:
         raise HTTPException(404, "Figure image not found.")
 
-    allowed_root = os.path.realpath(os.path.join(BASE_DIR, str(chat_id)))
-    resolved = os.path.realpath(target.image_path)
+    allowed_root = os.path.realpath(os.path.join(BASE_DIR, cid))
+    resolved = os.path.realpath(str(target.image_path))
     if not resolved.startswith(allowed_root + os.sep) or not os.path.isfile(resolved):
         raise HTTPException(404, "Figure file not found on disk.")
 
@@ -694,9 +659,10 @@ async def get_paper_figure_image(
         with open(resolved, "rb") as fh:
             return fh.read()
 
-    png_bytes = await asyncio.to_thread(_read_bytes)
+    raw_bytes = await asyncio.to_thread(_read_bytes)
+    media_type, _ = mimetypes.guess_type(resolved)
     return Response(
-        content=png_bytes,
-        media_type="image/png",
+        content=raw_bytes,
+        media_type=media_type or "image/png",
         headers={"Cache-Control": "private, max-age=3600"},
     )

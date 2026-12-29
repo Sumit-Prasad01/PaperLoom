@@ -1,63 +1,70 @@
-"""Shared cached PDF page preview helper for Streamlit UI."""
+"""Shared user-scoped cached PDF page and figure preview helpers for Streamlit UI."""
 
 from __future__ import annotations
 
+import logging
 from typing import Dict, Optional
 
-import requests
 import streamlit as st
 
-_SESSION = requests.Session()
+from frontend import state
+from frontend.api_client import get_http_session
+
+logger = logging.getLogger(__name__)
 
 
 @st.cache_data(ttl=3600, max_entries=64, show_spinner=False)
 def fetch_page_png(
-    _backend_url: str,
+    backend_url: str,
+    user_scope: str,
     _headers: Dict[str, str],
     chat_id: str,
     paper_id: str,
     page_number: int,
     highlight: str = "",
 ) -> Optional[bytes]:
-    """Fetch highlighted PDF page PNG from backend and cache across Streamlit reruns."""
+    _ = user_scope
     if not chat_id or not paper_id or page_number < 1:
         return None
     params = {"highlight": highlight[:300]} if highlight else {}
     try:
-        resp = _SESSION.get(
-            f"{_backend_url}/chats/{chat_id}/papers/{paper_id}/page/{page_number}.png",
+        resp = get_http_session().get(
+            f"{backend_url}/chats/{chat_id}/papers/{paper_id}/page/{page_number}.png",
             headers=_headers,
             params=params,
             timeout=15,
         )
         if resp.status_code == 200 and resp.content:
             return resp.content
-    except Exception:
-        return None
+        logger.warning("fetch_page_png HTTP %s", resp.status_code)
+    except Exception as exc:
+        logger.warning("fetch_page_png error: %s", exc)
     return None
 
 
 @st.cache_data(ttl=3600, max_entries=64, show_spinner=False)
 def fetch_figure_png(
-    _backend_url: str,
+    backend_url: str,
+    user_scope: str,
     _headers: Dict[str, str],
     chat_id: str,
     paper_id: str,
     figure_id: str,
 ) -> Optional[bytes]:
-    """Fetch an extracted paper figure PNG from backend and cache across reruns."""
+    _ = user_scope
     if not chat_id or not paper_id or not figure_id:
         return None
     try:
-        resp = _SESSION.get(
-            f"{_backend_url}/chats/{chat_id}/papers/{paper_id}/figures/{figure_id}.png",
+        resp = get_http_session().get(
+            f"{backend_url}/chats/{chat_id}/papers/{paper_id}/figures/{figure_id}.png",
             headers=_headers,
             timeout=15,
         )
         if resp.status_code == 200 and resp.content:
             return resp.content
-    except Exception:
-        return None
+        logger.warning("fetch_figure_png HTTP %s", resp.status_code)
+    except Exception as exc:
+        logger.warning("fetch_figure_png error: %s", exc)
     return None
 
 
@@ -71,7 +78,6 @@ def render_view_page_button(
     key: str = "",
     label: Optional[str] = None,
 ) -> None:
-    """Render a toggleable button that loads and displays the cited PDF page."""
     if not chat_id or not paper_id or not page_number:
         return
     state_key = f"_show_page_{key}"
@@ -81,6 +87,7 @@ def render_view_page_button(
         with st.spinner(f"Loading page {page_number} …"):
             png = fetch_page_png(
                 backend_url,
+                state.get_user_scope(),
                 headers,
                 chat_id,
                 paper_id,

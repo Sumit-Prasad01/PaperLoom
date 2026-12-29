@@ -1,4 +1,4 @@
-"""Shared text-cleaning, title normalization, and LLM JSON parsing helpers."""
+"""Shared text-cleaning, title normalization, and JSON extraction helpers."""
 
 from __future__ import annotations
 
@@ -7,40 +7,21 @@ import re
 from typing import Any, Dict
 
 _HYPHEN_SPLIT_RE = re.compile(r"(\w+)-\s+(\w+)")
-_MULTI_SPACE_RE = re.compile(r"\s{2,}")
+_MULTI_SPACE_RE = re.compile(r"[ \t]{2,}")
 _UUID_PREFIX_RE = re.compile(r"^[a-f0-9]{32}_")
 _PDF_EXT_RE = re.compile(r"\.pdf$", re.IGNORECASE)
-_FENCE_OPEN_RE = re.compile(r"```(?:json)?\s*")
-_FENCE_CLOSE_RE = re.compile(r"```\s*$", re.MULTILINE)
-_JSON_OBJECT_RE = re.compile(r"\{.*\}", re.DOTALL)
+_OUTER_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$", re.IGNORECASE)
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_SINGLE_QUOTE_KEY_RE = re.compile(r"(?<=[{,])\s*'([^']+)'\s*:")
-_SINGLE_QUOTE_VAL_RE = re.compile(r":\s*'([^']*)'")
 
-_MATH_SUBSCRIPTS: frozenset[str] = frozenset(
-    {
-        "prod",
-        "mse",
-        "mae",
-        "min",
-        "max",
-        "opt",
-        "est",
-        "ref",
-        "val",
-        "err",
-        "acc",
-        "lat",
-        "mem",
-        "out",
-        "init",
-    }
+# Restrict subscript stripping to unambiguous CamelCase+lowercase math artifacts (fixes H-23).
+# Never strips real English/ML words like Dropout, Layout, Retrieval, CrossRef, Minimax.
+_CAMEL_SUBSCRIPT_RE = re.compile(
+    r"^([A-Z][a-z]+[A-Z][a-zA-Z0-9]*)(prod|mse|mae|opt|est|err|lat|mem|init)$"
 )
-_SORTED_MATH_SUBSCRIPTS: tuple[str, ...] = tuple(sorted(_MATH_SUBSCRIPTS, key=len, reverse=True))
 
 
 def clean_hyphenated_text(text: str) -> str:
-    """Join mid-word hyphen splits from PDFs and collapse repeated spaces."""
+    """Join mid-word hyphen splits from PDFs and collapse repeated horizontal spaces."""
     if not text:
         return ""
     cleaned = _HYPHEN_SPLIT_RE.sub(r"\1\2", text)
@@ -58,14 +39,11 @@ def clean_paper_title(filename: str, default: str = "") -> str:
 
 
 def strip_latex_subscript(name: str) -> str:
-    """Strip trailing PDF/LaTeX math subscript artifacts from capitalized entity names."""
-    if not name or not name[0].isupper():
+    """Strip trailing LaTeX math subscript artifacts only from CamelCase model names."""
+    if not name:
         return name
-    lowered = name.lower()
-    for suffix in _SORTED_MATH_SUBSCRIPTS:
-        if lowered.endswith(suffix) and len(name) > len(suffix) + 1:
-            return name[: -len(suffix)]
-    return name
+    m = _CAMEL_SUBSCRIPT_RE.match(name.strip())
+    return m.group(1) if m else name
 
 
 def strip_control_chars(text: str) -> str:
@@ -74,25 +52,29 @@ def strip_control_chars(text: str) -> str:
 
 
 def strip_markdown_fences(raw: str) -> str:
-    """Remove Markdown code fences around LLM output."""
-    cleaned = _FENCE_OPEN_RE.sub("", raw)
-    return _FENCE_CLOSE_RE.sub("", cleaned).strip()
+    """Remove only outer wrapping Markdown code fences (preserves interior text)."""
+    return _OUTER_FENCE_RE.sub("", (raw or "").strip()).strip()
 
 
-def parse_llm_json(raw: str, fix_single_quotes: bool = True) -> Dict[str, Any]:
-    """Extract and parse a JSON object from an LLM response."""
-    cleaned = strip_markdown_fences(raw)
+def parse_llm_json(raw: str) -> Dict[str, Any]:
+    """Extract and parse the first valid JSON object from an LLM response using raw_decode."""
+    cleaned = strip_control_chars(strip_markdown_fences(raw))
+    if not cleaned:
+        raise ValueError("Empty LLM response")
     try:
-        return json.loads(cleaned)
+        data = json.loads(cleaned)
+        if isinstance(data, dict):
+            return data
     except json.JSONDecodeError:
         pass
 
-    match = _JSON_OBJECT_RE.search(cleaned)
-    if not match:
-        raise ValueError("No JSON object found in response")
-
-    candidate = strip_control_chars(match.group())
-    if fix_single_quotes:
-        candidate = _SINGLE_QUOTE_KEY_RE.sub(r' "\1":', candidate)
-        candidate = _SINGLE_QUOTE_VAL_RE.sub(r': "\1"', candidate)
-    return json.loads(candidate)
+    decoder = json.JSONDecoder()
+    for idx, ch in enumerate(cleaned):
+        if ch == "{":
+            try:
+                obj, _ = decoder.raw_decode(cleaned[idx:])
+                if isinstance(obj, dict):
+                    return obj
+            except json.JSONDecodeError:
+                continue
+    raise ValueError("No JSON object found in response")

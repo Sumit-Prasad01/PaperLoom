@@ -1,4 +1,5 @@
-# Core runtime dependencies for AMARIS (for exact locked installs, use: uv sync --frozen --inexact).
+# Core runtime dependencies for AMARIS (PDF-only local Ollama + HF bge-reranker-v2-m3).
+# For exact locked installs, use: uv sync --frozen --inexact
 # Install GPU PyTorch first for RTX 3050 so pip preserves your local +cuXXX wheel:
 #   pip install torch --index-url https://download.pytorch.org/whl/cu128
 torch>=2.5.0
@@ -10,9 +11,10 @@ pydantic[email]>=2.9.0
 pydantic-settings>=2.6.0
 python-dotenv>=1.0.1
 python-multipart>=0.0.12
+python-docx>=1.1.0
 aiofiles>=24.1.0
+httpx>=0.27.0
 requests>=2.32.0
-sseclient>=0.0.27
 streamlit>=1.40.0
 
 # Databases, Cache & Auth
@@ -21,28 +23,20 @@ asyncpg>=0.30.0
 alembic>=1.14.0
 redis>=5.2.0
 neo4j>=5.26.0
-passlib[bcrypt]>=1.7.4
-bcrypt==4.0.1
-python-jose[cryptography]>=3.3.0
+bcrypt>=4.0.1
+pyjwt>=2.9.0
 
-# RAG, Agents & LLM
-langchain>=0.3.0
+# RAG, Parsing & Vector Store
 langchain-core>=0.3.0
-langchain-community>=0.3.0
-langchain-qdrant>=0.2.0
 langchain-text-splitters>=0.3.0
-langgraph>=0.2.0
 qdrant-client>=1.12.0
-rank-bm25>=0.2.2
 docling>=2.0.0
 pymupdf>=1.24.0
-pypdf>=5.0.0
 
-# Local ML & Tools
+# Local Reranker & Visualization
 transformers>=4.46.0
 sentence-transformers>=3.2.0
 huggingface_hub>=0.26.0
 pandas>=2.2.0
 plotly>=5.24.0
 pyvis>=0.3.2
-arxiv>=2.1.0

@@ -1,52 +1,72 @@
+"""Async SQLAlchemy engine & session lifecycle (validated lazily, Alembic-managed schema)."""
+
 from __future__ import annotations
 
 import asyncio
-from typing import AsyncGenerator
+from typing import AsyncGenerator, Optional
+
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.pool import AsyncAdaptedQueuePool
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from src.research_intelligence_system.config.settings import settings
-from src.research_intelligence_system.database.models import Base
 from src.research_intelligence_system.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-# ── Engine ────────────────────────────────────────────────────────────────────
-# AsyncAdaptedQueuePool — connection pooling for better performance vs NullPool
-# pool_size=5: keep 5 connections alive
-# max_overflow=10: allow up to 10 extra under load
-# pool_pre_ping=True: verify connections before use (handles dropped connections)
-engine = create_async_engine(
-    settings.DATABASE_URL,
-    echo=False,
-    poolclass=AsyncAdaptedQueuePool,
-    pool_size=5,
-    max_overflow=10,
-    pool_timeout=30,
-    pool_pre_ping=True,
-)
-
-AsyncSessionLocal = async_sessionmaker(
-    bind=engine,
-    class_=AsyncSession,
-    expire_on_commit=False,
-    autoflush=False,
-)
+_engine: Optional[AsyncEngine] = None
+_session_factory: Optional[async_sessionmaker[AsyncSession]] = None
 
 
-async def init_db() -> None:
-    """Create all tables on startup."""
-    try:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-        logger.info("Database tables ready.")
-    except Exception as e:
-        logger.error(f"Database init failed: {e}")
-        raise
+def get_engine() -> AsyncEngine:
+    global _engine
+    if _engine is None:
+        url = (settings.DATABASE_URL or "").strip()
+        if not url:
+            raise RuntimeError("DATABASE_URL is not configured in environment/.env.")
+        _engine = create_async_engine(
+            url,
+            echo=False,
+            pool_size=5,
+            max_overflow=10,
+            pool_pre_ping=True,
+            pool_recycle=1800,
+        )
+    return _engine
+
+
+def get_session_factory() -> async_sessionmaker[AsyncSession]:
+    global _session_factory
+    if _session_factory is None:
+        _session_factory = async_sessionmaker(
+            bind=get_engine(),
+            class_=AsyncSession,
+            expire_on_commit=False,
+        )
+    return _session_factory
+
+
+def AsyncSessionLocal() -> AsyncSession:
+    """Create a fresh AsyncSession using the validated lazy engine."""
+    return get_session_factory()()
+
+
+async def dispose_engine() -> None:
+    """Dispose the SQLAlchemy pool cleanly during shutdown."""
+    global _engine, _session_factory
+    if _engine is not None:
+        await _engine.dispose()
+        _engine = None
+        _session_factory = None
+        logger.info("PostgreSQL engine disposed.")
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
+    """FastAPI dependency yielding one DB session per request."""
     async with AsyncSessionLocal() as session:
         try:
             yield session
@@ -56,15 +76,15 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
 
 
 async def check_db_health(timeout_s: float = 2.0) -> bool:
-    """Health check — returns True if DB is reachable."""
-
-    async def _ping() -> bool:
-        async with AsyncSessionLocal() as session:
-            await session.execute(text("SELECT 1"))
-        return True
-
+    """Health check — returns True if PostgreSQL responds to SELECT 1."""
     try:
+
+        async def _ping() -> bool:
+            async with get_engine().connect() as conn:
+                await conn.execute(text("SELECT 1"))
+            return True
+
         return await asyncio.wait_for(_ping(), timeout=timeout_s)
-    except Exception as e:
-        logger.warning(f"Database health check failed: {e}")
+    except Exception as exc:
+        logger.warning(f"PostgreSQL health check failed: {exc}")
         return False

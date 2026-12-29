@@ -1,79 +1,86 @@
+"""Lazy structured logging with TimedRotatingFileHandler & basic secret/email redaction."""
+
 from __future__ import annotations
 
 import json
 import logging
 import os
+import re
 import sys
 from datetime import datetime, timezone
+from logging.handlers import TimedRotatingFileHandler
+from typing import Any, Dict
 
 from src.research_intelligence_system.utils.observability import get_log_context
 
-LOGS_DIR = "logs"
-os.makedirs(LOGS_DIR, exist_ok=True)
-LOG_FILE = os.path.join(LOGS_DIR, f"log_{datetime.now().strftime('%Y-%m-%d')}.log")
+_SECRET_RE = re.compile(
+    r"(Bearer\s+[A-Za-z0-9._\-]+|eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+)"
+)
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
 
 
-class JsonFormatter(logging.Formatter):
-    """Formats log records as single-line JSON with correlation IDs."""
+def _redact(text: str) -> str:
+    text = _SECRET_RE.sub("[REDACTED_TOKEN]", text)
+    return _EMAIL_RE.sub("[REDACTED_EMAIL]", text)
 
+
+class _JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
-        payload = {
-            "timestamp": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
+        payload: Dict[str, Any] = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
             "level": record.levelname,
             "logger": record.name,
-            "message": record.getMessage(),
+            "message": _redact(record.getMessage()),
         }
         payload.update(get_log_context())
         if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
+            payload["exception"] = _redact(self.formatException(record.exc_info))
         return json.dumps(payload, ensure_ascii=False)
 
 
-class ContextTextFormatter(logging.Formatter):
-    """Human-readable fallback formatter when LOG_FORMAT=text."""
-
+class _TextFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
-        ctx = get_log_context()
-        ctx_str = " ".join(f"{k}={v}" for k, v in ctx.items())
-        base = super().format(record)
-        return f"{base} [{ctx_str}]" if ctx_str else base
+        base = f"{datetime.now(timezone.utc).isoformat()} | {record.levelname} | {record.name} | {record.getMessage()}"
+        return _redact(base)
 
 
-def _build_formatter() -> logging.Formatter:
-    fmt = os.getenv("LOG_FORMAT", "json").strip().lower()
-    if fmt == "text":
-        return ContextTextFormatter("%(asctime)s - %(levelname)s - %(name)s - %(message)s")
-    return JsonFormatter()
+_configured = False
 
 
-def _configure_root() -> None:
-    root = logging.getLogger()
-    level_name = os.getenv("LOG_LEVEL", "INFO").upper()
-    level = getattr(logging, level_name, logging.INFO)
-    root.setLevel(level)
-
-    if any(getattr(h, "_amaris_configured", False) for h in root.handlers):
+def configure_logging() -> None:
+    """Configure root logger lazily (stdout always; rotating file if writable)."""
+    global _configured
+    if _configured:
         return
+    _configured = True
 
-    formatter = _build_formatter()
+    level_name = os.environ.get("LOG_LEVEL", "INFO").upper()
+    level = getattr(logging, level_name, logging.INFO)
+    use_json = os.environ.get("LOG_FORMAT", "json").lower() != "text"
+    formatter: logging.Formatter = _JsonFormatter() if use_json else _TextFormatter()
 
-    file_handler = logging.FileHandler(LOG_FILE, encoding="utf-8")
-    file_handler.setFormatter(formatter)
-    file_handler._amaris_configured = True  # type: ignore[attr-defined]
+    root = logging.getLogger()
+    root.setLevel(level)
+    if not any(isinstance(h, logging.StreamHandler) for h in root.handlers):
+        sh = logging.StreamHandler(sys.stdout)
+        sh.setFormatter(formatter)
+        root.addHandler(sh)
 
-    stream_handler = logging.StreamHandler(sys.stdout)
-    stream_handler.setFormatter(formatter)
-    stream_handler._amaris_configured = True  # type: ignore[attr-defined]
-
-    root.addHandler(file_handler)
-    root.addHandler(stream_handler)
-
-
-_configure_root()
+    if os.environ.get("LOG_TO_FILE", "0") == "1":
+        try:
+            os.makedirs("logs", exist_ok=True)
+            fh = TimedRotatingFileHandler(
+                os.path.join("logs", "amaris.log"),
+                when="midnight",
+                backupCount=7,
+                encoding="utf-8",
+            )
+            fh.setFormatter(formatter)
+            root.addHandler(fh)
+        except OSError:
+            pass
 
 
 def get_logger(name: str) -> logging.Logger:
-    level_name = os.getenv("LOG_LEVEL", "INFO").upper()
-    logger = logging.getLogger(name)
-    logger.setLevel(getattr(logging, level_name, logging.INFO))
-    return logger
+    configure_logging()
+    return logging.getLogger(name)

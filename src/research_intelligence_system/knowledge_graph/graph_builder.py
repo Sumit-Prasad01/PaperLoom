@@ -1,13 +1,10 @@
-"""
-graph_builder.py — Orchestrates knowledge graph construction
-Takes entities + triples from agents → stores in Neo4j
-"""
+"""Thin graph builder delegating all Cypher queries to `Neo4jService`."""
 
 from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from src.research_intelligence_system.knowledge_graph.neo4j_service import Neo4jService
 from src.research_intelligence_system.utils.logger import get_logger
@@ -18,58 +15,23 @@ _POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="graph_builder")
 
 
 class GraphBuilder:
-    def __init__(self):
-        self.neo4j = Neo4jService()
+    def __init__(self, neo4j: Optional[Neo4jService] = None) -> None:
+        self.neo4j = neo4j if neo4j is not None else Neo4jService()
 
-    def _build_sync(
+    def build_sync(
         self,
         chat_id: str,
         paper_id: str,
         filename: str,
         entities: Dict[str, Any],
-        triples: List[Dict],
+        triples: List[Dict[str, Any]],
     ) -> None:
-        """Sync graph build — runs in threadpool."""
-
-        # 1. paper node
+        """Build paper node, entity nodes, paper-entity links, and triples synchronously."""
         self.neo4j.create_paper_node(chat_id, paper_id, filename)
-        logger.debug(f"[GRAPH] paper node created paper_id={paper_id}")
-
-        # 2. entity nodes (Model, Dataset, Task, Metric, Method)
         self.neo4j.create_entity_nodes(chat_id, paper_id, entities)
-        logger.debug(f"[GRAPH] entity nodes created paper_id={paper_id}")
-
-        # 3. entity → paper edges
-        with self.neo4j.driver.session() as session:
-            with session.begin_transaction() as tx:
-                for model in entities.get("models", [])[:20]:
-                    tx.run(
-                        """
-                        MATCH (p:Paper {paper_id: $paper_id})
-                        MATCH (m:Model {name: $name, chat_id: $chat_id})
-                        MERGE (p)-[:CONTAINS_MODEL]->(m)
-                        """,
-                        paper_id=paper_id,
-                        name=str(model),
-                        chat_id=chat_id,
-                    )
-                for dataset in entities.get("datasets", [])[:20]:
-                    tx.run(
-                        """
-                        MATCH (p:Paper {paper_id: $paper_id})
-                        MATCH (d:Dataset {name: $name, chat_id: $chat_id})
-                        MERGE (p)-[:USES_DATASET]->(d)
-                        """,
-                        paper_id=paper_id,
-                        name=str(dataset),
-                        chat_id=chat_id,
-                    )
-                tx.commit()
-
-        # 4. knowledge triples as edges
+        self.neo4j.link_paper_entities(chat_id, paper_id, entities)
         if triples:
             self.neo4j.create_triples_batch(chat_id, paper_id, triples)
-
         logger.info(
             f"[GRAPH] built: paper_id={paper_id} "
             f"entities={sum(len(v) for v in entities.values() if isinstance(v, list))} "
@@ -81,17 +43,13 @@ class GraphBuilder:
         chat_id: str,
         paper_id: str,
         entities: Dict[str, Any],
-        triples: List[Dict],
+        triples: List[Dict[str, Any]],
         filename: str = "",
     ) -> None:
-        """
-        Async entry point — builds full graph for one paper.
-        Runs sync Neo4j operations in threadpool.
-        """
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(
             _POOL,
-            self._build_sync,
+            self.build_sync,
             chat_id,
             paper_id,
             filename,
@@ -99,23 +57,13 @@ class GraphBuilder:
             triples,
         )
 
-    async def delete_chat_graph(self, chat_id: str) -> None:
-        """Delete all graph data for a chat — called on chat delete."""
+    async def delete_chat_graph(self, chat_id: str) -> bool:
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(
-            _POOL,
-            self.neo4j.delete_chat_graph,
-            chat_id,
-        )
+        return await loop.run_in_executor(_POOL, self.neo4j.delete_chat_graph, chat_id)
 
-    async def delete_paper_graph(self, paper_id: str) -> None:
-        """Delete graph data for a single paper."""
+    async def delete_paper_graph(self, paper_id: str, chat_id: Optional[str] = None) -> bool:
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(
-            _POOL,
-            self.neo4j.delete_paper_graph,
-            paper_id,
-        )
+        return await loop.run_in_executor(_POOL, self.neo4j.delete_paper_graph, paper_id, chat_id)
 
     async def build_citations(
         self,
@@ -123,12 +71,7 @@ class GraphBuilder:
         paper_id: str,
         references: List[Dict[str, Any]],
     ) -> int:
-        """Store CITES edges for a paper's parsed/resolved references in Neo4j."""
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
-            _POOL,
-            self.neo4j.create_citation_edges,
-            chat_id,
-            paper_id,
-            references,
+            _POOL, self.neo4j.create_citation_edges, chat_id, paper_id, references
         )

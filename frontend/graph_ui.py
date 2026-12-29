@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import html
+import logging
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import pandas as pd
-import requests
 import streamlit as st
 import streamlit.components.v1 as components
 
-from frontend.export_ui import clean_paper_name
+from frontend import state
+from frontend.api_client import get_http_session
+from src.research_intelligence_system.utils.text_utils import clean_paper_title
 
-_SESSION = requests.Session()
+logger = logging.getLogger(__name__)
 
 NODE_TYPE_COLORS: Dict[str, str] = {
     "Paper": "#f43f5e",
@@ -44,7 +47,13 @@ DEFAULT_NODE_LIMIT = 300
 MAX_NODE_LIMIT = 1000
 
 
-# ── Pure filtering & highlight helpers ────────────────────────────────────────
+def _extract_error(resp: Any) -> str:
+    try:
+        return str(resp.json().get("detail") or f"HTTP {resp.status_code}")
+    except ValueError:
+        return f"HTTP {resp.status_code}"
+
+
 def filter_graph_elements(
     nodes: List[Dict[str, Any]],
     edges: List[Dict[str, Any]],
@@ -53,7 +62,6 @@ def filter_graph_elements(
     paper_id: Optional[str] = None,
     min_confidence: float = 0.0,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """Filter graph nodes and edges while dropping dangling edges."""
     kept_nodes = [
         n
         for n in nodes
@@ -79,7 +87,6 @@ def compute_highlight_set(
     edges: List[Dict[str, Any]],
     query: str,
 ) -> Set[str]:
-    """Return IDs of nodes matching `query` plus their direct 1-hop neighbors."""
     q = (query or "").strip().lower()
     if not q:
         return set()
@@ -95,10 +102,10 @@ def compute_highlight_set(
     return highlighted
 
 
-# ── Cached API fetches ────────────────────────────────────────────────────────
 @st.cache_data(ttl=120, max_entries=32, show_spinner=False)
 def fetch_graph(
     backend_url: str,
+    user_scope: str,
     _headers: Dict[str, str],
     chat_id: str,
     paper_id: str = "",
@@ -106,6 +113,7 @@ def fetch_graph(
     limit: int = DEFAULT_NODE_LIMIT,
     include_citations: bool = True,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    _ = user_scope
     params: Dict[str, Any] = {
         "limit": int(limit),
         "include_citations": str(bool(include_citations)).lower(),
@@ -115,7 +123,7 @@ def fetch_graph(
     if min_confidence > 0.0:
         params["min_confidence"] = float(min_confidence)
     try:
-        r = _SESSION.get(
+        r = get_http_session().get(
             f"{backend_url}/chats/{chat_id}/graph",
             headers=_headers,
             params=params,
@@ -123,39 +131,45 @@ def fetch_graph(
         )
         if r.status_code == 200:
             return r.json(), None
-        return None, r.json().get("detail", f"HTTP {r.status_code}")
+        return None, _extract_error(r)
     except Exception as exc:
+        logger.warning("fetch_graph error: %s", exc)
         return None, str(exc)
 
 
 @st.cache_data(ttl=120, max_entries=32, show_spinner=False)
 def fetch_evolution(
     backend_url: str,
+    user_scope: str,
     _headers: Dict[str, str],
     chat_id: str,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    _ = user_scope
     try:
-        r = _SESSION.get(
+        r = get_http_session().get(
             f"{backend_url}/chats/{chat_id}/graph/evolution",
             headers=_headers,
             timeout=20,
         )
         if r.status_code == 200:
             return r.json(), None
-        return None, r.json().get("detail", f"HTTP {r.status_code}")
+        return None, _extract_error(r)
     except Exception as exc:
+        logger.warning("fetch_evolution error: %s", exc)
         return None, str(exc)
 
 
 @st.cache_data(ttl=120, max_entries=32, show_spinner=False)
 def fetch_persistent_gaps(
     backend_url: str,
+    user_scope: str,
     _headers: Dict[str, str],
     chat_id: str,
     min_appearances: int = 2,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    _ = user_scope
     try:
-        r = _SESSION.get(
+        r = get_http_session().get(
             f"{backend_url}/chats/{chat_id}/graph/persistent-gaps",
             headers=_headers,
             params={"min_appearances": int(min_appearances)},
@@ -163,22 +177,24 @@ def fetch_persistent_gaps(
         )
         if r.status_code == 200:
             return r.json(), None
-        return None, r.json().get("detail", f"HTTP {r.status_code}")
+        return None, _extract_error(r)
     except Exception as exc:
+        logger.warning("fetch_persistent_gaps error: %s", exc)
         return None, str(exc)
 
 
-# ── PyVis renderer ────────────────────────────────────────────────────────────
 @st.cache_data(max_entries=32, show_spinner=False)
-def _build_interactive_graph_html(
+def build_interactive_graph_html(
     nodes_tuple: Tuple[Tuple[str, str, str, str], ...],
     edges_tuple: Tuple[Tuple[str, str, str, float, Optional[float]], ...],
     highlight_tuple: Tuple[str, ...],
+    height: str = "540px",
 ) -> str:
+    """Shared XSS-safe PyVis graph builder reused by fallback view (fixes L-07, H-20)."""
     from pyvis.network import Network
 
     net = Network(
-        height="540px",
+        height=height,
         width="100%",
         bgcolor="#0a0a0f",
         font_color="#f0f0f8",
@@ -193,11 +209,14 @@ def _build_interactive_graph_html(
         is_active = not dim_mode or nid in highlight_set
         color = base_color if is_active else "#252535"
         font_color = "#f0f0f8" if is_active else "#555568"
-        title = f"{ntype}: {name}" + (f"\nFile: {fname}" if fname else "")
+        safe_name = html.escape(name)
+        safe_type = html.escape(ntype)
+        safe_file = html.escape(fname) if fname else ""
+        title = f"{safe_type}: {safe_name}" + (f"\nFile: {safe_file}" if safe_file else "")
         size = 24 if ntype == "Paper" else (22 if (dim_mode and nid in highlight_set) else 17)
         net.add_node(
             nid,
-            label=name[:40],
+            label=safe_name[:40],
             color=color,
             size=size,
             title=title,
@@ -207,13 +226,14 @@ def _build_interactive_graph_html(
     for src, dst, rel, conf, faith in edges_tuple:
         is_active = not dim_mode or (src in highlight_set and dst in highlight_set)
         color = RELATION_COLORS.get(rel, "#64748b") if is_active else "#1e1e2c"
+        safe_rel = html.escape(rel)
         faith_txt = f" · faith {faith:.2f}" if faith is not None else ""
         net.add_edge(
             src,
             dst,
-            label=rel if is_active else "",
+            label=safe_rel if is_active else "",
             color=color,
-            title=f"{rel} (conf {conf:.2f}{faith_txt})",
+            title=f"{safe_rel} (conf {conf:.2f}{faith_txt})",
             arrows="to",
         )
 
@@ -233,7 +253,7 @@ def render_knowledge_graph_tab(
     for p in papers:
         pid = str(p.get("paper_id") or "")
         if pid:
-            label = clean_paper_name(str(p.get("filename") or pid), default=pid[:8])
+            label = clean_paper_title(str(p.get("filename") or pid), default=pid[:8])
             paper_options[label] = pid
 
     c1, c2, c3 = st.columns([2, 2, 1])
@@ -268,6 +288,7 @@ def render_knowledge_graph_tab(
 
     graph_data, err = fetch_graph(
         backend_url,
+        state.get_user_scope(),
         headers,
         chat_id,
         paper_id=selected_paper_id,
@@ -325,7 +346,7 @@ def render_knowledge_graph_tab(
         f"<span style='display:inline-flex;align-items:center;gap:4px;margin-right:10px;"
         f"font-size:0.76rem;color:#c8c8dc'>"
         f"<span style='width:9px;height:9px;border-radius:50%;background:{color};"
-        f"display:inline-block'></span>{ntype}</span>"
+        f"display:inline-block'></span>{html.escape(ntype)}</span>"
         for ntype, color in NODE_TYPE_COLORS.items()
         if ntype in available_types
     )
@@ -336,7 +357,9 @@ def render_knowledge_graph_tab(
             str(n["id"]),
             str(n.get("name") or "Unknown"),
             str(n.get("type") or "Entity"),
-            clean_paper_name(str(n.get("filename") or ""), default="") if n.get("filename") else "",
+            clean_paper_title(str(n.get("filename") or ""), default="")
+            if n.get("filename")
+            else "",
         )
         for n in nodes
     )
@@ -352,8 +375,10 @@ def render_knowledge_graph_tab(
     )
 
     try:
-        html = _build_interactive_graph_html(nodes_tuple, edges_tuple, tuple(sorted(highlighted)))
-        components.html(html, height=560, scrolling=False)
+        graph_html = build_interactive_graph_html(
+            nodes_tuple, edges_tuple, tuple(sorted(highlighted))
+        )
+        components.html(graph_html, height=560, scrolling=False)
     except ImportError:
         st.warning("Install `pyvis` to enable interactive graph rendering.")
         return
@@ -372,7 +397,6 @@ def render_knowledge_graph_tab(
             st.rerun()
 
 
-# ── Plotly chart builders ─────────────────────────────────────────────────────
 def build_growth_figure(curve: List[Dict[str, Any]]):
     import plotly.graph_objects as go
 
@@ -452,25 +476,16 @@ def build_velocity_figure(curve: List[Dict[str, Any]]):
     fig.add_trace(
         go.Scatter(
             x=labels,
-            y=[pt["closure_rate"] for pt in curve],
+            y=[pt["velocity"] for pt in curve],
             mode="lines+markers",
-            name="Closure Rate",
+            name="Velocity (Closure Rate)",
             line={"color": "#06b6d4", "width": 2.5},
         )
     )
-    fig.add_trace(
-        go.Scatter(
-            x=labels,
-            y=[pt["velocity"] for pt in curve],
-            mode="lines+markers",
-            name="Velocity (Δ Closure Rate)",
-            line={"color": "#f43f5e", "width": 2, "dash": "dash"},
-        )
-    )
     fig.update_layout(
-        title="Gap Closure Rate & Research Velocity",
+        title="Research Velocity (Gap Closure Rate)",
         xaxis_title="Paper",
-        yaxis_title="Rate / Delta",
+        yaxis_title="Closure Rate",
         template="plotly_dark",
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
@@ -485,7 +500,7 @@ def render_gap_evolution_tab(
     headers: Dict[str, str],
     chat_id: str,
 ) -> None:
-    evo_data, evo_err = fetch_evolution(backend_url, headers, chat_id)
+    evo_data, evo_err = fetch_evolution(backend_url, state.get_user_scope(), headers, chat_id)
     if evo_err:
         st.warning(f"Could not load graph evolution data: {evo_err}")
         return
@@ -522,7 +537,9 @@ def render_gap_evolution_tab(
         step=1,
         key=f"pg_min_{chat_id}",
     )
-    pg_data, pg_err = fetch_persistent_gaps(backend_url, headers, chat_id, int(min_app))
+    pg_data, pg_err = fetch_persistent_gaps(
+        backend_url, state.get_user_scope(), headers, chat_id, int(min_app)
+    )
     if pg_err:
         st.warning(f"Could not load persistent gaps: {pg_err}")
         return

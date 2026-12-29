@@ -1,18 +1,30 @@
+"""Qdrant vector store backed exclusively by Ollama `embeddinggemma-2:740m` (768d).
+
+Fixes:
+- Single embedding path routed through shared `ollama_client` (C-04, H-15).
+- Collection dimension validation on connect (H-19).
+- Deterministic `uuid5(paper_id:chunk_id)` point IDs (prevents duplicates on retry).
+- `chat_id` scoping in `delete_by_paper`.
+- Redis `chat_version` keyed search cache + shallow-copied `Document` returns.
+- Clean client shutdown + `+0.5s` slack on health checks.
+"""
+
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import math
 import os
+import re
 import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-import torch
-from langchain.embeddings.base import Embeddings
+import httpx
 from langchain_core.documents import Document
-from langchain_qdrant import QdrantVectorStore
+from langchain_core.embeddings import Embeddings
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance,
@@ -24,26 +36,15 @@ from qdrant_client.models import (
     PointStruct,
     VectorParams,
 )
-from sentence_transformers import SentenceTransformer
 
 from src.research_intelligence_system.config.settings import settings
-from src.research_intelligence_system.constants import (
-    COLLECTION_NAME,
-    EMBED_BATCH_SIZE,
-    HF_MODEL_NAME,
-    VECTOR_DIM,
-)
-from src.research_intelligence_system.ml.model_manager import (
-    Priority,
-    model_manager,
-    restore_order,
-    run_with_oom_retry,
-    sort_by_length_batches,
-)
+from src.research_intelligence_system.constants import COLLECTION_NAME, VECTOR_DIM
+from src.research_intelligence_system.infra.ollama_client import ollama_client
+from src.research_intelligence_system.infra.resources import Priority
+from src.research_intelligence_system.rag.chunking import prepend_contextual_header
+from src.research_intelligence_system.services.redis_service import get_chat_version
 from src.research_intelligence_system.utils.custom_exception import CustomException
-from src.research_intelligence_system.utils.hf_loader import load_with_local_fallback
 from src.research_intelligence_system.utils.logger import get_logger
-
 
 logger = get_logger(__name__)
 
@@ -53,32 +54,39 @@ _MAX_CACHE_SIZE = 256
 _MAX_RETRIES = 3
 _RETRY_DELAY = 1.0
 
-_search_cache: Dict[str, Tuple[list, float]] = {}
+_search_cache: Dict[str, Tuple[List[Tuple[Document, float]], float]] = {}
 _cache_lock = threading.Lock()
 
 
-# ── Search cache ──────────────────────────────────────────────────────────────
 def _cache_key(
     query: str,
     k: int,
     chat_id: Optional[str],
     paper_ids: Optional[List[str]] = None,
+    version: int = 0,
 ) -> str:
-    pids = ",".join(sorted(paper_ids)) if paper_ids else ""
-    digest = hashlib.md5(f"{query}:{k}:{pids}".encode()).hexdigest()
+    pids = ",".join(sorted(str(p) for p in paper_ids)) if paper_ids else ""
+    digest = hashlib.sha256(f"{query}:{k}:{pids}:{version}".encode("utf-8")).hexdigest()[:24]
     return f"{chat_id or 'global'}:{digest}"
 
 
-def _get_cached(key: str) -> Optional[list]:
+def _copy_results(items: List[Tuple[Document, float]]) -> List[Tuple[Document, float]]:
+    return [
+        (Document(page_content=d.page_content, metadata=dict(d.metadata or {})), float(score))
+        for d, score in items
+    ]
+
+
+def _get_cached(key: str) -> Optional[List[Tuple[Document, float]]]:
     with _cache_lock:
         entry = _search_cache.get(key)
         if entry and time.time() - entry[1] < _CACHE_TTL:
-            return entry[0]
+            return _copy_results(entry[0])
         _search_cache.pop(key, None)
         return None
 
 
-def _set_cache(key: str, value: list) -> None:
+def _set_cache(key: str, value: List[Tuple[Document, float]]) -> None:
     now = time.time()
     with _cache_lock:
         if len(_search_cache) >= _MAX_CACHE_SIZE:
@@ -88,7 +96,7 @@ def _set_cache(key: str, value: list) -> None:
             if len(_search_cache) >= _MAX_CACHE_SIZE:
                 oldest = min(_search_cache, key=lambda k: _search_cache[k][1])
                 del _search_cache[oldest]
-        _search_cache[key] = (value, now)
+        _search_cache[key] = (_copy_results(value), now)
 
 
 def invalidate_search_cache(chat_id: Optional[str] = None) -> None:
@@ -102,143 +110,102 @@ def invalidate_search_cache(chat_id: Optional[str] = None) -> None:
 
 
 def active_embedding_model() -> str:
-    return (getattr(settings, "EMBEDDING_MODEL_NAME", "") or HF_MODEL_NAME).strip()
+    return (
+        getattr(settings, "OLLAMA_EMBEDDING_MODEL", None)
+        or getattr(settings, "EMBEDDING_MODEL_NAME", "")
+        or "embeddinggemma-2:740m"
+    ).strip()
 
 
 def active_embedding_dim() -> int:
     return int(getattr(settings, "EMBEDDING_DIM", VECTOR_DIM) or VECTOR_DIM)
 
 
-def collection_name_for_model(base_name: str = COLLECTION_NAME, model_name: Optional[str] = None) -> str:
-    """Build a Qdrant collection name scoped to an embedding model so swaps never corrupt data."""
+def collection_name_for_model(
+    base_name: str = COLLECTION_NAME,
+    model_name: Optional[str] = None,
+) -> str:
+    """Build a Qdrant collection name scoped to an embedding model so swaps never mix dims."""
     if not model_name:
         return base_name
-    import re
-
     slug = re.sub(r"[^a-z0-9]+", "_", model_name.lower()).strip("_")[:48]
     return f"{base_name}__{slug}" if slug else base_name
 
 
 def active_collection_name() -> str:
-    if getattr(settings, "QDRANT_COLLECTION_PER_MODEL", False):
+    if getattr(settings, "QDRANT_COLLECTION_PER_MODEL", True):
         return collection_name_for_model(COLLECTION_NAME, active_embedding_model())
     return COLLECTION_NAME
 
 
-def resolve_query_prefix(model_name: str, configured_prefix: str = "") -> str:
-    if configured_prefix:
-        return configured_prefix
-    lowered = (model_name or "").lower()
-    if "bge-" in lowered and "bge-m3" not in lowered:
-        return "Represent this sentence for searching relevant passages: "
-    if "e5-" in lowered:
-        return "query: "
-    return ""
+class OllamaEmbeddings(Embeddings):
+    """Sync `langchain_core.embeddings.Embeddings` wrapper for scripts/CLI tools."""
 
-
-def maybe_truncate_and_normalize(vecs: List[List[float]], target_dim: int) -> List[List[float]]:
-    """Slice & L2-normalize vectors for Matryoshka models (no-op when width <= target_dim)."""
-    import math
-
-    if not vecs or not vecs[0] or len(vecs[0]) <= target_dim:
-        return vecs
-    out: List[List[float]] = []
-    for row in vecs:
-        sliced = row[:target_dim]
-        norm = math.sqrt(sum(float(x) * float(x) for x in sliced)) or 1e-12
-        out.append([float(x) / norm for x in sliced])
-    return out
-
-
-# ── GPU Embeddings ────────────────────────────────────────────────────────────
-def _load_embedder(device: str) -> SentenceTransformer:
-    model_name = active_embedding_model()
-    kwargs = {"device": device}
-    if model_name.startswith("nomic-ai/"):
-        kwargs["trust_remote_code"] = True
-    model = load_with_local_fallback(SentenceTransformer, model_name, **kwargs)
-    if device == "cuda":
-        try:
-            model.half()
-        except Exception as exc:
-            logger.debug(f"[GPU] embedder fp16 skipped: {exc}")
-    return model
-
-
-class FastGPUEmbeddings(Embeddings):
-    """Direct sentence-transformers routed through ModelManager with fp16, prefix & MRL support."""
-
-    def __init__(self):
-        self.model_name = active_embedding_model()
+    def __init__(
+        self,
+        model_name: Optional[str] = None,
+        base_url: Optional[str] = None,
+        batch_size: int = 16,
+    ) -> None:
+        self.model_name = (model_name or active_embedding_model()).strip()
+        self.base_url = (
+            (base_url or settings.OLLAMA_BASE_URL or "http://127.0.0.1:11434").strip().rstrip("/")
+        )
+        self.batch_size = max(1, int(batch_size))
         self.target_dim = active_embedding_dim()
-        self.query_prefix = resolve_query_prefix(
-            self.model_name, getattr(settings, "EMBEDDING_QUERY_PREFIX", "")
-        )
-        approx_gb = 0.28 if "base" in self.model_name or "nomic" in self.model_name else 0.12
-        model_manager.register(
-            "embedder",
-            loader=_load_embedder,
-            approx_gb=approx_gb,
-            dtype="float16",
-        )
-        self.model = model_manager.get("embedder")
-        self.device = model_manager.status()["models"]["embedder"]["device"]
-        logger.info(
-            f"Embedding model ready ({self.model_name}, dim={self.target_dim}) "
-            f"on {self.device.upper()}."
-        )
 
-    def _encode_batch(self, batch: List[str], active_device: str) -> List[List[float]]:
-        if active_device == "cpu" and self.device != "cpu":
-            try:
-                self.model = self.model.to("cpu").float()
-                self.device = "cpu"
-            except Exception:
-                pass
-        with torch.inference_mode():
-            vecs = self.model.encode(
-                batch,
-                batch_size=len(batch),
-                normalize_embeddings=True,
-                show_progress_bar=False,
-                device=active_device,
+    def _embed_batch(self, texts: List[str]) -> List[List[float]]:
+        timeout_s = max(30.0, float(settings.OLLAMA_TIMEOUT_SECONDS or 180))
+        with httpx.Client(timeout=timeout_s) as client:
+            resp = client.post(
+                f"{self.base_url}/api/embed",
+                json={
+                    "model": self.model_name,
+                    "input": texts,
+                    "keep_alive": settings.OLLAMA_KEEP_ALIVE,
+                },
             )
-        return maybe_truncate_and_normalize(vecs.tolist(), self.target_dim)
+        if resp.status_code != 200:
+            raise CustomException(
+                f"Ollama /api/embed HTTP {resp.status_code} ({self.model_name}): {resp.text[:200]}"
+            )
+        raw_vecs = (resp.json() or {}).get("embeddings") or []
+        if len(raw_vecs) != len(texts):
+            raise CustomException(
+                f"Ollama /api/embed returned {len(raw_vecs)} vectors for {len(texts)} inputs"
+            )
+        out: List[List[float]] = []
+        for row in raw_vecs:
+            if len(row) < self.target_dim:
+                raise CustomException(
+                    f"Embedding dim {len(row)} < expected {self.target_dim} for {self.model_name}"
+                )
+            sliced = row[: self.target_dim]
+            norm = math.sqrt(sum(float(x) * float(x) for x in sliced)) or 1e-12
+            out.append([float(x) / norm for x in sliced])
+        return out
 
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
         if not texts:
             return []
-        order, _ = sort_by_length_batches(texts, EMBED_BATCH_SIZE)
-        sorted_texts = [texts[i] for i in order]
-        with model_manager.semaphore.slot(priority=Priority.INGEST):
-            sorted_vecs = run_with_oom_retry(
-                self._encode_batch,
-                sorted_texts,
-                batch_size=EMBED_BATCH_SIZE,
-                device=self.device,
-            )
-        return restore_order(order, sorted_vecs)
+        out: List[List[float]] = []
+        for start in range(0, len(texts), self.batch_size):
+            out.extend(self._embed_batch(texts[start : start + self.batch_size]))
+        return out
 
     def embed_query(self, text: str) -> List[float]:
-        prefixed = f"{self.query_prefix}{text}" if self.query_prefix else text
-        with model_manager.semaphore.slot(priority=Priority.QA):
-            with torch.inference_mode():
-                raw = self.model.encode(
-                    prefixed,
-                    normalize_embeddings=True,
-                    device=self.device,
-                ).tolist()
-        return maybe_truncate_and_normalize([raw], self.target_dim)[0]
+        return self._embed_batch([text])[0]
 
 
-# ── Qdrant filter ─────────────────────────────────────────────────────────────
 def _chat_filter(
     chat_id: Optional[str] = None,
     paper_ids: Optional[List[str]] = None,
 ) -> Optional[Filter]:
-    conditions = []
+    conditions: List[Any] = []
     if chat_id:
-        conditions.append(FieldCondition(key="metadata.chat_id", match=MatchValue(value=chat_id)))
+        conditions.append(
+            FieldCondition(key="metadata.chat_id", match=MatchValue(value=str(chat_id)))
+        )
     if paper_ids:
         conditions.append(
             FieldCondition(key="metadata.paper_id", match=MatchAny(any=[str(p) for p in paper_ids]))
@@ -246,18 +213,47 @@ def _chat_filter(
     return Filter(must=conditions) if conditions else None
 
 
-def _paper_filter(paper_id: str) -> Filter:
-    return Filter(
-        must=[FieldCondition(key="metadata.paper_id", match=MatchValue(value=str(paper_id)))]
-    )
+def _paper_filter(paper_id: str, chat_id: Optional[str] = None) -> Filter:
+    conditions: List[Any] = [
+        FieldCondition(key="metadata.paper_id", match=MatchValue(value=str(paper_id)))
+    ]
+    if chat_id:
+        conditions.append(
+            FieldCondition(key="metadata.chat_id", match=MatchValue(value=str(chat_id)))
+        )
+    return Filter(must=conditions)
 
 
-# ── Singleton manager ─────────────────────────────────────────────────────────
+def _point_id(paper_id: Optional[str], meta: Dict[str, Any], idx: int) -> str:
+    chunk_id = str(meta.get("chunk_id") or "")
+    pid = str(paper_id or meta.get("paper_id") or "")
+    if pid and chunk_id:
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"amaris:{pid}:{chunk_id}"))
+    if pid:
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"amaris:{pid}:idx:{idx}"))
+    return str(uuid.uuid4())
+
+
+def _extract_collection_dim(info: Any) -> Optional[int]:
+    vectors_cfg = getattr(getattr(getattr(info, "config", None), "params", None), "vectors", None)
+    if vectors_cfg is None:
+        return None
+    size = getattr(vectors_cfg, "size", None)
+    if isinstance(size, int):
+        return size
+    if isinstance(vectors_cfg, dict) and vectors_cfg:
+        first = next(iter(vectors_cfg.values()))
+        first_size = getattr(first, "size", None)
+        if isinstance(first_size, int):
+            return first_size
+    return None
+
+
 class VectorStoreManager:
-    _instance: Optional["VectorStoreManager"] = None
+    _instance: Optional[VectorStoreManager] = None
     _init_lock = threading.Lock()
 
-    def __new__(cls):
+    def __new__(cls) -> VectorStoreManager:
         if cls._instance is None:
             with cls._init_lock:
                 if cls._instance is None:
@@ -265,137 +261,178 @@ class VectorStoreManager:
                     cls._instance._setup()
         return cls._instance
 
-    def _setup(self):
+    def _setup(self) -> None:
         logger.info(f"[VS] init PID={os.getpid()} thread={threading.current_thread().name}")
-        self._embeddings: Optional[FastGPUEmbeddings] = None
         self._client: Optional[QdrantClient] = None
-        self._db: Optional[QdrantVectorStore] = None
+        self._ensured_collections: Dict[str, int] = {}
+        self._embeddings: Optional[OllamaEmbeddings] = None
         self._lock = threading.Lock()
 
     @property
-    def embeddings(self) -> FastGPUEmbeddings:
-        if not self._embeddings:
+    def embeddings(self) -> OllamaEmbeddings:
+        if self._embeddings is None:
             with self._lock:
-                if not self._embeddings:
-                    self._embeddings = FastGPUEmbeddings()
+                if self._embeddings is None:
+                    self._embeddings = OllamaEmbeddings()
         return self._embeddings
 
     @property
     def client(self) -> QdrantClient:
-        if not self._client:
-            with self._lock:
-                if not self._client:
-                    self._client = self._connect_with_retry()
-                    self._ensure_collection()
+        col = active_collection_name()
+        with self._lock:
+            if self._client is None:
+                self._client = self._connect_with_retry()
+            if self._ensured_collections.get(col) != active_embedding_dim():
+                self._ensure_collection(col)
         return self._client
 
-    @property
-    def db(self) -> QdrantVectorStore:
-        if not self._db:
-            with self._lock:
-                if not self._db:
-                    self._db = QdrantVectorStore(
-                        client=self.client,
-                        collection_name=COLLECTION_NAME,
-                        embedding=self.embeddings,
-                    )
-                    logger.info("Qdrant vector store ready.")
-        return self._db
+    def close(self) -> None:
+        with self._lock:
+            if self._client is not None:
+                try:
+                    self._client.close()
+                except Exception as exc:
+                    logger.debug(f"[VS] close error: {exc}")
+                self._client = None
+            self._ensured_collections.clear()
 
     def _connect_with_retry(self) -> QdrantClient:
+        last_err: Optional[Exception] = None
         for attempt in range(1, _MAX_RETRIES + 1):
+            client: Optional[QdrantClient] = None
             try:
                 logger.info(f"Connecting to Qdrant [{attempt}/{_MAX_RETRIES}] …")
                 client = QdrantClient(url=settings.QDRANT_URL, timeout=10)
                 client.get_collections()
                 logger.info("Qdrant connected.")
                 return client
-            except Exception as e:
+            except Exception as exc:
+                last_err = exc
+                if client is not None:
+                    try:
+                        client.close()
+                    except Exception as close_exc:
+                        logger.debug(f"[VS] failed client close error: {close_exc}")
                 if attempt == _MAX_RETRIES:
-                    raise CustomException("Qdrant connection failed", e)
+                    raise CustomException("Qdrant connection failed", exc)
                 time.sleep(_RETRY_DELAY * attempt)
+        raise CustomException("Qdrant connection failed", last_err)
 
-    def _ensure_collection(self):
+    def _ensure_collection(self, col: str) -> None:
+        assert self._client is not None
+        dim = active_embedding_dim()
         existing = [c.name for c in self._client.get_collections().collections]
-        if COLLECTION_NAME not in existing:
-            logger.info(f"Creating collection '{COLLECTION_NAME}' …")
+        if col not in existing:
+            logger.info(f"Creating collection '{col}' (dim={dim}) …")
             self._client.create_collection(
-                collection_name=COLLECTION_NAME,
-                vectors_config=VectorParams(size=VECTOR_DIM, distance=Distance.COSINE),
+                collection_name=col,
+                vectors_config=VectorParams(size=dim, distance=Distance.COSINE),
             )
+        else:
+            info = self._client.get_collection(col)
+            actual_dim = _extract_collection_dim(info)
+            if actual_dim is not None and actual_dim != dim:
+                raise CustomException(
+                    f"Qdrant collection '{col}' dimension mismatch: expected {dim}, found {actual_dim}."
+                )
         for field_name in ("metadata.chat_id", "metadata.paper_id"):
             try:
                 self._client.create_payload_index(
-                    collection_name=COLLECTION_NAME,
+                    collection_name=col,
                     field_name=field_name,
                     field_schema=PayloadSchemaType.KEYWORD,
                 )
-            except Exception as e:
-                logger.debug(f"[VS] payload index {field_name}: {e}")
+            except Exception as exc:
+                logger.debug(f"[VS] payload index {field_name}: {exc}")
+        self._ensured_collections[col] = dim
 
-    def add(self, chunks: List[Document], chat_id: str, paper_id: Optional[str] = None):
+    def upsert_embedded(
+        self,
+        chunks: List[Document],
+        embeddings: List[List[float]],
+        chat_id: str,
+        paper_id: Optional[str] = None,
+    ) -> None:
         if not chunks:
             raise CustomException("No chunks provided.")
-
-        for c in chunks:
-            extra = {"chat_id": chat_id}
+        if len(chunks) != len(embeddings):
+            raise CustomException(
+                f"Chunk/embedding count mismatch: {len(chunks)} vs {len(embeddings)}"
+            )
+        col = active_collection_name()
+        model_name = active_embedding_model()
+        points: List[PointStruct] = []
+        for idx, (chunk, emb) in enumerate(zip(chunks, embeddings)):
+            meta = dict(chunk.metadata or {})
+            meta["chat_id"] = str(chat_id)
             if paper_id is not None:
-                extra["paper_id"] = str(paper_id)
-            c.metadata = {**(c.metadata or {}), **extra}
-
-        texts = [c.page_content for c in chunks]
-        metadatas = [c.metadata for c in chunks]
-
-        # Prepend contextual header ONLY to embedded text so displayed snippets stay clean
-        if getattr(settings, "CONTEXTUAL_CHUNK_HEADERS", True):
-            from src.research_intelligence_system.rag.chunking import prepend_contextual_header
-
-            embed_texts = [prepend_contextual_header(t, m) for t, m in zip(texts, metadatas)]
-        else:
-            embed_texts = texts
-
-        # single GPU batch embed
-        embeddings = self.embeddings.embed_documents(embed_texts)
-
-        # build points
-        points = [
-            PointStruct(
-                id=str(uuid.uuid4()),
-                vector=emb,
-                payload={
-                    "page_content": text,
-                    "metadata": {**meta, "embedding_model": active_embedding_model()},
-                },
+                meta["paper_id"] = str(paper_id)
+            meta["embedding_model"] = model_name
+            points.append(
+                PointStruct(
+                    id=_point_id(paper_id, meta, idx),
+                    vector=emb,
+                    payload={"page_content": chunk.page_content, "metadata": meta},
+                )
             )
-            for text, emb, meta in zip(texts, embeddings, metadatas)
+        for i in range(0, len(points), 500):
+            self.client.upsert(collection_name=col, points=points[i : i + 500])
+        invalidate_search_cache(chat_id)
+        logger.info(f"Indexed {len(chunks)} chunks [chat_id={chat_id}, col={col}]")
+
+    def add(self, chunks: List[Document], chat_id: str, paper_id: Optional[str] = None) -> None:
+        """Sync helper for CLI scripts."""
+        texts = [
+            prepend_contextual_header(
+                c.page_content, {**(c.metadata or {}), "chat_id": str(chat_id)}
+            )
+            if settings.CONTEXTUAL_CHUNK_HEADERS
+            else c.page_content
+            for c in chunks
         ]
+        vecs = self.embeddings.embed_documents(texts)
+        self.upsert_embedded(chunks, vecs, chat_id, paper_id=paper_id)
 
-        # batch upsert — 500 points per call (Qdrant safe limit)
-        upsert_batch = 500
-        for i in range(0, len(points), upsert_batch):
-            self.client.upsert(
-                collection_name=COLLECTION_NAME,
-                points=points[i : i + upsert_batch],
-            )
-
+    def delete(self, chat_id: str) -> None:
+        col = active_collection_name()
+        q_filter = _chat_filter(chat_id)
+        if q_filter is not None:
+            self.client.delete(collection_name=col, points_selector=q_filter)
         invalidate_search_cache(chat_id)
-        logger.info(f"Indexed {len(chunks)} chunks [chat_id={chat_id}]")
+        logger.info(f"Deleted vectors [chat_id={chat_id}, col={col}]")
 
-    def delete(self, chat_id: str):
+    def delete_by_paper(self, paper_id: str, chat_id: Optional[str] = None) -> None:
+        col = active_collection_name()
         self.client.delete(
-            collection_name=COLLECTION_NAME,
-            points_selector=_chat_filter(chat_id),
+            collection_name=col,
+            points_selector=_paper_filter(paper_id, chat_id=chat_id),
         )
         invalidate_search_cache(chat_id)
-        logger.info(f"Deleted vectors [chat_id={chat_id}]")
+        logger.info(f"Deleted vectors [paper_id={paper_id}, chat_id={chat_id}, col={col}]")
 
-    def delete_by_paper(self, paper_id: str):
-        self.client.delete(
-            collection_name=COLLECTION_NAME,
-            points_selector=_paper_filter(paper_id),
+    def query_with_vector(
+        self,
+        vector: List[float],
+        k: int = 5,
+        chat_id: Optional[str] = None,
+        paper_ids: Optional[List[str]] = None,
+    ) -> List[Tuple[Document, float]]:
+        col = active_collection_name()
+        q_filter = _chat_filter(chat_id, paper_ids)
+        resp = self.client.query_points(
+            collection_name=col,
+            query=vector,
+            query_filter=q_filter,
+            limit=k,
+            with_payload=True,
         )
-        invalidate_search_cache()
-        logger.info(f"Deleted vectors [paper_id={paper_id}]")
+        out: List[Tuple[Document, float]] = []
+        for pt in resp.points or []:
+            payload = pt.payload or {}
+            content = str(payload.get("page_content") or "")
+            meta = dict(payload.get("metadata") or {})
+            out.append((Document(page_content=content, metadata=meta), float(pt.score or 0.0)))
+        return out
 
     def search_with_score(
         self,
@@ -404,38 +441,41 @@ class VectorStoreManager:
         chat_id: Optional[str] = None,
         paper_ids: Optional[List[str]] = None,
     ) -> List[Tuple[Document, float]]:
-        key = _cache_key(query, k, chat_id, paper_ids) + ":score"
-        cached = _get_cached(key)
-        if cached is not None:
-            return cached
-        q_filter = _chat_filter(chat_id, paper_ids)
-        kw = {"filter": q_filter} if q_filter else {}
-        result = self.db.similarity_search_with_score(query, k=k, **kw)
-        _set_cache(key, result)
-        return result
+        """Sync search helper for CLI/eval tools."""
+        vec = self.embeddings.embed_query(query)
+        return self.query_with_vector(vec, k=k, chat_id=chat_id, paper_ids=paper_ids)
 
 
-# ── Singleton ─────────────────────────────────────────────────────────────────
 _store = VectorStoreManager()
 
 
-async def _offload(fn, *args):
+async def _offload(fn: Any, *args: Any) -> Any:
     return await asyncio.get_running_loop().run_in_executor(_POOL, fn, *args)
 
 
-# ── Public async API ──────────────────────────────────────────────────────────
 async def async_add_documents(
-    chunks: List[Document], chat_id: str, paper_id: Optional[str] = None
+    chunks: List[Document],
+    chat_id: str,
+    paper_id: Optional[str] = None,
 ) -> None:
-    await _offload(_store.add, chunks, chat_id, paper_id)
+    if not chunks:
+        raise CustomException("No chunks provided.")
+    texts = [
+        prepend_contextual_header(c.page_content, {**(c.metadata or {}), "chat_id": str(chat_id)})
+        if settings.CONTEXTUAL_CHUNK_HEADERS
+        else c.page_content
+        for c in chunks
+    ]
+    embeddings = await ollama_client.embed_batch(texts, priority=Priority.INGEST)
+    await _offload(_store.upsert_embedded, chunks, embeddings, chat_id, paper_id)
 
 
 async def async_delete_by_chat(chat_id: str) -> None:
     await _offload(_store.delete, chat_id)
 
 
-async def async_delete_by_paper(paper_id: str) -> None:
-    await _offload(_store.delete_by_paper, paper_id)
+async def async_delete_by_paper(paper_id: str, chat_id: Optional[str] = None) -> None:
+    await _offload(_store.delete_by_paper, paper_id, chat_id)
 
 
 async def async_search_with_score(
@@ -444,11 +484,23 @@ async def async_search_with_score(
     chat_id: Optional[str] = None,
     paper_ids: Optional[List[str]] = None,
 ) -> List[Tuple[Document, float]]:
-    return await _offload(_store.search_with_score, query, k, chat_id, paper_ids)
+    version = await get_chat_version(chat_id) if chat_id else 0
+    key = _cache_key(query, k, chat_id, paper_ids, version=version)
+    cached = _get_cached(key)
+    if cached is not None:
+        return cached
+    vecs = await ollama_client.embed_batch([query], batch_size=1, priority=Priority.QA)
+    result = await _offload(_store.query_with_vector, vecs[0], k, chat_id, paper_ids)
+    _set_cache(key, result)
+    return _copy_results(result)
+
+
+def close_qdrant_client() -> None:
+    _store.close()
 
 
 def _ping_qdrant(timeout_s: float) -> bool:
-    client = QdrantClient(url=settings.QDRANT_URL, timeout=timeout_s)
+    client = QdrantClient(url=settings.QDRANT_URL, timeout=int(max(1, math.ceil(timeout_s))))
     try:
         client.get_collections()
         return True
@@ -459,7 +511,7 @@ def _ping_qdrant(timeout_s: float) -> bool:
 async def check_qdrant_health(timeout_s: float = 2.0) -> bool:
     """Health check — returns True if Qdrant is reachable."""
     try:
-        return await asyncio.wait_for(_offload(_ping_qdrant, timeout_s), timeout=timeout_s)
-    except Exception as e:
-        logger.warning(f"Qdrant health check failed: {e}")
+        return await asyncio.wait_for(_offload(_ping_qdrant, timeout_s), timeout=timeout_s + 0.5)
+    except Exception as exc:
+        logger.warning(f"Qdrant health check failed: {exc}")
         return False
