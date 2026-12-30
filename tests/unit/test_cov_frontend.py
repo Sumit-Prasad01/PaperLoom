@@ -1292,11 +1292,11 @@ def test_graph_ui_fetchers_filters_and_pyvis_xss(
     assert graph_ui.fetch_evolution("http://api", "u1", {}, "c1") == (None, "timeout")
     assert graph_ui.fetch_persistent_gaps("http://api", "u1", {}, "c1") == (None, "timeout")
 
-    # Real PyVis HTML escaping + highlight dim mode
+    # Real PyVis HTML escaping + highlight dim mode + escaped aliases tooltip
     html_out = graph_ui.build_interactive_graph_html(
         (
             ("p1", "Paper <script>alert(1)</script>", "Paper", "file<x>.pdf"),
-            ("m1", "BERT", "Model", ""),
+            ("m1", "BERT", "Model", "", "bert, <script>alert(2)</script>"),
             ("m2", "DimNode", "Entity", ""),
         ),
         (
@@ -1306,7 +1306,9 @@ def test_graph_ui_fetchers_filters_and_pyvis_xss(
         ("p1", "m1"),
     )
     assert "<script>alert(1)</script>" not in html_out
+    assert "<script>alert(2)</script>" not in html_out
     assert r"\u0026lt;script\u0026gt;alert(1)\u0026lt;/script\u0026gt;" in html_out
+    assert "Aliases: bert, " in html_out
     assert "faith 0.85" in html_out
 
 

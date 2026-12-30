@@ -20,15 +20,29 @@ router = APIRouter(tags=["health"])
 
 
 async def _readiness_payload() -> tuple[bool, dict[str, Any]]:
-    db_ok, redis_ok, qdrant_ok, neo4j_ok, ollama_ok, gpu_info = await asyncio.gather(
+    db_ok, redis_ok, qdrant_ok, neo4j_ok, ollama_info, gpu_info = await asyncio.gather(
         check_db_health(),
         check_redis_health(),
         check_qdrant_health(),
         check_neo4j_health(),
-        ollama_client.check_health(),
+        ollama_client.check_models(),
         asyncio.to_thread(get_gpu_memory_info),
     )
+    reachable = bool(ollama_info.get("reachable"))
+    missing = list(ollama_info.get("missing_models") or [])
+    ollama_ok = reachable and not missing
+    ollama_status = "unreachable" if not reachable else ("missing_models" if missing else "ok")
     all_ok = bool(db_ok and redis_ok and qdrant_ok and neo4j_ok and ollama_ok)
+    ollama_payload: dict[str, Any] = {
+        "status": ollama_status,
+        "model": settings.OLLAMA_MODEL,
+        "vlm_model": settings.OLLAMA_VLM_MODEL,
+        "embedding_model": settings.OLLAMA_EMBEDDING_MODEL,
+        "available_models": list(ollama_info.get("available_models") or []),
+        "missing_models": missing,
+    }
+    if ollama_info.get("warning"):
+        ollama_payload["warning"] = str(ollama_info["warning"])
     return all_ok, {
         "status": "ok" if all_ok else "degraded",
         "database": "ok" if db_ok else "unreachable",
@@ -36,12 +50,7 @@ async def _readiness_payload() -> tuple[bool, dict[str, Any]]:
         "redis": "ok" if redis_ok else "unreachable",
         "qdrant": "ok" if qdrant_ok else "unreachable",
         "neo4j": "ok" if neo4j_ok else "unreachable",
-        "ollama": {
-            "status": "ok" if ollama_ok else "unreachable",
-            "model": settings.OLLAMA_MODEL,
-            "vlm_model": settings.OLLAMA_VLM_MODEL,
-            "embedding_model": settings.OLLAMA_EMBEDDING_MODEL,
-        },
+        "ollama": ollama_payload,
         "reranker": settings.RERANKER_MODEL_NAME,
         "gpu": gpu_info,
     }

@@ -198,7 +198,7 @@ def fetch_persistent_gaps(
 
 @st.cache_data(max_entries=32, show_spinner=False)
 def build_interactive_graph_html(
-    nodes_tuple: tuple[tuple[str, str, str, str], ...],
+    nodes_tuple: tuple[tuple[str, str, str, str] | tuple[str, str, str, str, str], ...],
     edges_tuple: tuple[tuple[str, str, str, float, float | None], ...],
     highlight_tuple: tuple[str, ...],
     height: str = "540px",
@@ -218,7 +218,9 @@ def build_interactive_graph_html(
     highlight_set = set(highlight_tuple)
     dim_mode = bool(highlight_set)
 
-    for nid, name, ntype, fname in nodes_tuple:
+    for node_row in nodes_tuple:
+        nid, name, ntype, fname = node_row[0], node_row[1], node_row[2], node_row[3]
+        aliases_csv = node_row[4] if len(node_row) > 4 else ""
         base_color = NODE_TYPE_COLORS.get(ntype, "#64748b")
         is_active = not dim_mode or nid in highlight_set
         color = base_color if is_active else "#252535"
@@ -226,7 +228,12 @@ def build_interactive_graph_html(
         safe_name = html.escape(name)
         safe_type = html.escape(ntype)
         safe_file = html.escape(fname) if fname else ""
-        title = f"{safe_type}: {safe_name}" + (f"\nFile: {safe_file}" if safe_file else "")
+        safe_aliases = html.escape(aliases_csv) if aliases_csv else ""
+        title = (
+            f"{safe_type}: {safe_name}"
+            + (f"\nFile: {safe_file}" if safe_file else "")
+            + (f"\nAliases: {safe_aliases}" if safe_aliases else "")
+        )
         size = 24 if ntype == "Paper" else (22 if (dim_mode and nid in highlight_set) else 17)
         net.add_node(
             nid,
@@ -374,6 +381,7 @@ def render_knowledge_graph_tab(
             clean_paper_title(str(n.get("filename") or ""), default="")
             if n.get("filename")
             else "",
+            ", ".join(str(a).strip() for a in (n.get("aliases") or []) if str(a).strip()),
         )
         for n in nodes
     )

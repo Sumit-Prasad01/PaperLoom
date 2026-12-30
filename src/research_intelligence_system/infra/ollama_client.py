@@ -382,6 +382,71 @@ class OllamaClient:
             logger.debug(f"[OLLAMA] health check failed: {exc}")
             return False
 
+    async def check_models(self, timeout_s: float = 2.0) -> dict[str, Any]:
+        """Verify Ollama reachability and presence of configured LLM, VLM, and embedding models."""
+        required = list(
+            dict.fromkeys(
+                m.strip()
+                for m in (
+                    settings.OLLAMA_MODEL,
+                    settings.OLLAMA_VLM_MODEL,
+                    settings.OLLAMA_EMBEDDING_MODEL,
+                )
+                if m and m.strip()
+            )
+        )
+        try:
+            url = f"{self.base_url()}/api/tags"
+            async with httpx.AsyncClient(timeout=timeout_s) as c:
+                resp = await c.get(url)
+                if resp.status_code != 200:
+                    return {
+                        "reachable": False,
+                        "available_models": [],
+                        "missing_models": required,
+                        "warning": f"Ollama returned HTTP {resp.status_code} on /api/tags.",
+                    }
+                data = resp.json()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"[OLLAMA] model check failed: {exc}")
+            return {
+                "reachable": False,
+                "available_models": [],
+                "missing_models": required,
+                "warning": f"Ollama unreachable at {self.base_url()}: {exc}",
+            }
+
+        available = [
+            str(m.get("name") or "").strip()
+            for m in (data.get("models") or [])
+            if str(m.get("name") or "").strip()
+        ]
+        avail_set = set(available)
+        avail_base = {name.split(":", 1)[0] for name in available if name.endswith(":latest")}
+
+        def _is_present(req: str) -> bool:
+            if req in avail_set or f"{req}:latest" in avail_set:
+                return True
+            return ":" not in req and req in avail_base
+
+        missing = [req for req in required if not _is_present(req)]
+        warning = (
+            "Missing Ollama model(s): "
+            + ", ".join(missing)
+            + ". Run: "
+            + " && ".join(f"ollama pull {m}" for m in missing)
+            if missing
+            else None
+        )
+        if warning:
+            logger.warning(f"[OLLAMA] {warning}")
+        return {
+            "reachable": True,
+            "available_models": available,
+            "missing_models": missing,
+            "warning": warning,
+        }
+
 
 def _decode_first_json(raw: str) -> Any:
     if not raw:

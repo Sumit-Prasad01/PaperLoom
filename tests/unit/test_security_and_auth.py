@@ -138,7 +138,18 @@ async def test_api_health_auth_cookie_upload_and_analysis_status(monkeypatch, tm
     monkeypatch.setattr(health_router, "check_redis_health", lambda: _async_val(True))
     monkeypatch.setattr(health_router, "check_qdrant_health", lambda: _async_val(True))
     monkeypatch.setattr(health_router, "check_neo4j_health", lambda: _async_val(True))
-    monkeypatch.setattr(health_router.ollama_client, "check_health", lambda: _async_val(False))
+    monkeypatch.setattr(
+        health_router.ollama_client,
+        "check_models",
+        lambda: _async_val(
+            {
+                "reachable": False,
+                "available_models": [],
+                "missing_models": ["qwen3.5:4b"],
+                "warning": "unreachable",
+            }
+        ),
+    )
     monkeypatch.setattr(health_router, "get_gpu_memory_info", lambda: {"cuda_available": False})
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -146,7 +157,18 @@ async def test_api_health_auth_cookie_upload_and_analysis_status(monkeypatch, tm
         assert r_down.status_code == 503
         assert "tavily" not in r_down.json()
 
-        monkeypatch.setattr(health_router.ollama_client, "check_health", lambda: _async_val(True))
+        monkeypatch.setattr(
+            health_router.ollama_client,
+            "check_models",
+            lambda: _async_val(
+                {
+                    "reachable": True,
+                    "available_models": ["qwen3.5:4b", "embeddinggemma-2:740m"],
+                    "missing_models": [],
+                    "warning": None,
+                }
+            ),
+        )
         r_ok = await client.get("/api/v1/health/ready")
         assert r_ok.status_code == 200
 

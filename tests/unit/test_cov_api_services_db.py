@@ -1248,7 +1248,18 @@ async def test_main_lifespan_middleware_and_health(monkeypatch):
     monkeypatch.setattr(health_router, "check_redis_health", lambda: _aval(True))
     monkeypatch.setattr(health_router, "check_qdrant_health", lambda: _aval(True))
     monkeypatch.setattr(health_router, "check_neo4j_health", lambda: _aval(True))
-    monkeypatch.setattr(health_router.ollama_client, "check_health", lambda: _aval(True))
+    monkeypatch.setattr(
+        health_router.ollama_client,
+        "check_models",
+        lambda: _aval(
+            {
+                "reachable": True,
+                "available_models": ["qwen3.5:4b", "embeddinggemma-2:740m"],
+                "missing_models": [],
+                "warning": None,
+            }
+        ),
+    )
     monkeypatch.setattr(health_router, "get_gpu_memory_info", lambda: {"cuda_available": False})
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -1264,11 +1275,42 @@ async def test_main_lifespan_middleware_and_health(monkeypatch):
 
         r_ready_ok = await client.get("/api/v1/health/ready")
         assert r_ready_ok.status_code == 200
+        assert r_ready_ok.json()["ollama"]["missing_models"] == []
 
-        monkeypatch.setattr(health_router.ollama_client, "check_health", lambda: _aval(False))
+        monkeypatch.setattr(
+            health_router.ollama_client,
+            "check_models",
+            lambda: _aval(
+                {
+                    "reachable": True,
+                    "available_models": ["qwen3.5:4b"],
+                    "missing_models": ["embeddinggemma-2:740m"],
+                    "warning": "Missing Ollama model(s): embeddinggemma-2:740m. Run: ollama pull embeddinggemma-2:740m",
+                }
+            ),
+        )
+        r_ready_miss = await client.get("/api/v1/health/ready")
+        assert r_ready_miss.status_code == 503
+        assert r_ready_miss.json()["ollama"]["status"] == "missing_models"
+        assert r_ready_miss.json()["ollama"]["missing_models"] == ["embeddinggemma-2:740m"]
+        assert "ollama pull embeddinggemma-2:740m" in r_ready_miss.json()["ollama"]["warning"]
+
+        monkeypatch.setattr(
+            health_router.ollama_client,
+            "check_models",
+            lambda: _aval(
+                {
+                    "reachable": False,
+                    "available_models": [],
+                    "missing_models": ["qwen3.5:4b"],
+                    "warning": "Ollama unreachable",
+                }
+            ),
+        )
         r_ready_fail = await client.get("/api/v1/health/ready")
         assert r_ready_fail.status_code == 503
         assert r_ready_fail.json()["status"] == "degraded"
+        assert r_ready_fail.json()["ollama"]["status"] == "unreachable"
 
 
 # ── api/auth_router.py ────────────────────────────────────────────────────────
@@ -2122,6 +2164,7 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
 
         monkeypatch.setattr(paper_router, "delete_paper_analysis", lambda *_a: _aval(True))
         monkeypatch.setattr(paper_router, "async_delete_by_paper", _qdrant_fail)
+        monkeypatch.setattr(paper_router, "async_delete_communities", _qdrant_fail)
         monkeypatch.setattr(neo_mod, "Neo4jService", _NeoFail)
         monkeypatch.setattr(paper_router, "invalidate_retriever_cache", lambda _c: None)
         monkeypatch.setattr(paper_router, "invalidate_search_cache", lambda _c: None)

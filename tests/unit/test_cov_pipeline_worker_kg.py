@@ -2107,6 +2107,42 @@ async def test_ollama_client_chat_retries_errors_and_health(
     )
     assert await client.check_health() is False
 
+    # check_models: all present, missing model warning, 500, exception
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        _make_client_factory(
+            lambda _r: httpx.Response(
+                200,
+                json={"models": [{"name": "qwen3.5:4b"}, {"name": "embeddinggemma-2:740m"}]},
+            )
+        ),
+    )
+    res_ok = await client.check_models()
+    assert res_ok["reachable"] is True and res_ok["missing_models"] == []
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        _make_client_factory(
+            lambda _r: httpx.Response(200, json={"models": [{"name": "qwen3.5:4b"}]})
+        ),
+    )
+    res_miss = await client.check_models()
+    assert res_miss["reachable"] is True
+    assert res_miss["missing_models"] == ["embeddinggemma-2:740m"]
+    assert "ollama pull embeddinggemma-2:740m" in str(res_miss["warning"])
+
+    monkeypatch.setattr(httpx, "AsyncClient", _make_client_factory(lambda _r: httpx.Response(500)))
+    assert (await client.check_models())["reachable"] is False
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        _make_client_factory(lambda _r: (_ for _ in ()).throw(httpx.ConnectError("down"))),
+    )
+    assert (await client.check_models())["reachable"] is False
+
 
 @pytest.mark.asyncio
 async def test_ollama_stream_chat_yields_ndjson_tokens() -> None:

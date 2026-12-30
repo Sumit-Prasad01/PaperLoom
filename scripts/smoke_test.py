@@ -155,6 +155,15 @@ def run_smoke(
         if len(papers) != len(pdf_paths):
             _fail(f"Expected {len(pdf_paths)} papers in analysis, got {len(papers)}: {res.json()}")
 
+        graph_resp = session.get(f"{base_url}/chats/{chat_id}/graph", timeout=15)
+        if graph_resp.status_code != 200:
+            _fail(f"Graph fetch failed: HTTP {graph_resp.status_code} {graph_resp.text}")
+        graph_nodes = graph_resp.json().get("nodes", [])
+        alias_nodes = sum(1 for n in graph_nodes if isinstance(n.get("aliases"), list))
+        merged_alias_nodes = sum(1 for n in graph_nodes if n.get("aliases"))
+        if graph_nodes and alias_nodes != len(graph_nodes):
+            _fail(f"Graph nodes missing list 'aliases' field ({alias_nodes}/{len(graph_nodes)})")
+
         print("[8/8] Asking one QA question ...")
         qa = session.post(
             f"{base_url}/chats/{chat_id}/message",
@@ -170,7 +179,10 @@ def run_smoke(
         if not answer:
             _fail(f"QA returned empty answer: {qa.json()}")
 
-        print(f"[SMOKE PASS] papers={len(papers)} answer_chars={len(answer)}")
+        print(
+            f"[SMOKE PASS] papers={len(papers)} graph_nodes={len(graph_nodes)} "
+            f"alias_nodes={merged_alias_nodes} answer_chars={len(answer)}"
+        )
     finally:
         if cleanup and chat_id:
             try:
