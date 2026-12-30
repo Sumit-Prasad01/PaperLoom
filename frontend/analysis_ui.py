@@ -329,13 +329,18 @@ def _render_overview_tab(
                         ev_txt = html.escape(str(gap.get("supporting_evidence") or ""))
                         ex_txt = html.escape(str(gap.get("suggested_experiment") or ""))
                         score_chips: list[str] = []
+                        gsrc = str(gap.get("gap_source") or "").strip().lower()
+                        if gsrc == "author_stated":
+                            score_chips.append("Author-stated")
+                        elif gsrc == "missing_edge":
+                            score_chips.append("Missing edge")
                         if gap.get("plausibility_score") is not None:
                             score_chips.append(
                                 f"Plausibility {float(gap['plausibility_score']):.2f}"
                             )
-                        if gap.get("offline_novelty_score") is not None:
+                        if gap.get("workspace_novelty_score") is not None:
                             score_chips.append(
-                                f"Offline Novelty {float(gap['offline_novelty_score']):.1f}/10"
+                                f"Ref/Chat Novelty {float(gap['workspace_novelty_score']):.1f}/10"
                             )
                         if gap.get("evidence_score") is not None:
                             score_chips.append(f"Evidence {float(gap['evidence_score']):.2f}")
@@ -348,10 +353,17 @@ def _render_overview_tab(
                             if score_chips
                             else ""
                         )
-                        ref_raw = str(gap.get("nearest_corpus_ref") or "").strip()
+                        warn_raw = str(gap.get("domain_warning") or "").strip()
+                        warn_html = (
+                            f'<div style="font-size:0.72rem;color:#f59e0b;margin-top:2px">'
+                            f"⚠ {html.escape(warn_raw)}</div>"
+                            if warn_raw
+                            else ""
+                        )
+                        ref_raw = str(gap.get("nearest_workspace_ref") or "").strip()
                         ref_html = (
                             f'<div style="font-size:0.72rem;color:#94a3b8;margin-top:2px">'
-                            f"Nearest corpus: {html.escape(ref_raw[:120])}</div>"
+                            f"Closest chat/ref: {html.escape(ref_raw[:120])}</div>"
                             if ref_raw
                             else ""
                         )
@@ -362,6 +374,7 @@ def _render_overview_tab(
                             f'<span style="font-family:monospace;font-size:0.8rem;color:{color}">{rank_val:.1f}</span>'
                             f"</div>"
                             f"{chips_html}"
+                            f"{warn_html}"
                             f'<div style="font-size:0.78rem;color:#8888aa;margin-top:4px">📎 {ev_txt}</div>'
                             f'<div style="font-size:0.78rem;color:#6366f1;margin-top:2px">🧪 {ex_txt}</div>'
                             f"{ref_html}"
@@ -453,8 +466,8 @@ def _render_overview_tab(
                 chips: list[str] = []
                 if gap.get("plausibility_score") is not None:
                     chips.append(f"Plausibility {float(gap['plausibility_score']):.2f}")
-                if gap.get("offline_novelty_score") is not None:
-                    chips.append(f"Offline Novelty {float(gap['offline_novelty_score']):.1f}/10")
+                if gap.get("workspace_novelty_score") is not None:
+                    chips.append(f"Ref/Chat Novelty {float(gap['workspace_novelty_score']):.1f}/10")
                 if gap.get("evidence_score") is not None:
                     chips.append(f"Evidence {float(gap['evidence_score']):.2f}")
                 chips_line = (
@@ -462,10 +475,17 @@ def _render_overview_tab(
                     if chips
                     else ""
                 )
+                warn_raw = str(gap.get("domain_warning") or "").strip()
+                warn_line = (
+                    f"<small style='color:#f59e0b'>⚠ {html.escape(warn_raw)}</small><br>"
+                    if warn_raw
+                    else ""
+                )
                 st.markdown(
                     f'<div class="gap-item">'
                     f"<b>#{i} [{gs:.1f}/10]</b> {html.escape(str(gap.get('gap') or ''))}<br>"
                     f"{chips_line}"
+                    f"{warn_line}"
                     f"<small>📄 {html.escape(str(gap.get('paper_1', '')))} × {html.escape(str(gap.get('paper_2', '')))}</small><br>"
                     f"<small>📎 {html.escape(str(gap.get('supporting_evidence', '')))}</small><br>"
                     f"<small>🧪 {html.escape(str(gap.get('suggested_experiment', '')))}</small>"

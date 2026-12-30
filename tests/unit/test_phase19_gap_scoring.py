@@ -1,4 +1,4 @@
-"""Unit tests for Phase 19 link plausibility, domain filter, offline novelty, and gap eval."""
+"""Unit tests for Phase 19 chat-scoped gaps, 2-tier domain filter, heuristics, and gap eval."""
 
 from __future__ import annotations
 
@@ -20,15 +20,15 @@ from src.research_intelligence_system.domain.schemas import (
     ResearchGapItem,
 )
 from src.research_intelligence_system.knowledge_graph.gap_scoring import (
+    assess_domain_compatibility,
     build_adjacency,
     compute_gap_composite_score,
     compute_heuristic_scores,
     infer_domain,
     is_domain_compatible,
-    load_corpus_reference_texts,
     rank_candidate_edges,
-    score_offline_novelty,
     score_plausibility,
+    score_workspace_novelty,
 )
 from src.research_intelligence_system.knowledge_graph.graph_evolution_tracker import (
     GraphEvolutionTracker,
@@ -36,7 +36,18 @@ from src.research_intelligence_system.knowledge_graph.graph_evolution_tracker im
 from src.research_intelligence_system.pipeline import stages
 
 
-def test_domain_inference_and_compatibility():
+def test_zero_eval_corpus_coupling_in_runtime_src():
+    """Guardrail: `artifacts/corpus` must NEVER leak into `src/` or runtime settings."""
+    src_root = Path("src")
+    offenders: list[str] = []
+    for py_file in src_root.rglob("*.py"):
+        txt = py_file.read_text(encoding="utf-8")
+        if "artifacts/corpus" in txt or "GAP_CORPUS_MANIFEST_PATH" in txt:
+            offenders.append(str(py_file))
+    assert offenders == []
+
+
+def test_two_tier_domain_compatibility():
     assert infer_domain("ResNet-50") == "vision"
     assert infer_domain("SQuAD v1.1") == "nlp"
     assert infer_domain("TransE") == "graph_kg"
@@ -44,14 +55,34 @@ def test_domain_inference_and_compatibility():
     assert infer_domain("MyNovelArch") == "general"
     assert infer_domain("X", context="evaluated on CIFAR-10") == "vision"
 
-    assert is_domain_compatible("BERT", "SQuAD v1.1")[0] is True
-    assert is_domain_compatible("BERT", "FB15k-237")[0] is True  # NLP <-> KG overlap allowed
-    assert is_domain_compatible("CLIP", "ImageNet")[0] is True  # multimodal wildcard
-    assert is_domain_compatible("MyModel", "WN18RR")[0] is True  # general wildcard
+    # Natural overlaps & wildcards
+    assert assess_domain_compatibility("BERT", "SQuAD v1.1")[:2] == (True, 1.0)
+    assert assess_domain_compatibility("BERT", "FB15k-237")[:2] == (True, 1.0)
+    assert assess_domain_compatibility("AlphaFold", "Link Prediction")[:2] == (True, 1.0)
+    assert assess_domain_compatibility("CLIP", "ImageNet")[:2] == (True, 1.0)
+    assert assess_domain_compatibility("MyModel", "WN18RR")[0] is True
 
-    ok, reason = is_domain_compatible("ResNet-50", "SQuAD v1.1")
-    assert ok is False and "domain_mismatch" in reason
+    # Unambiguous cross-modality contradictions hard-blocked when unbridged
+    ok, score, reason = assess_domain_compatibility("ResNet-50", "SQuAD v1.1")
+    assert ok is False and score == 0.0 and "domain_mismatch" in reason
     assert is_domain_compatible("BERT", "CIFAR-10")[0] is False
+    assert is_domain_compatible("Whisper", "AlphaFold")[0] is False
+
+    # Graph-first override keeps bridged pairs even across modalities
+    bridged_adj = build_adjacency(
+        [
+            {"source": "ResNet-50", "target": "MultimodalAdapter"},
+            {"source": "MultimodalAdapter", "target": "SQuAD v1.1"},
+        ]
+    )
+    ok_b, score_b, reason_b = assess_domain_compatibility(
+        "ResNet-50", "SQuAD v1.1", adj=bridged_adj
+    )
+    assert ok_b is True and score_b == 0.8 and reason_b.startswith("graph_bridged:")
+
+    # Weak cross-domain pairs survive with soft penalty + warning
+    ok_w, score_w, reason_w = assess_domain_compatibility("ResNet-50", "AlphaFold")
+    assert ok_w is True and score_w == 0.55 and reason_w.startswith("weak_cross_domain:")
 
 
 def test_link_heuristics_and_candidate_ranking():
@@ -76,6 +107,7 @@ def test_link_heuristics_and_candidate_ranking():
 
     for m in (
         "hybrid",
+        "hybrid_low_pa",
         "adamic_adar",
         "resource_allocation",
         "preferential_attachment",
@@ -94,28 +126,21 @@ def test_link_heuristics_and_candidate_ranking():
 
     candidates = [
         {"source": "ResNet-50", "relation": "EVALUATED_ON", "target": "SQuAD v1.1"},
+        {"source": "ResNet-50", "relation": "EVALUATED_ON", "target": "AlphaFold"},
         {"source": "IsolatedModel", "relation": "EVALUATED_ON", "target": "WN18RR"},
         {"source": "RotatE", "relation": "EVALUATED_ON", "target": "WN18RR"},
     ]
     ranked, filtered = rank_candidate_edges(candidates, edges, limit=10, drop_incompatible=True)
     assert filtered == 1
-    assert len(ranked) == 2
+    assert len(ranked) == 3
     assert ranked[0]["source"] == "RotatE"
     assert ranked[0]["plausibility_score"] > ranked[1]["plausibility_score"]
+    weak = next(c for c in ranked if c["target"] == "AlphaFold")
+    assert weak["domain_warning"].startswith("Weak cross-domain pairing")
 
 
 @pytest.mark.asyncio
-async def test_offline_novelty_and_composite_score(tmp_path: Path):
-    manifest = tmp_path / "manifest.csv"
-    manifest.write_text(
-        "arxiv_id,title,year,abstract\n"
-        "2001.0001,RotatE on WN18RR,2020,Link prediction study\n"
-        "2001.0002,Vision Transformers,2021,Image classification study\n",
-        encoding="utf-8",
-    )
-    loaded = load_corpus_reference_texts(manifest)
-    assert len(loaded) == 2
-
+async def test_workspace_novelty_and_composite_score():
     async def _fake_embed(texts: list[str]) -> list[list[float]]:
         out: list[list[float]] = []
         for t in texts:
@@ -128,35 +153,82 @@ async def test_offline_novelty_and_composite_score(tmp_path: Path):
                 out.append([0.0, -1.0])
         return out
 
-    rows = await score_offline_novelty(
+    # Empty workspace returns None cleanly
+    empty_rows = await score_workspace_novelty(["Some gap"], embed_fn=_fake_embed)
+    assert empty_rows[0]["workspace_novelty_score"] is None
+
+    rows = await score_workspace_novelty(
         ["RotatE evaluated on WN18RR", "Novel bio benchmark"],
-        corpus_entries=loaded,
-        references=[{"title": "Graph Survey", "year": "2022", "raw_text": "vision survey"}],
+        references=[{"title": "RotatE on WN18RR", "raw_text": "Link prediction benchmark"}],
+        sibling_summaries=[{"filename": "vis.pdf", "summary": "Vision transformer study"}],
         embed_fn=_fake_embed,
     )
-    assert rows[0]["offline_novelty_score"] == pytest.approx(0.0, abs=0.01)
-    assert rows[0]["nearest_corpus_ref"] == "RotatE on WN18RR"
-    assert rows[1]["offline_novelty_score"] == pytest.approx(10.0, abs=0.01)
+    assert rows[0]["workspace_novelty_score"] == pytest.approx(0.0, abs=0.01)
+    assert rows[0]["nearest_workspace_ref"] == "RotatE on WN18RR"
+    assert rows[0]["nearest_workspace_source"] == "reference"
+    assert rows[1]["workspace_novelty_score"] == pytest.approx(10.0, abs=0.01)
 
     async def _boom(_texts: list[str]) -> list[list[float]]:
         raise RuntimeError("ollama down")
 
-    fallback = await score_offline_novelty(["gap"], corpus_entries=loaded, embed_fn=_boom)
-    assert fallback[0]["offline_novelty_score"] is None
+    fallback = await score_workspace_novelty(
+        ["gap"],
+        references=[{"title": "Ref A"}],
+        embed_fn=_boom,
+    )
+    assert fallback[0]["workspace_novelty_score"] is None
 
+    # Missing-edge rewards LOW evidence; author-stated rewards HIGH evidence
     assert compute_gap_composite_score(
-        plausibility_score=0.9, offline_novelty_score=9.0, evidence_score=0.1
+        plausibility_score=0.9, workspace_novelty_score=9.0, evidence_score=0.1
     ) > compute_gap_composite_score(
-        plausibility_score=0.2, offline_novelty_score=2.0, evidence_score=0.9
+        plausibility_score=0.2, workspace_novelty_score=2.0, evidence_score=0.9
+    )
+    assert compute_gap_composite_score(
+        evidence_score=0.95,
+        workspace_novelty_score=8.0,
+        llm_novelty_score=8.0,
+        gap_source="author_stated",
+    ) > compute_gap_composite_score(
+        evidence_score=0.1,
+        workspace_novelty_score=8.0,
+        llm_novelty_score=8.0,
+        gap_source="author_stated",
     )
     assert compute_gap_composite_score(llm_novelty_score=7.5) == 7.5
     assert compute_gap_composite_score() == 0.0
 
 
+def test_extract_author_limitation_snippets():
+    chunks = [
+        {
+            "chunk_id": "c1",
+            "page": 1,
+            "section": "abstract",
+            "text": "Intro text without cues here.",
+        },
+        {
+            "chunk_id": "c2",
+            "page": 7,
+            "section": "limitations",
+            "text": "A key limitation is that our model does not scale beyond 4k tokens.",
+        },
+        {
+            "chunk_id": "c3",
+            "page": 8,
+            "section": "results",
+            "text": "Generalization to low-resource languages remains unexplored in this study.",
+        },
+    ]
+    picked = stages.extract_author_limitation_snippets(chunks)
+    assert [p["chunk_id"] for p in picked] == ["c2", "c3"]
+    assert picked[0]["page"] == 7
+
+
 @pytest.mark.asyncio
-async def test_detect_paper_and_cross_paper_gaps_phase19(monkeypatch):
-    assert PROMPT_VERSIONS["gap_interpretation"].endswith("_v4")
-    assert PROMPT_VERSIONS["cross_paper_gaps"].endswith("_v4")
+async def test_detect_paper_and_cross_paper_gaps_chat_scoped():
+    assert PROMPT_VERSIONS["gap_interpretation"].endswith("_v5")
+    assert PROMPT_VERSIONS["cross_paper_gaps"].endswith("_v5")
 
     class _FakeNeo:
         def get_edges_by_type(self, _cid, rel, strict=False):
@@ -171,20 +243,29 @@ async def test_detect_paper_and_cross_paper_gaps_phase19(monkeypatch):
     class _FakeLLM:
         async def structured_chat(self, prompt, schema, **_kw):
             if schema is GapInterpretationOutput:
+                assert "Author-stated limitation / future-work excerpts:" in prompt
+                assert "4k tokens" in prompt
                 assert "plaus=" in prompt
-                assert "nov=" in prompt
+                assert "ws_nov=" in prompt
                 assert "ev=" in prompt
                 assert "p.3" in prompt
                 return GapInterpretationOutput(
                     research_gaps=[
                         ResearchGapItem(
+                            gap="Scaling beyond 4k tokens remains a limitation.",
+                            gap_source="author_stated",
+                            novelty_score=8.0,
+                            cited_pages=[7],
+                        ),
+                        ResearchGapItem(
                             gap="Evaluate RotatE on WN18RR",
+                            gap_source="missing_edge",
                             source="RotatE",
                             relation="EVALUATED_ON",
                             target="WN18RR",
                             novelty_score=6.0,
                             cited_pages=[3],
-                        )
+                        ),
                     ],
                     overall_novelty_score=7.5,
                 ), {"attempts": 1}
@@ -193,6 +274,7 @@ async def test_detect_paper_and_cross_paper_gaps_phase19(monkeypatch):
                     cross_paper_gaps=[
                         CrossPaperGapItem(
                             gap="RotatE from p1 on WN18RR from p2",
+                            gap_source="cross_paper",
                             source="RotatE",
                             relation="EVALUATED_ON",
                             target="WN18RR",
@@ -210,42 +292,68 @@ async def test_detect_paper_and_cross_paper_gaps_phase19(monkeypatch):
 
     def _verifier(gaps, _chunks):
         return [
-            {**g, "evidence_score": 0.2, "best_page": 3, "best_evidence": "Missing on WN18RR."}
+            {
+                **g,
+                "evidence_score": 0.9 if g.get("gap_source") == "author_stated" else 0.2,
+                "best_page": 7 if g.get("gap_source") == "author_stated" else 3,
+                "best_evidence": "Paper snippet.",
+            }
             for g in gaps
         ]
 
+    chunks = [
+        {
+            "chunk_id": "c1",
+            "page": 3,
+            "section": "results",
+            "text": "Missing evaluation on WN18RR.",
+        },
+        {
+            "chunk_id": "c2",
+            "page": 7,
+            "section": "limitations",
+            "text": "Our main limitation is scaling beyond 4k tokens.",
+        },
+    ]
     res = await stages.detect_paper_gaps(
         "c1",
         {
             "models": ["TransE", "RotatE", "ResNet-50"],
+            "methods": ["Self-Adversarial Sampling"],
             "datasets": ["FB15k-237", "WN18RR", "SQuAD v1.1"],
             "tasks": [],
         },
         neo4j=_FakeNeo(),
-        chunks=[{"text": "Missing evaluation on WN18RR.", "page": 3}],
-        corpus_entries=[{"title": "Prior KG", "year": "2020", "text": "KG baseline"}],
+        chunks=chunks,
+        references=[{"title": "Prior KG Survey", "raw_text": "KG baseline"}],
+        sibling_summaries=[{"filename": "sib.pdf", "summary": "Sibling KG paper"}],
         embed_fn=_embed,
         verifier_fn=_verifier,
         client=_FakeLLM(),
     )
     assert res["filtered_incompatible"] >= 1
     assert res["prompt_version"] == PROMPT_VERSIONS["gap_interpretation"]
-    g0 = res["research_gaps"][0]
-    assert g0["plausibility_score"] is not None and g0["plausibility_score"] > 0.0
-    assert g0["offline_novelty_score"] is not None
-    assert g0["evidence_score"] == 0.2
-    assert g0["combined_score"] is not None
-    assert 3 in g0["cited_pages"]
+    assert any(e["source"] == "Self-Adversarial Sampling" for e in res["missing_edges"])
+    by_src = {g["gap_source"]: g for g in res["research_gaps"]}
+    assert "author_stated" in by_src and by_src["author_stated"]["evidence_score"] == 0.9
+    assert 7 in by_src["author_stated"]["cited_pages"]
+    assert by_src["missing_edge"]["plausibility_score"] > 0.0
+    assert by_src["missing_edge"]["workspace_novelty_score"] is not None
+    assert 3 in by_src["missing_edge"]["cited_pages"]
 
     cross = await stages.detect_cross_paper_gaps(
         [
-            {"filename": "p1.pdf", "entities": {"models": ["RotatE", "ResNet-50"]}},
+            {
+                "filename": "p1.pdf",
+                "entities": {"models": ["RotatE", "ResNet-50"], "methods": ["RotSym"]},
+            },
             {"filename": "p2.pdf", "entities": {"datasets": ["WN18RR", "SQuAD v1.1"]}},
         ],
         chat_id="c1",
         neo4j=_FakeNeo(),
-        chunks=[{"text": "WN18RR benchmark.", "page": 2}],
-        corpus_entries=[{"title": "Prior KG", "year": "2020", "text": "KG baseline"}],
+        chunks=chunks,
+        references=[{"title": "Prior KG", "raw_text": "KG baseline"}],
+        sibling_summaries=[{"filename": "p1.pdf", "summary": "RotatE summary"}],
         embed_fn=_embed,
         verifier_fn=_verifier,
         client=_FakeLLM(),
@@ -254,7 +362,7 @@ async def test_detect_paper_and_cross_paper_gaps_phase19(monkeypatch):
     assert cross["cross_paper_gaps"][0]["combined_score"] is not None
 
 
-def test_persistent_gaps_includes_plausibility_and_offline_novelty():
+def test_persistent_gaps_includes_plausibility_and_workspace_novelty():
     snaps = [
         SimpleNamespace(
             snapshot_order=1,
@@ -263,9 +371,10 @@ def test_persistent_gaps_includes_plausibility_and_offline_novelty():
                 {
                     "key": "g1",
                     "text": "Gap 1",
+                    "gap_source": "missing_edge",
                     "evidence_score": 0.2,
                     "plausibility_score": 0.6,
-                    "offline_novelty_score": 7.5,
+                    "workspace_novelty_score": 7.5,
                     "novelty": 7.0,
                 }
             ],
@@ -277,9 +386,10 @@ def test_persistent_gaps_includes_plausibility_and_offline_novelty():
                 {
                     "key": "g1",
                     "text": "Gap 1",
+                    "gap_source": "missing_edge",
                     "evidence_score": 0.3,
                     "plausibility_score": 0.8,
-                    "offline_novelty_score": 8.5,
+                    "workspace_novelty_score": 8.5,
                     "novelty": 8.0,
                 }
             ],
@@ -288,7 +398,7 @@ def test_persistent_gaps_includes_plausibility_and_offline_novelty():
     rows = GraphEvolutionTracker.get_persistent_gaps(snaps, min_appearances=2)
     assert len(rows) == 1
     assert rows[0]["plausibility_score"] == 0.7
-    assert rows[0]["offline_novelty_score"] == 8.0
+    assert rows[0]["workspace_novelty_score"] == 8.0
 
 
 @pytest.mark.asyncio
@@ -297,12 +407,12 @@ async def test_gap_runner_historical_validation_fake():
     methods = res["metrics"]["methods"]
     assert "random" in methods
     assert "naive_missing" in methods
+    assert "hybrid_low_pa" in methods
     assert "hybrid_plausibility" in methods
     assert methods["hybrid_plausibility"]["mrr"] >= methods["random"]["mrr"]
     assert len(res["metrics"]["folds"]) == 2
     assert _rank_metrics([], set())["mrr"] == 0.0
 
-    # Empty temporal map handles cleanly
     empty_summary, empty_folds, _ = _evaluate_folds({2020: {("TransE", "FB15k-237")}})
     assert empty_folds == []
     assert empty_summary["random"]["p@10"] == 0.0

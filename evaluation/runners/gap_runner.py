@@ -28,7 +28,6 @@ from evaluation.metrics import build_provenance_metadata
 from src.research_intelligence_system.knowledge_graph.gap_scoring import (
     build_adjacency,
     is_domain_compatible,
-    score_offline_novelty,
     score_plausibility,
 )
 from src.research_intelligence_system.utils.logger import get_logger
@@ -244,6 +243,7 @@ def _evaluate_folds(
         "naive_missing",
         "preferential_attachment",
         "adamic_adar",
+        "hybrid_low_pa",
         "hybrid_plausibility",
     )
     accum: dict[str, list[dict[str, float]]] = {m: [] for m in methods}
@@ -291,10 +291,11 @@ def _evaluate_folds(
         naive = sorted(candidates)
         accum["naive_missing"].append(_rank_metrics(naive, future_new))
 
-        # 3-5. Graph heuristic rankers
+        # 3-6. Zero-training graph heuristic rankers (incl. PA-weight ablation)
         for method_key, scorer_name in (
             ("preferential_attachment", "preferential_attachment"),
             ("adamic_adar", "adamic_adar"),
+            ("hybrid_low_pa", "hybrid_low_pa"),
             ("hybrid_plausibility", "hybrid"),
         ):
             scored = [
@@ -357,7 +358,6 @@ async def run_gap_eval(
     summary, folds, hits_pool = _evaluate_folds(edges_by_year, seed=seed)
 
     verifier_check: dict[str, Any] = {"checked": 0, "verified": 0, "rate": None}
-    novelty_check: dict[str, Any] = {"checked": 0, "avg_offline_novelty": None}
 
     if mode == "live" and hits_pool:
         from src.research_intelligence_system.config.settings import settings
@@ -382,21 +382,6 @@ async def run_gap_eval(
         if verifier_check["checked"] > 0:
             verifier_check["verified"] = verified_count
             verifier_check["rate"] = round(verified_count / float(verifier_check["checked"]), 4)
-
-        nov_texts = [f"{m} evaluated on {t}" for _, m, t in sample_hits[:10]]
-        nov_rows = await score_offline_novelty(nov_texts, manifest_path=manifest_path)
-        nov_vals = [
-            float(r["offline_novelty_score"])
-            for r in nov_rows
-            if r.get("offline_novelty_score") is not None
-        ]
-        if nov_vals:
-            novelty_check = {
-                "checked": len(nov_vals),
-                "avg_offline_novelty": round(sum(nov_vals) / float(len(nov_vals)), 2),
-                "min": round(min(nov_vals), 2),
-                "max": round(max(nov_vals), 2),
-            }
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     md_lines = [
@@ -431,7 +416,6 @@ async def run_gap_eval(
             "methods": summary,
             "folds": folds,
             "verifier_confirmation": verifier_check,
-            "offline_novelty_sample": novelty_check,
             "latency_ms": elapsed_ms,
         },
         "folds_markdown": "\n".join(fold_md_lines),

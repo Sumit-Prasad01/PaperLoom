@@ -1,23 +1,30 @@
-"""Deterministic link plausibility, domain compatibility, and offline corpus novelty scoring.
+"""Zero-training link plausibility, 2-tier domain compatibility, and chat-scoped novelty.
 
-Phase 19 — stays 100% offline and inference-only:
-- Fast graph heuristics (Adamic-Adar, Jaccard, Resource Allocation, Preferential Attachment,
-  bounded 2/3-hop proximity) exported from Neo4j or triple lists (no GDS / no PyKEEN training).
-- Type/domain compatibility filter preventing bogus cross-domain gaps (e.g. ResNet on SQuAD).
-- Offline novelty via local Ollama `embeddinggemma-2:740m` cosine distance against
-  `artifacts/corpus/manifest.csv` abstracts + parsed local `paper_references`.
-- Composite gap ranking rewarding high plausibility + high offline novelty + low existing evidence.
+Phase 19 (chat-scoped, zero eval-corpus coupling):
+- Never reads the evaluation corpus folder (strictly reserved for `evaluation/`).
+- Zero-training graph heuristics over exported Neo4j edges (direct 2-hop + bipartite 3-hop
+  peer closure: Adamic-Adar, Jaccard, Resource Allocation, Preferential Attachment,
+  bounded shortest-path proximity).
+- 2-tier hybrid domain compatibility:
+  1. Respects the chat's own graph first: if two entities share a neighbor or bridge within
+     2 hops in the chat graph, never hard-drop (interdisciplinary papers override heuristics).
+  2. Hard-drops ONLY unambiguous cross-modality contradictions (`vision <-> nlp`,
+     `speech <-> bio_chem`, `speech <-> vision`, `speech <-> graph_kg`, `vision <-> graph_kg`
+     only? No — medical/scene graphs use vision+graph_kg, so keep hard-drop strictly to
+     `vision <-> nlp` and `speech <-> bio_chem`).
+  3. Soft-penalizes weak cross-domain pairs (`0.55` + `domain_warning`) so valid
+     interdisciplinary gaps (e.g., GNNs for drug discovery, medical imaging) survive.
+  4. Leaves unknown / `general` entities (finance, physics, medicine, novel models) untouched.
+- Workspace novelty via local Ollama `embeddinggemma-2:740m` cosine distance strictly against
+  the current chat's parsed `paper_references` and sibling uploaded paper summaries.
 """
 
 from __future__ import annotations
 
-import asyncio
-import csv
 import math
 import re
 from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
-from pathlib import Path
 from typing import Any
 
 from src.research_intelligence_system.config.settings import settings
@@ -27,8 +34,7 @@ from src.research_intelligence_system.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-# Domain patterns matched on entity names (and optionally lightweight context).
-# Unknown/general entities stay "general" so recall is never hurt by false drops.
+# Coarse domain hints for known modalities. Unknown / non-CS entities remain "general".
 _DOMAIN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "multimodal",
@@ -84,15 +90,27 @@ _DOMAIN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ),
 ]
 
-# In-process cache for local corpus reference embeddings:
-# key = (resolved_path, mtime_ns, model_name) -> (entries, vectors)
-_CORPUS_EMB_CACHE: dict[tuple[str, int, str], tuple[list[dict[str, Any]], list[list[float]]]] = {}
+# Only unambiguous cross-modality contradictions are hard-blocked (when unbridged in graph).
+_HARD_INCOMPATIBLE_PAIRS: frozenset[frozenset[str]] = frozenset(
+    {
+        frozenset({"vision", "nlp"}),
+        frozenset({"speech", "bio_chem"}),
+    }
+)
+
+# High-affinity cross-domain overlaps that incur zero penalty.
+_NATURAL_OVERLAPS: frozenset[frozenset[str]] = frozenset(
+    {
+        frozenset({"nlp", "graph_kg"}),
+        frozenset({"bio_chem", "graph_kg"}),
+    }
+)
 
 EmbedFn = Callable[[list[str]], Awaitable[list[list[float]]]]
 
 
 def infer_domain(name: str, context: str = "") -> str:
-    """Classify an entity into a coarse scientific domain, defaulting to `general`."""
+    """Classify an entity into a coarse modality/domain, defaulting to `general`."""
     text = (name or "").strip()
     if text:
         for domain, pat in _DOMAIN_PATTERNS:
@@ -106,24 +124,81 @@ def infer_domain(name: str, context: str = "") -> str:
     return "general"
 
 
+def _has_graph_bridge(u: str, v: str, adj: dict[str, set[str]] | None, max_hops: int = 2) -> bool:
+    if not adj:
+        return False
+    uk, vk = u.strip().lower(), v.strip().lower()
+    if uk not in adj or vk not in adj:
+        return False
+    if vk in adj[uk]:
+        return True
+    visited = {uk}
+    queue: deque[tuple[str, int]] = deque([(uk, 0)])
+    while queue:
+        cur, dist = queue.popleft()
+        if dist >= max_hops:
+            continue
+        for nxt in adj.get(cur, ()):
+            if nxt == vk:
+                return True
+            if nxt not in visited:
+                visited.add(nxt)
+                queue.append((nxt, dist + 1))
+    return False
+
+
+def assess_domain_compatibility(
+    source: str,
+    target: str,
+    *,
+    adj: dict[str, set[str]] | None = None,
+    source_context: str = "",
+    target_context: str = "",
+) -> tuple[bool, float, str]:
+    """2-tier hybrid compatibility check returning `(allowed, compatibility_score, reason)`.
+
+    1. Graph-first override: entities bridged within 2 hops in the chat's own graph are kept.
+    2. Hard-drop only unambiguous cross-modality contradictions (`vision <-> nlp`,
+       `speech <-> bio_chem`).
+    3. Soft-penalty (`0.55`) for weak cross-domain pairings so interdisciplinary gaps survive.
+    4. Unknown/`general` and `multimodal` entities remain untouched (`1.0` if bridged, else `0.90`/`1.0`).
+    """
+    src_dom = infer_domain(source, source_context)
+    dst_dom = infer_domain(target, target_context)
+    bridged = _has_graph_bridge(source, target, adj, max_hops=2)
+
+    if src_dom == "multimodal" or dst_dom == "multimodal":
+        return True, 1.0, "compatible"
+    if src_dom == dst_dom and src_dom != "general":
+        return True, 1.0, "compatible"
+    if frozenset({src_dom, dst_dom}) in _NATURAL_OVERLAPS:
+        return True, 1.0, "compatible"
+    if src_dom == "general" or dst_dom == "general":
+        return True, (1.0 if bridged else 0.90), "compatible_general"
+    if bridged:
+        return True, 0.80, f"graph_bridged:{src_dom}->{dst_dom}"
+    if frozenset({src_dom, dst_dom}) in _HARD_INCOMPATIBLE_PAIRS:
+        return False, 0.0, f"domain_mismatch:{src_dom}->{dst_dom}"
+    return True, 0.55, f"weak_cross_domain:{src_dom}->{dst_dom}"
+
+
 def is_domain_compatible(
     source: str,
     target: str,
     *,
+    adj: dict[str, set[str]] | None = None,
     source_context: str = "",
     target_context: str = "",
 ) -> tuple[bool, str]:
-    """Return `(compatible, reason)` rejecting clear cross-domain mismatches."""
-    src_dom = infer_domain(source, source_context)
-    dst_dom = infer_domain(target, target_context)
-    if src_dom in ("general", "multimodal") or dst_dom in ("general", "multimodal"):
-        return True, "compatible"
-    if src_dom == dst_dom:
-        return True, "compatible"
-    # NLP models and KG/graph tasks regularly overlap (e.g. BERT on KG completion / QA).
-    if {src_dom, dst_dom} == {"nlp", "graph_kg"}:
-        return True, "compatible"
-    return False, f"domain_mismatch:{src_dom}->{dst_dom}"
+    """Boolean compatibility helper wrapping `assess_domain_compatibility`."""
+    allowed, _score, reason = assess_domain_compatibility(
+        source,
+        target,
+        adj=adj,
+        source_context=source_context,
+        target_context=target_context,
+    )
+    return allowed, reason
 
 
 def build_adjacency(edges: Sequence[dict[str, Any]]) -> dict[str, set[str]]:
@@ -164,12 +239,7 @@ def compute_heuristic_scores(
     target: str,
     adj: dict[str, set[str]],
 ) -> dict[str, float]:
-    """Compute direct 2-hop and bipartite 3-hop (peer-closure) link heuristics.
-
-    In bipartite `(Model, Dataset)` graphs, direct common neighbors `N(u) ∩ N(v)` is 0,
-    so `peer_closure_aa` / `peer_closure_ra` capture 3-hop paths `u - shared - peer - v`
-    (e.g. `RotatE - FB15k-237 - TransE - WN18RR`).
-    """
+    """Compute direct 2-hop and bipartite 3-hop (peer-closure) link heuristics."""
     u = (source or "").strip().lower()
     v = (target or "").strip().lower()
     nu = adj.get(u, set())
@@ -183,7 +253,6 @@ def compute_heuristic_scores(
     pa = float(len(nu) * len(nv))
     hop = _shortest_path_proximity(u, v, adj, max_hops=3)
 
-    # Bipartite 3-hop peer closure: peers already linked to v that share neighbors with u
     peer_aa = 0.0
     peer_ra = 0.0
     peer_count = 0.0
@@ -228,7 +297,7 @@ def score_plausibility(
     *,
     method: str = "hybrid",
 ) -> tuple[float, dict[str, float]]:
-    """Return `(plausibility_score in [0, 1], breakdown)` for a candidate missing link."""
+    """Return `(plausibility_score, breakdown)` for a candidate missing link."""
     feats = compute_heuristic_scores(source, target, adj)
     m = (method or "hybrid").strip().lower()
     if m == "adamic_adar":
@@ -245,8 +314,7 @@ def score_plausibility(
         raw = feats["preferential_attachment"]
     elif m == "common_neighbors":
         raw = feats["common_neighbors"] if feats["common_neighbors"] > 0 else feats["peer_count"]
-    else:
-        # Smooth bounded blend in [0, 1] handling both triangles & bipartite 3-hop paths.
+    elif m == "hybrid_low_pa":
         eff_aa = max(feats["adamic_adar"], feats["peer_closure_aa"])
         eff_ra = max(feats["resource_allocation"], feats["peer_closure_ra"])
         raw = (
@@ -255,6 +323,18 @@ def score_plausibility(
             + 0.20 * _saturate(eff_ra, scale=0.5)
             + 0.10 * _saturate(feats["preferential_attachment"], scale=12.0)
             + 0.15 * feats["hop_proximity"]
+        )
+        return round(min(1.0, max(0.0, raw)), 4), feats
+    else:
+        # Balanced hybrid default (PA tuned after 5-fold historical validation in evaluation/).
+        eff_aa = max(feats["adamic_adar"], feats["peer_closure_aa"])
+        eff_ra = max(feats["resource_allocation"], feats["peer_closure_ra"])
+        raw = (
+            0.25 * _saturate(eff_aa, scale=1.5)
+            + 0.15 * max(feats["jaccard"], _saturate(feats["peer_count"], scale=2.0))
+            + 0.15 * _saturate(eff_ra, scale=0.5)
+            + 0.35 * _saturate(feats["preferential_attachment"], scale=12.0)
+            + 0.10 * feats["hop_proximity"]
         )
         return round(min(1.0, max(0.0, raw)), 4), feats
     return round(raw, 4), feats
@@ -269,10 +349,7 @@ def rank_candidate_edges(
     drop_incompatible: bool = True,
     method: str = "hybrid",
 ) -> tuple[list[dict[str, Any]], int]:
-    """Filter domain-incompatible pairs and rank missing-edge candidates by link plausibility.
-
-    Returns `(ranked_candidates[:limit], filtered_incompatible_count)`.
-    """
+    """Apply 2-tier domain compatibility and rank missing-edge candidates by plausibility."""
     adj = build_adjacency(edges)
     ctx_map = {k.strip().lower(): v for k, v in (context_by_entity or {}).items()}
     ranked: list[dict[str, Any]] = []
@@ -283,36 +360,49 @@ def rank_candidate_edges(
         dst = str(cand.get("target") or cand.get("object") or "").strip()
         if not src or not dst or src.lower() == dst.lower():
             continue
-        ok, dom_reason = is_domain_compatible(
+        ok, compat_score, dom_reason = assess_domain_compatibility(
             src,
             dst,
+            adj=adj,
             source_context=ctx_map.get(src.lower(), ""),
             target_context=ctx_map.get(dst.lower(), ""),
         )
         if not ok and drop_incompatible:
             filtered_incompatible += 1
             continue
-        score, breakdown = score_plausibility(src, dst, adj, method=method)
+        plaus_score, breakdown = score_plausibility(src, dst, adj, method=method)
+        warning = (
+            f"Weak cross-domain pairing ({dom_reason.split(':', 1)[-1]})"
+            if dom_reason.startswith("weak_cross_domain:")
+            else ""
+        )
         ranked.append(
             {
                 **cand,
                 "source": src,
                 "target": dst,
-                "plausibility_score": score,
+                "plausibility_score": plaus_score,
+                "compatibility_score": compat_score,
                 "domain_compatible": ok,
                 "domain_reason": dom_reason,
+                "domain_warning": warning,
                 "score_breakdown": breakdown,
             }
         )
 
-    ranked.sort(
-        key=lambda c: (
-            -float(c.get("plausibility_score") or 0.0),
-            -float((c.get("score_breakdown") or {}).get("common_neighbors") or 0.0),
+    def _rank_key(c: dict[str, Any]) -> tuple[float, float, str, str]:
+        plaus = float(c.get("plausibility_score") or 0.0)
+        raw_compat = c.get("compatibility_score")
+        compat = float(raw_compat) if isinstance(raw_compat, (int, float)) else 1.0
+        cn = float((c.get("score_breakdown") or {}).get("common_neighbors") or 0.0)
+        return (
+            -(plaus * compat),
+            -cn,
             str(c.get("source") or "").lower(),
             str(c.get("target") or "").lower(),
         )
-    )
+
+    ranked.sort(key=_rank_key)
     return ranked[: max(1, int(limit))], filtered_incompatible
 
 
@@ -327,88 +417,68 @@ def _cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
     return dot / (na * nb)
 
 
-def load_corpus_reference_texts(
-    manifest_path: Path | str | None = None,
+def _normalize_workspace_entries(
+    references: Sequence[dict[str, Any]] | None,
+    sibling_summaries: Sequence[dict[str, Any]] | None,
 ) -> list[dict[str, Any]]:
-    """Load title + abstract reference entries from local `artifacts/corpus/manifest.csv`."""
-    path = Path(manifest_path or settings.GAP_CORPUS_MANIFEST_PATH)
-    if not path.exists():
-        return []
-    entries: list[dict[str, Any]] = []
-    with path.open("r", encoding="utf-8", newline="") as fh:
-        for row in csv.DictReader(fh):
-            title = (row.get("title") or "").strip()
-            abstract = (row.get("abstract") or "").strip()
-            year = (row.get("year") or "").strip()
-            if not title and not abstract:
-                continue
-            entries.append(
-                {
-                    "title": title,
-                    "year": year,
-                    "text": f"{title}. {abstract}".strip()[:900],
-                    "source": "corpus",
-                }
-            )
-    return entries
-
-
-def _normalize_local_refs(references: Sequence[dict[str, Any]] | None) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     for ref in references or []:
         title = str(ref.get("title") or "").strip()
         raw = str(ref.get("raw_text") or "").strip()
-        year = str(ref.get("year") or "").strip()
         label = title or raw[:120]
         if not label:
             continue
         entries.append(
             {
-                "title": label,
-                "year": year,
+                "title": label[:180],
                 "text": (f"{title}. {raw}" if raw and raw != title else label)[:600],
-                "source": "local_reference",
+                "source": "reference",
             }
         )
-    return entries
+    for sib in sibling_summaries or []:
+        title = str(sib.get("title") or sib.get("filename") or "").strip()
+        summary = str(sib.get("summary") or "").strip()
+        if not title and not summary:
+            continue
+        entries.append(
+            {
+                "title": (title or summary[:80])[:180],
+                "text": f"{title}. {summary}".strip()[:900],
+                "source": "sibling_paper",
+            }
+        )
+    return entries[:120]
 
 
-def _inspect_manifest(
-    manifest_path: Path, model_name: str
-) -> tuple[tuple[str, int, str] | None, list[dict[str, Any]]]:
-    if not manifest_path.exists():
-        return None, []
-    key = (str(manifest_path.resolve()), manifest_path.stat().st_mtime_ns, model_name)
-    return key, load_corpus_reference_texts(manifest_path)
-
-
-async def score_offline_novelty(
+async def score_workspace_novelty(
     gap_texts: Sequence[str],
     *,
     references: Sequence[dict[str, Any]] | None = None,
-    corpus_entries: Sequence[dict[str, Any]] | None = None,
-    manifest_path: Path | str | None = None,
+    sibling_summaries: Sequence[dict[str, Any]] | None = None,
     embed_fn: EmbedFn | None = None,
     client: OllamaClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Score novelty in `[0, 10]` via cosine distance to local corpus + parsed references.
+    """Score novelty in `[0, 10]` strictly against this chat's references and sibling papers.
 
-    Returns one dict per gap text with `offline_novelty_score`, `max_corpus_similarity`,
-    `nearest_corpus_ref`, and `nearest_corpus_year`. Gracefully returns `None` scores when
-    local embeddings or corpus entries are unavailable.
+    Never reads the evaluation corpus folder. Gracefully returns `None` when the chat has no
+    references/sibling papers or when local Ollama embeddings are unavailable.
     """
     texts = [str(t or "").strip() for t in gap_texts]
     empty = [
         {
-            "offline_novelty_score": None,
-            "max_corpus_similarity": None,
-            "nearest_corpus_ref": "",
-            "nearest_corpus_year": "",
+            "workspace_novelty_score": None,
+            "max_workspace_similarity": None,
+            "nearest_workspace_ref": "",
+            "nearest_workspace_source": "",
         }
         for _ in texts
     ]
     if not texts:
         return []
+
+    entries = _normalize_workspace_entries(references, sibling_summaries)
+    if not entries:
+        return empty
 
     model_name = settings.OLLAMA_EMBEDDING_MODEL
     embedder = embed_fn
@@ -420,45 +490,22 @@ async def score_offline_novelty(
 
         embedder = _default_embed
 
-    corpus_vecs: list[list[float]] = []
-    corpus_meta: list[dict[str, Any]] = []
-
     try:
-        if corpus_entries is not None:
-            corpus_meta = list(corpus_entries)
-            if corpus_meta:
-                corpus_vecs = await embedder([str(e.get("text") or "") for e in corpus_meta])
-        else:
-            mpath = Path(manifest_path or settings.GAP_CORPUS_MANIFEST_PATH)
-            cache_key, loaded_meta = await asyncio.to_thread(_inspect_manifest, mpath, model_name)
-            if cache_key is not None and loaded_meta:
-                if embed_fn is None and client is None and cache_key in _CORPUS_EMB_CACHE:
-                    corpus_meta, corpus_vecs = _CORPUS_EMB_CACHE[cache_key]
-                else:
-                    corpus_meta = loaded_meta
-                    corpus_vecs = await embedder([e["text"] for e in corpus_meta])
-                    if embed_fn is None and client is None:
-                        _CORPUS_EMB_CACHE[cache_key] = (corpus_meta, corpus_vecs)
-
-        local_refs = _normalize_local_refs(references)[:60]
-        local_vecs = await embedder([e["text"] for e in local_refs]) if local_refs else []
-        all_meta = corpus_meta + local_refs
-        all_vecs = corpus_vecs + local_vecs
-        if not all_meta or not all_vecs or len(all_meta) != len(all_vecs):
+        ref_vecs = await embedder([e["text"] for e in entries])
+        if len(ref_vecs) != len(entries):
             return empty
-
         gap_vecs = await embedder(texts)
         if len(gap_vecs) != len(texts):
             return empty
     except Exception as exc:  # noqa: BLE001
-        logger.warning(f"[GAPS] offline novelty scoring unavailable: {exc}")
+        logger.warning(f"[GAPS] workspace novelty scoring unavailable: {exc}")
         return empty
 
     results: list[dict[str, Any]] = []
     for gvec in gap_vecs:
         best_sim = -1.0
         best_meta: dict[str, Any] | None = None
-        for rvec, meta in zip(all_vecs, all_meta, strict=True):
+        for rvec, meta in zip(ref_vecs, entries, strict=True):
             sim = _cosine_similarity(gvec, rvec)
             if sim > best_sim:
                 best_sim = sim
@@ -467,10 +514,10 @@ async def score_offline_novelty(
         novelty = round((1.0 - clamped_sim) * 10.0, 2)
         results.append(
             {
-                "offline_novelty_score": novelty,
-                "max_corpus_similarity": round(clamped_sim, 4),
-                "nearest_corpus_ref": str((best_meta or {}).get("title") or "")[:180],
-                "nearest_corpus_year": str((best_meta or {}).get("year") or ""),
+                "workspace_novelty_score": novelty,
+                "max_workspace_similarity": round(clamped_sim, 4),
+                "nearest_workspace_ref": str((best_meta or {}).get("title") or "")[:180],
+                "nearest_workspace_source": str((best_meta or {}).get("source") or ""),
             }
         )
     return results
@@ -479,23 +526,33 @@ async def score_offline_novelty(
 def compute_gap_composite_score(
     *,
     plausibility_score: float | None = None,
-    offline_novelty_score: float | None = None,
+    workspace_novelty_score: float | None = None,
     evidence_score: float | None = None,
+    compatibility_score: float | None = None,
     llm_novelty_score: float | None = None,
+    gap_source: str = "missing_edge",
 ) -> float:
-    """Combine available gap signals into a `[0, 10]` ranking score.
+    """Combine chat-scoped gap signals into a `[0, 10]` ranking score.
 
-    Rewards high link plausibility (`0.40`), high offline novelty vs local corpus (`0.35`),
-    and *low* existing verified evidence (`0.25`, since lower evidence = more unexplored).
-    Weights re-normalize automatically when optional signals are unavailable.
+    For `author_stated` gaps (explicitly raised by authors in Limitations/Future Work),
+    existing paper evidence *supports* the gap rather than invalidating it, while for
+    `missing_edge` / `cross_paper` gaps, *low* existing evidence indicates an unexplored gap.
     """
     weighted: list[tuple[float, float]] = []
-    if plausibility_score is not None:
-        weighted.append((0.40, max(0.0, min(1.0, float(plausibility_score)))))
-    if offline_novelty_score is not None:
-        weighted.append((0.35, max(0.0, min(1.0, float(offline_novelty_score) / 10.0))))
-    if evidence_score is not None:
-        weighted.append((0.25, max(0.0, min(1.0, 1.0 - float(evidence_score)))))
+    if gap_source == "author_stated":
+        if evidence_score is not None:
+            weighted.append((0.40, max(0.0, min(1.0, float(evidence_score)))))
+        if workspace_novelty_score is not None:
+            weighted.append((0.35, max(0.0, min(1.0, float(workspace_novelty_score) / 10.0))))
+        if llm_novelty_score is not None:
+            weighted.append((0.25, max(0.0, min(1.0, float(llm_novelty_score) / 10.0))))
+    else:
+        if plausibility_score is not None:
+            weighted.append((0.40, max(0.0, min(1.0, float(plausibility_score)))))
+        if workspace_novelty_score is not None:
+            weighted.append((0.35, max(0.0, min(1.0, float(workspace_novelty_score) / 10.0))))
+        if evidence_score is not None:
+            weighted.append((0.25, max(0.0, min(1.0, 1.0 - float(evidence_score)))))
 
     if not weighted:
         if llm_novelty_score is not None:
@@ -504,4 +561,6 @@ def compute_gap_composite_score(
 
     total_w = sum(w for w, _ in weighted)
     norm_score = sum(w * v for w, v in weighted) / total_w
+    if compatibility_score is not None and gap_source != "author_stated":
+        norm_score *= max(0.0, min(1.0, float(compatibility_score)))
     return round(norm_score * 10.0, 2)

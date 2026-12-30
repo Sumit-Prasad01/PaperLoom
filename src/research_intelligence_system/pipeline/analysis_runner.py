@@ -521,7 +521,7 @@ async def run_full_analysis(
                     non_fatal=True,
                 )
 
-                # 7. Single-paper gap detection: link plausibility + offline novelty + evidence scoring
+                # 7. Single-paper gap detection: author-stated + graph-ranked + chat-scoped novelty
                 async def _detect_and_score_gaps(
                     _pid: str = pid,
                     _entities: dict[str, Any] = entities,
@@ -530,6 +530,20 @@ async def run_full_analysis(
                 ) -> dict[str, Any]:
                     async with AsyncSessionLocal() as db:
                         refs = await get_paper_references(db, _pid, chat_id=chat_id)
+                        chat_rows = await get_chat_analyses(db, chat_id)
+                    sib_summaries: list[dict[str, str]] = []
+                    for r in chat_rows:
+                        if str(r.id) == _pid:
+                            continue
+                        s_map: dict[str, Any] = r.summaries if isinstance(r.summaries, dict) else {}
+                        s_txt = str(r.refined_summary or s_map.get("comprehensive") or "")
+                        if s_txt:
+                            sib_summaries.append(
+                                {
+                                    "filename": clean_paper_title(str(r.filename)),
+                                    "summary": s_txt,
+                                }
+                            )
                     neo = await asyncio.to_thread(Neo4jService)
                     gap_res = await detect_paper_gaps(
                         chat_id,
@@ -537,8 +551,9 @@ async def run_full_analysis(
                         neo4j=neo,
                         chunks=_chunks,
                         references=refs,
+                        sibling_summaries=sib_summaries,
                         alias_lookup=_lookup,
-                        enable_offline_novelty=settings.GAP_OFFLINE_NOVELTY_ENABLED,
+                        enable_workspace_novelty=settings.GAP_WORKSPACE_NOVELTY_ENABLED,
                         model=model,
                     )
                     unscored = [
@@ -688,12 +703,24 @@ async def run_full_analysis(
 
             async def _run_cross_gaps() -> dict[str, Any]:
                 neo = await asyncio.to_thread(Neo4jService)
+                chat_summaries: list[dict[str, str]] = []
+                for a in analyses_sorted:
+                    s_map: dict[str, Any] = a.summaries if isinstance(a.summaries, dict) else {}
+                    s_txt = str(a.refined_summary or s_map.get("comprehensive") or "")
+                    if s_txt:
+                        chat_summaries.append(
+                            {
+                                "filename": clean_paper_title(str(a.filename)),
+                                "summary": s_txt,
+                            }
+                        )
                 return await detect_cross_paper_gaps(
                     paper_dicts,
                     chat_id=chat_id,
                     neo4j=neo,
                     references=bib_rows[:60],
-                    enable_offline_novelty=settings.GAP_OFFLINE_NOVELTY_ENABLED,
+                    sibling_summaries=chat_summaries,
+                    enable_workspace_novelty=settings.GAP_WORKSPACE_NOVELTY_ENABLED,
                     model=model,
                 )
 

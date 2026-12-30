@@ -219,15 +219,24 @@ class ResearchGapItem(BaseModel):
     novelty_score: float = Field(default=5.0, ge=0.0, le=10.0)
     supporting_evidence: str = ""
     suggested_experiment: str = ""
+    gap_source: str = "missing_edge"
     source: str = ""
     relation: str = ""
     target: str = ""
     cited_pages: list[int] = Field(default_factory=list)
     plausibility_score: float | None = Field(default=None, ge=0.0, le=1.0)
-    offline_novelty_score: float | None = Field(default=None, ge=0.0, le=10.0)
+    compatibility_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    domain_warning: str = ""
+    workspace_novelty_score: float | None = Field(default=None, ge=0.0, le=10.0)
     evidence_score: float | None = Field(default=None, ge=0.0, le=1.0)
     combined_score: float | None = Field(default=None, ge=0.0, le=10.0)
-    nearest_corpus_ref: str = ""
+    nearest_workspace_ref: str = ""
+
+    @field_validator("gap_source", mode="before")
+    @classmethod
+    def _norm_gap_source(cls, value: Any) -> str:
+        s = str(value or "missing_edge").strip().lower()
+        return s if s in ("author_stated", "missing_edge", "cross_paper") else "missing_edge"
 
     @field_validator("novelty_score", mode="before")
     @classmethod
@@ -283,15 +292,24 @@ class CrossPaperGapItem(BaseModel):
     paper_2: str = ""
     supporting_evidence: str = ""
     suggested_experiment: str = ""
+    gap_source: str = "cross_paper"
     source: str = ""
     relation: str = ""
     target: str = ""
     cited_pages: list[int] = Field(default_factory=list)
     plausibility_score: float | None = Field(default=None, ge=0.0, le=1.0)
-    offline_novelty_score: float | None = Field(default=None, ge=0.0, le=10.0)
+    compatibility_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    domain_warning: str = ""
+    workspace_novelty_score: float | None = Field(default=None, ge=0.0, le=10.0)
     evidence_score: float | None = Field(default=None, ge=0.0, le=1.0)
     combined_score: float | None = Field(default=None, ge=0.0, le=10.0)
-    nearest_corpus_ref: str = ""
+    nearest_workspace_ref: str = ""
+
+    @field_validator("gap_source", mode="before")
+    @classmethod
+    def _norm_gap_source(cls, value: Any) -> str:
+        s = str(value or "cross_paper").strip().lower()
+        return s if s in ("author_stated", "missing_edge", "cross_paper") else "cross_paper"
 
     @field_validator("novelty_score", mode="before")
     @classmethod

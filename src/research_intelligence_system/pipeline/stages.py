@@ -557,6 +557,73 @@ def _canon_name(name: str, alias_lookup: dict[str, dict[str, Any]] | None) -> st
     return clean
 
 
+_LIMITATION_CUE_RE = re.compile(
+    r"\b(limitation(?:s)?|future\s+work|remains?\s+(?:unexplored|open|challenging|difficult)|"
+    r"fails?\s+to|does\s+not\s+(?:handle|support|scale|generalize|evaluate)|"
+    r"not\s+evaluated\s+on|open\s+question(?:s)?|out\s+of\s+scope|weakness(?:es)?|"
+    r"bottleneck(?:s)?|leave\s+for\s+future|beyond\s+the\s+scope|drawback(?:s)?)\b",
+    re.I,
+)
+
+
+def extract_author_limitation_snippets(
+    chunks: list[dict[str, Any]] | None,
+    *,
+    max_snippets: int = 8,
+    max_chars: int = 420,
+) -> list[dict[str, Any]]:
+    """Extract grounded limitation / future-work excerpts with page provenance."""
+    if not chunks:
+        return []
+    priority_secs = {"limitations", "limitation", "future_work", "conclusion", "discussion"}
+    picked: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    # Pass 1: explicit limitation/future-work/conclusion sections + cue phrases
+    for idx, ch in enumerate(chunks):
+        text = " ".join(str(ch.get("text") or "").split())
+        if len(text) < 40:
+            continue
+        sec = str(ch.get("section") or "").strip().lower()
+        cid = str(ch.get("chunk_id") or f"c{idx}")
+        if (
+            (sec in ("limitations", "limitation", "future_work"))
+            or (sec in priority_secs and _LIMITATION_CUE_RE.search(text))
+        ) and cid not in seen_ids:
+            seen_ids.add(cid)
+            picked.append(
+                {
+                    "chunk_id": cid,
+                    "page": ch.get("page"),
+                    "section": sec or "body",
+                    "text": text[:max_chars],
+                }
+            )
+        if len(picked) >= max_snippets:
+            return picked
+
+    # Pass 2: cue phrases anywhere in body
+    for idx, ch in enumerate(chunks):
+        text = " ".join(str(ch.get("text") or "").split())
+        if len(text) < 40:
+            continue
+        cid = str(ch.get("chunk_id") or f"c{idx}")
+        if cid in seen_ids or not _LIMITATION_CUE_RE.search(text):
+            continue
+        seen_ids.add(cid)
+        picked.append(
+            {
+                "chunk_id": cid,
+                "page": ch.get("page"),
+                "section": str(ch.get("section") or "body").strip().lower(),
+                "text": text[:max_chars],
+            }
+        )
+        if len(picked) >= max_snippets:
+            break
+    return picked
+
+
 def _format_candidate_line(cand: dict[str, Any]) -> str:
     src = str(cand.get("source") or "")
     rel = str(cand.get("relation") or "EVALUATED_ON")
@@ -564,8 +631,10 @@ def _format_candidate_line(cand: dict[str, Any]) -> str:
     parts: list[str] = []
     if cand.get("plausibility_score") is not None:
         parts.append(f"plaus={float(cand['plausibility_score']):.2f}")
-    if cand.get("offline_novelty_score") is not None:
-        parts.append(f"nov={float(cand['offline_novelty_score']):.1f}/10")
+    if cand.get("compatibility_score") is not None:
+        parts.append(f"compat={float(cand['compatibility_score']):.2f}")
+    if cand.get("workspace_novelty_score") is not None:
+        parts.append(f"ws_nov={float(cand['workspace_novelty_score']):.1f}/10")
     if cand.get("evidence_score") is not None:
         parts.append(f"ev={float(cand['evidence_score']):.2f}")
     if cand.get("combined_score") is not None:
@@ -576,9 +645,11 @@ def _format_candidate_line(cand: dict[str, Any]) -> str:
     label = str(cand.get("gap") or f"{src} --{rel}--> {dst}")
     snippet = str(cand.get("best_evidence") or "").strip()
     snip_txt = f" | snippet: {snippet[:140]}" if snippet else ""
-    ref = str(cand.get("nearest_corpus_ref") or "").strip()
-    ref_txt = f" | nearest: {ref[:90]}" if ref else ""
-    return f"- {label}{meta}{snip_txt}{ref_txt}"
+    ref = str(cand.get("nearest_workspace_ref") or "").strip()
+    ref_txt = f" | closest_chat_ref: {ref[:90]}" if ref else ""
+    warn = str(cand.get("domain_warning") or "").strip()
+    warn_txt = f" | warning: {warn}" if warn else ""
+    return f"- {label}{meta}{snip_txt}{ref_txt}{warn_txt}"
 
 
 def _match_candidate(
@@ -614,9 +685,9 @@ def _attach_candidate_scores(
     enriched: list[dict[str, Any]] = []
     for item in gap_items:
         row = dict(item)
-        matched = _match_candidate(row, ranked_candidates)
+        gsrc = str(row.get("gap_source") or "missing_edge").strip().lower()
+        matched = None if gsrc == "author_stated" else _match_candidate(row, ranked_candidates)
         if matched is not None:
-            row.setdefault("source", matched.get("source") or "")
             if not row.get("source"):
                 row["source"] = matched.get("source") or ""
             if not row.get("relation"):
@@ -624,12 +695,15 @@ def _attach_candidate_scores(
             if not row.get("target"):
                 row["target"] = matched.get("target") or ""
             row["plausibility_score"] = matched.get("plausibility_score")
-            if matched.get("offline_novelty_score") is not None:
-                row["offline_novelty_score"] = matched["offline_novelty_score"]
+            row["compatibility_score"] = matched.get("compatibility_score")
+            if matched.get("domain_warning") and not row.get("domain_warning"):
+                row["domain_warning"] = matched["domain_warning"]
+            if matched.get("workspace_novelty_score") is not None:
+                row["workspace_novelty_score"] = matched["workspace_novelty_score"]
             if matched.get("evidence_score") is not None:
                 row["evidence_score"] = matched["evidence_score"]
-            if matched.get("nearest_corpus_ref") and not row.get("nearest_corpus_ref"):
-                row["nearest_corpus_ref"] = matched["nearest_corpus_ref"]
+            if matched.get("nearest_workspace_ref") and not row.get("nearest_workspace_ref"):
+                row["nearest_workspace_ref"] = matched["nearest_workspace_ref"]
             if matched.get("score_breakdown"):
                 row["score_breakdown"] = matched["score_breakdown"]
             pages = list(row.get("cited_pages") or [])
@@ -644,9 +718,11 @@ def _attach_candidate_scores(
             row["cited_pages"] = pages[:10]
         row["combined_score"] = compute_gap_composite_score(
             plausibility_score=row.get("plausibility_score"),
-            offline_novelty_score=row.get("offline_novelty_score"),
+            workspace_novelty_score=row.get("workspace_novelty_score"),
             evidence_score=row.get("evidence_score"),
+            compatibility_score=row.get("compatibility_score"),
             llm_novelty_score=row.get("novelty_score"),
+            gap_source=gsrc,
         )
         enriched.append(row)
 
@@ -667,19 +743,19 @@ async def detect_paper_gaps(
     neo4j: Any = None,
     chunks: list[dict[str, Any]] | None = None,
     references: list[dict[str, Any]] | None = None,
+    sibling_summaries: list[dict[str, Any]] | None = None,
     alias_lookup: dict[str, dict[str, Any]] | None = None,
-    corpus_entries: list[dict[str, Any]] | None = None,
     embed_fn: Any = None,
     verifier_fn: Any = None,
-    enable_offline_novelty: bool | None = None,
+    enable_workspace_novelty: bool | None = None,
     model: str | None = None,
     client: OllamaClient | None = None,
 ) -> dict[str, Any]:
-    """Compute ranked, domain-filtered, evidence- and novelty-scored gaps + LLM context."""
+    """Compute author-stated + graph-ranked, chat-scoped gaps (no eval-corpus coupling)."""
     from src.research_intelligence_system.knowledge_graph.gap_scoring import (
         compute_gap_composite_score,
         rank_candidate_edges,
-        score_offline_novelty,
+        score_workspace_novelty,
     )
     from src.research_intelligence_system.rag.verifier import score_gaps
 
@@ -687,6 +763,11 @@ async def detect_paper_gaps(
     models = list(
         dict.fromkeys(
             _canon_name(m, alias_lookup) for m in (entities.get("models") or []) if str(m).strip()
+        )
+    )
+    methods = list(
+        dict.fromkeys(
+            _canon_name(m, alias_lookup) for m in (entities.get("methods") or []) if str(m).strip()
         )
     )
     datasets = list(
@@ -712,14 +793,24 @@ async def detect_paper_gaps(
         if e["relation"] == "APPLIED_TO"
     }
 
+    # Include both Model and Method subjects against Datasets and Tasks (deduped).
+    subjects = list(dict.fromkeys(models[:14] + methods[:8]))
     raw_candidates: list[dict[str, Any]] = []
-    for m in models[:16]:
-        for d in datasets[:16]:
-            if (m.lower(), d.lower()) not in existing_eval:
-                raw_candidates.append({"source": m, "relation": "EVALUATED_ON", "target": d})
-        for t in tasks[:12]:
-            if (m.lower(), t.lower()) not in existing_task:
-                raw_candidates.append({"source": m, "relation": "APPLIED_TO", "target": t})
+    seen_pairs: set[tuple[str, str, str]] = set()
+    for s in subjects:
+        sl = s.lower()
+        for d in datasets[:14]:
+            dl = d.lower()
+            key = (sl, "EVALUATED_ON", dl)
+            if (sl, dl) not in existing_eval and key not in seen_pairs:
+                seen_pairs.add(key)
+                raw_candidates.append({"source": s, "relation": "EVALUATED_ON", "target": d})
+        for t in tasks[:10]:
+            tl = t.lower()
+            key = (sl, "APPLIED_TO", tl)
+            if (sl, tl) not in existing_task and key not in seen_pairs:
+                seen_pairs.add(key)
+                raw_candidates.append({"source": s, "relation": "APPLIED_TO", "target": t})
 
     missing_edges, filtered_incompatible = rank_candidate_edges(
         raw_candidates,
@@ -743,18 +834,18 @@ async def detect_paper_gaps(
             logger.warning(f"[GAPS] candidate evidence scoring failed: {exc}")
 
     run_novelty = (
-        enable_offline_novelty
-        if enable_offline_novelty is not None
-        else (embed_fn is not None or corpus_entries is not None)
+        enable_workspace_novelty
+        if enable_workspace_novelty is not None
+        else (embed_fn is not None or bool(sibling_summaries))
     )
-    if run_novelty and missing_edges:
-        nov_rows = await score_offline_novelty(
+    if run_novelty and missing_edges and (references or sibling_summaries):
+        nov_rows = await score_workspace_novelty(
             [
                 f"{c['source']} {c['relation'].replace('_', ' ').lower()} {c['target']}"
                 for c in missing_edges
             ],
             references=references,
-            corpus_entries=corpus_entries,
+            sibling_summaries=sibling_summaries,
             embed_fn=embed_fn,
             client=client,
         )
@@ -764,8 +855,9 @@ async def detect_paper_gaps(
     for c in missing_edges:
         c["combined_score"] = compute_gap_composite_score(
             plausibility_score=c.get("plausibility_score"),
-            offline_novelty_score=c.get("offline_novelty_score"),
+            workspace_novelty_score=c.get("workspace_novelty_score"),
             evidence_score=c.get("evidence_score"),
+            compatibility_score=c.get("compatibility_score"),
         )
     missing_edges.sort(
         key=lambda c: (
@@ -774,11 +866,23 @@ async def detect_paper_gaps(
         )
     )
 
+    lim_snippets = extract_author_limitation_snippets(chunks)
+    lim_block = (
+        "\n".join(
+            f"- [p.{sn['page'] if sn.get('page') is not None else '?'} | {sn['section']}] {sn['text']}"
+            for sn in lim_snippets
+        )
+        if lim_snippets
+        else "(none detected)"
+    )
+
     block = (
         f"Models: {', '.join(models[:12])}\n"
+        f"Methods: {', '.join(methods[:10])}\n"
         f"Datasets: {', '.join(datasets[:12])}\n"
         f"Tasks: {', '.join(tasks[:10])}\n"
-        f"Filtered domain-incompatible candidates: {filtered_incompatible}\n"
+        f"Filtered hard-incompatible candidates: {filtered_incompatible}\n\n"
+        f"Author-stated limitation / future-work excerpts:\n{lim_block}\n\n"
         f"Ranked candidate missing relations:\n"
         + "\n".join(_format_candidate_line(e) for e in missing_edges)
     )
@@ -793,10 +897,45 @@ async def detect_paper_gaps(
         max_repairs=1,
         priority=Priority.ANALYSIS,
     )
-    enriched_gaps = _attach_candidate_scores(
-        [g.model_dump() for g in parsed.research_gaps],
-        missing_edges,
-    )
+    raw_items = [g.model_dump() for g in parsed.research_gaps]
+
+    # Verify author-stated gaps directly against chunks & workspace refs for grounded scores
+    if chunks:
+        scorer = verifier_fn or score_gaps
+        author_idx = [
+            i for i, item in enumerate(raw_items) if item.get("gap_source") == "author_stated"
+        ]
+        if author_idx:
+            try:
+                checked_author = scorer([raw_items[i] for i in author_idx], chunks)
+                for idx, crow in zip(author_idx, checked_author, strict=True):
+                    if crow.get("evidence_score") is not None:
+                        raw_items[idx]["evidence_score"] = crow["evidence_score"]
+                    bp = crow.get("best_page")
+                    if bp is not None:
+                        pages = list(raw_items[idx].get("cited_pages") or [])
+                        if int(bp) not in pages:
+                            pages.append(int(bp))
+                        raw_items[idx]["cited_pages"] = pages[:10]
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"[GAPS] author-stated evidence scoring failed: {exc}")
+
+    if run_novelty and (references or sibling_summaries):
+        author_idx = [
+            i for i, item in enumerate(raw_items) if item.get("gap_source") == "author_stated"
+        ]
+        if author_idx:
+            an_rows = await score_workspace_novelty(
+                [str(raw_items[i].get("gap") or "") for i in author_idx],
+                references=references,
+                sibling_summaries=sibling_summaries,
+                embed_fn=embed_fn,
+                client=client,
+            )
+            for idx, nrow in zip(author_idx, an_rows, strict=True):
+                raw_items[idx].update(nrow)
+
+    enriched_gaps = _attach_candidate_scores(raw_items, missing_edges)
     return {
         "missing_edges": missing_edges,
         "research_gaps": enriched_gaps,
@@ -808,8 +947,8 @@ async def detect_paper_gaps(
 
 
 def find_cross_paper_candidates(papers: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Deterministic cross-paper candidate gaps using set-valued paper ownership (fixes H-16)."""
-    model_papers: dict[str, set[str]] = {}
+    """Deterministic cross-paper candidate gaps using set-valued paper ownership (Model + Method)."""
+    subject_papers: dict[str, set[str]] = {}
     dataset_papers: dict[str, set[str]] = {}
     task_papers: dict[str, set[str]] = {}
     display: dict[str, str] = {}
@@ -817,11 +956,12 @@ def find_cross_paper_candidates(papers: list[dict[str, Any]]) -> list[dict[str, 
     for p in papers:
         pname = str(p.get("filename") or p.get("id") or "paper")
         ents = p.get("entities") or {}
-        for m in ents.get("models") or []:
-            k = str(m).strip().lower()
-            if k:
-                display.setdefault(k, str(m).strip())
-                model_papers.setdefault(k, set()).add(pname)
+        for skey in ("models", "methods"):
+            for s in ents.get(skey) or []:
+                k = str(s).strip().lower()
+                if k:
+                    display.setdefault(k, str(s).strip())
+                    subject_papers.setdefault(k, set()).add(pname)
         for d in ents.get("datasets") or []:
             k = str(d).strip().lower()
             if k:
@@ -834,37 +974,37 @@ def find_cross_paper_candidates(papers: list[dict[str, Any]]) -> list[dict[str, 
                 task_papers.setdefault(k, set()).add(pname)
 
     candidates: list[dict[str, Any]] = []
-    for mk in sorted(model_papers)[:12]:
-        mp = model_papers[mk]
+    for sk in sorted(subject_papers)[:16]:
+        sp = subject_papers[sk]
         for dk in sorted(dataset_papers)[:12]:
             dp = dataset_papers[dk]
-            if mp.isdisjoint(dp):
-                p1, p2 = sorted(mp)[0], sorted(dp)[0]
+            if sp.isdisjoint(dp):
+                p1, p2 = sorted(sp)[0], sorted(dp)[0]
                 candidates.append(
                     {
-                        "source": display[mk],
+                        "source": display[sk],
                         "relation": "EVALUATED_ON",
                         "target": display[dk],
-                        "gap": f"{display[mk]} (from {p1}) has not been evaluated on {display[dk]} (from {p2}).",
+                        "gap": f"{display[sk]} (from {p1}) has not been evaluated on {display[dk]} (from {p2}).",
                         "paper_1": p1,
                         "paper_2": p2,
                     }
                 )
         for tk in sorted(task_papers)[:10]:
             tp = task_papers[tk]
-            if mp.isdisjoint(tp):
-                p1, p2 = sorted(mp)[0], sorted(tp)[0]
+            if sp.isdisjoint(tp):
+                p1, p2 = sorted(sp)[0], sorted(tp)[0]
                 candidates.append(
                     {
-                        "source": display[mk],
+                        "source": display[sk],
                         "relation": "APPLIED_TO",
                         "target": display[tk],
-                        "gap": f"{display[mk]} (from {p1}) has not been applied to {display[tk]} (from {p2}).",
+                        "gap": f"{display[sk]} (from {p1}) has not been applied to {display[tk]} (from {p2}).",
                         "paper_1": p1,
                         "paper_2": p2,
                     }
                 )
-    return candidates[:60]
+    return candidates[:80]
 
 
 async def detect_cross_paper_gaps(
@@ -874,18 +1014,18 @@ async def detect_cross_paper_gaps(
     neo4j: Any = None,
     chunks: list[dict[str, Any]] | None = None,
     references: list[dict[str, Any]] | None = None,
-    corpus_entries: list[dict[str, Any]] | None = None,
+    sibling_summaries: list[dict[str, Any]] | None = None,
     embed_fn: Any = None,
     verifier_fn: Any = None,
-    enable_offline_novelty: bool | None = None,
+    enable_workspace_novelty: bool | None = None,
     model: str | None = None,
     client: OllamaClient | None = None,
 ) -> dict[str, Any]:
-    """Identify ranked, domain-filtered, novelty-scored cross-paper gaps across >=2 PDFs."""
+    """Identify ranked, domain-checked, chat-scoped cross-paper gaps across >=2 PDFs."""
     from src.research_intelligence_system.knowledge_graph.gap_scoring import (
         compute_gap_composite_score,
         rank_candidate_edges,
-        score_offline_novelty,
+        score_workspace_novelty,
     )
     from src.research_intelligence_system.rag.verifier import score_gaps
 
@@ -918,15 +1058,15 @@ async def detect_cross_paper_gaps(
             logger.warning(f"[CROSS_GAPS] candidate evidence scoring failed: {exc}")
 
     run_novelty = (
-        enable_offline_novelty
-        if enable_offline_novelty is not None
-        else (embed_fn is not None or corpus_entries is not None)
+        enable_workspace_novelty
+        if enable_workspace_novelty is not None
+        else (embed_fn is not None or bool(sibling_summaries))
     )
-    if run_novelty:
-        nov_rows = await score_offline_novelty(
+    if run_novelty and (references or sibling_summaries):
+        nov_rows = await score_workspace_novelty(
             [str(c["gap"]) for c in candidates],
             references=references,
-            corpus_entries=corpus_entries,
+            sibling_summaries=sibling_summaries,
             embed_fn=embed_fn,
             client=client,
         )
@@ -936,8 +1076,9 @@ async def detect_cross_paper_gaps(
     for c in candidates:
         c["combined_score"] = compute_gap_composite_score(
             plausibility_score=c.get("plausibility_score"),
-            offline_novelty_score=c.get("offline_novelty_score"),
+            workspace_novelty_score=c.get("workspace_novelty_score"),
             evidence_score=c.get("evidence_score"),
+            compatibility_score=c.get("compatibility_score"),
         )
     candidates.sort(
         key=lambda c: (
