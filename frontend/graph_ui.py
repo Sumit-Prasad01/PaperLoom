@@ -33,6 +33,7 @@ RELATION_COLORS: dict[str, str] = {
     "ACHIEVES": "#f59e0b",
     "USES": "#8b5cf6",
     "IMPROVES_OVER": "#ef4444",
+    "OUTPERFORMS": "#ec4899",
     "PROPOSED_BY": "#f97316",
     "APPLIED_TO": "#06b6d4",
     "COMPARED_WITH": "#ec4899",
@@ -568,6 +569,11 @@ def render_gap_evolution_tab(
             "Appearances": g.get("persistence", f"{g.get('appearances', 0)}"),
             "Evidence Score": (
                 round(float(g["evidence_score"]), 3) if g.get("evidence_score") is not None else "—"
+            ),
+            "Plausibility": (
+                round(float(g["plausibility_score"]), 3)
+                if g.get("plausibility_score") is not None
+                else "—"
             ),
             "Novelty": (
                 round(float(g["novelty_score"]), 1) if g.get("novelty_score") is not None else "—"

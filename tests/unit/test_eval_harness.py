@@ -23,7 +23,7 @@ async def test_all_eval_suites_run_in_fake_mode(tmp_path: Path):
     )
     report = res["report"]
     suites = report["suites"]
-    for name in ("parser", "retrieval", "answer", "triples", "summary", "cost"):
+    for name in ("parser", "retrieval", "answer", "triples", "summary", "gaps", "cost"):
         assert name in suites, f"missing suite {name}"
         assert suites[name]["markdown"]
 
@@ -36,8 +36,10 @@ async def test_all_eval_suites_run_in_fake_mode(tmp_path: Path):
         "answer",
         "triples",
         "summary",
+        "gaps",
         "cost",
     }
+    assert "hybrid_plausibility" in parsed["suites"]["gaps"]["metrics"]["methods"]
     assert "hybrid_rerank" in parsed["suites"]["retrieval"]["metrics"]
     assert "rag_plus_paper_context" in parsed["suites"]["answer"]["metrics"]
     assert "ollama_plus_critic" in parsed["suites"]["summary"]["metrics"]

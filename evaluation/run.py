@@ -40,7 +40,8 @@ def render_evaluation_doc(report: dict[str, Any]) -> str:
         ("answer", "## 2. Answer Quality (PDF-Only RAG vs RAG + Paper Analysis Context)"),
         ("triples", "## 3. Triple Extraction & Faithfulness Filter"),
         ("summary", "## 4. Summarization & Critic Ablation"),
-        ("cost", "## 5. Cost & Stage Latency Breakdown"),
+        ("gaps", "## 5. Historical Research-Gap Validation (Phase 19)"),
+        ("cost", "## 6. Cost & Stage Latency Breakdown"),
     ):
         if key in suites:
             s = suites[key]
@@ -85,6 +86,15 @@ def render_evaluation_doc(report: dict[str, Any]) -> str:
                         "",
                     ]
                 )
+            if key == "gaps" and s.get("folds_markdown"):
+                lines.extend(
+                    [
+                        "### Temporal Folds",
+                        "",
+                        s["folds_markdown"],
+                        "",
+                    ]
+                )
 
     lines.extend(
         [
@@ -116,13 +126,14 @@ async def execute_suite(
 
     from evaluation.runners.answer_runner import run_answer_eval
     from evaluation.runners.cost_runner import run_cost_eval
+    from evaluation.runners.gap_runner import run_gap_eval
     from evaluation.runners.parser_runner import run_parser_eval
     from evaluation.runners.retrieval_runner import run_retrieval_eval
     from evaluation.runners.summary_runner import run_summary_eval
     from evaluation.runners.triple_runner import run_triple_eval
 
     selected = (
-        ["parser", "retrieval", "answer", "triples", "summary", "cost"]
+        ["parser", "retrieval", "answer", "triples", "summary", "gaps", "cost"]
         if suite == "all"
         else [suite]
     )
@@ -143,6 +154,8 @@ async def execute_suite(
                 source=source,
                 exclude_abstract=exclude_abstract,
             )
+        elif name == "gaps":
+            suites_out[name] = await run_gap_eval(mode=mode, limit=limit, seed=seed)
         elif name == "cost":
             suites_out[name] = await run_cost_eval(mode=mode, limit=limit or 2, seed=seed)
         elif name == "parser":
@@ -188,7 +201,7 @@ def main() -> None:
     parser.add_argument(
         "--suite",
         required=True,
-        choices=["retrieval", "answer", "triples", "summary", "cost", "parser", "all"],
+        choices=["retrieval", "answer", "triples", "summary", "gaps", "cost", "parser", "all"],
     )
     parser.add_argument("--mode", default="fake", choices=["fake", "live"])
     parser.add_argument("--limit", type=int, default=None)

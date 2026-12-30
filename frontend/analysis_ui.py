@@ -313,19 +313,58 @@ def _render_overview_tab(
                 )
                 for i, gap in enumerate(gaps, 1):
                     if isinstance(gap, dict):
-                        gs = float(gap.get("novelty_score") or 0.0)
-                        color = "#ef4444" if gs >= 8 else "#f59e0b" if gs >= 6 else "#6366f1"
+                        rank_val = (
+                            float(gap["combined_score"])
+                            if gap.get("combined_score") is not None
+                            else float(gap.get("novelty_score") or 0.0)
+                        )
+                        color = (
+                            "#ef4444"
+                            if rank_val >= 8
+                            else "#f59e0b"
+                            if rank_val >= 6
+                            else "#6366f1"
+                        )
                         g_txt = html.escape(str(gap.get("gap") or ""))
                         ev_txt = html.escape(str(gap.get("supporting_evidence") or ""))
                         ex_txt = html.escape(str(gap.get("suggested_experiment") or ""))
+                        score_chips: list[str] = []
+                        if gap.get("plausibility_score") is not None:
+                            score_chips.append(
+                                f"Plausibility {float(gap['plausibility_score']):.2f}"
+                            )
+                        if gap.get("offline_novelty_score") is not None:
+                            score_chips.append(
+                                f"Offline Novelty {float(gap['offline_novelty_score']):.1f}/10"
+                            )
+                        if gap.get("evidence_score") is not None:
+                            score_chips.append(f"Evidence {float(gap['evidence_score']):.2f}")
+                        pages = gap.get("cited_pages") or []
+                        if pages:
+                            score_chips.append("p. " + ", ".join(str(int(pg)) for pg in pages[:5]))
+                        chips_html = (
+                            f'<div style="font-size:0.72rem;color:#a5b4fc;margin-top:3px">'
+                            f"{html.escape(' · '.join(score_chips))}</div>"
+                            if score_chips
+                            else ""
+                        )
+                        ref_raw = str(gap.get("nearest_corpus_ref") or "").strip()
+                        ref_html = (
+                            f'<div style="font-size:0.72rem;color:#94a3b8;margin-top:2px">'
+                            f"Nearest corpus: {html.escape(ref_raw[:120])}</div>"
+                            if ref_raw
+                            else ""
+                        )
                         st.markdown(
                             f'<div class="gap-item">'
                             f'<div style="display:flex;justify-content:space-between;margin-bottom:4px">'
                             f'<span style="font-weight:600;font-size:0.88rem">#{i} {g_txt}</span>'
-                            f'<span style="font-family:monospace;font-size:0.8rem;color:{color}">{gs:.1f}</span>'
+                            f'<span style="font-family:monospace;font-size:0.8rem;color:{color}">{rank_val:.1f}</span>'
                             f"</div>"
+                            f"{chips_html}"
                             f'<div style="font-size:0.78rem;color:#8888aa;margin-top:4px">📎 {ev_txt}</div>'
                             f'<div style="font-size:0.78rem;color:#6366f1;margin-top:2px">🧪 {ex_txt}</div>'
+                            f"{ref_html}"
                             f"</div>",
                             unsafe_allow_html=True,
                         )
@@ -406,10 +445,27 @@ def _render_overview_tab(
                     unsafe_allow_html=True,
                 )
             for i, gap in enumerate(cross["gaps"], 1):
-                gs = float(gap.get("novelty_score") or 0.0)
+                gs = (
+                    float(gap["combined_score"])
+                    if gap.get("combined_score") is not None
+                    else float(gap.get("novelty_score") or 0.0)
+                )
+                chips: list[str] = []
+                if gap.get("plausibility_score") is not None:
+                    chips.append(f"Plausibility {float(gap['plausibility_score']):.2f}")
+                if gap.get("offline_novelty_score") is not None:
+                    chips.append(f"Offline Novelty {float(gap['offline_novelty_score']):.1f}/10")
+                if gap.get("evidence_score") is not None:
+                    chips.append(f"Evidence {float(gap['evidence_score']):.2f}")
+                chips_line = (
+                    f"<small style='color:#a5b4fc'>{html.escape(' · '.join(chips))}</small><br>"
+                    if chips
+                    else ""
+                )
                 st.markdown(
                     f'<div class="gap-item">'
                     f"<b>#{i} [{gs:.1f}/10]</b> {html.escape(str(gap.get('gap') or ''))}<br>"
+                    f"{chips_line}"
                     f"<small>📄 {html.escape(str(gap.get('paper_1', '')))} × {html.escape(str(gap.get('paper_2', '')))}</small><br>"
                     f"<small>📎 {html.escape(str(gap.get('supporting_evidence', '')))}</small><br>"
                     f"<small>🧪 {html.escape(str(gap.get('suggested_experiment', '')))}</small>"

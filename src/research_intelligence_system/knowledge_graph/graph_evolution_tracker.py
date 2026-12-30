@@ -133,6 +133,12 @@ class GraphEvolutionTracker:
                     "text": g.get("gap", str(g)) if isinstance(g, dict) else str(g),
                     "novelty": g.get("novelty_score", 0.0) if isinstance(g, dict) else 0.0,
                     "evidence_score": g.get("evidence_score") if isinstance(g, dict) else None,
+                    "plausibility_score": g.get("plausibility_score")
+                    if isinstance(g, dict)
+                    else None,
+                    "offline_novelty_score": g.get("offline_novelty_score")
+                    if isinstance(g, dict)
+                    else None,
                     "paper_id": str(paper_id),
                 }
             )
@@ -236,6 +242,8 @@ class GraphEvolutionTracker:
         gap_text_map: dict[str, str] = {}
         gap_evidence_scores: dict[str, list[float]] = {}
         gap_novelty_scores: dict[str, list[float]] = {}
+        gap_plausibility_scores: dict[str, list[float]] = {}
+        gap_offline_novelty_scores: dict[str, list[float]] = {}
         gap_papers: dict[str, list[str]] = {}
 
         for snap in snapshots:
@@ -256,6 +264,12 @@ class GraphEvolutionTracker:
                 nov = gd.get("novelty")
                 if isinstance(nov, (int, float)):
                     gap_novelty_scores.setdefault(key, []).append(float(nov))
+                plaus = gd.get("plausibility_score")
+                if isinstance(plaus, (int, float)):
+                    gap_plausibility_scores.setdefault(key, []).append(float(plaus))
+                off_nov = gd.get("offline_novelty_score")
+                if isinstance(off_nov, (int, float)):
+                    gap_offline_novelty_scores.setdefault(key, []).append(float(off_nov))
 
                 raw_pid = str(gd.get("paper_id") or snap_pid)
                 if raw_pid:
@@ -270,12 +284,20 @@ class GraphEvolutionTracker:
                 continue
             ev_list = gap_evidence_scores.get(key, [])
             nov_list = gap_novelty_scores.get(key, [])
+            plaus_list = gap_plausibility_scores.get(key, [])
+            off_nov_list = gap_offline_novelty_scores.get(key, [])
             persistent.append(
                 {
                     "gap": gap_text_map.get(key, key),
                     "appearances": count,
                     "persistence": f"Seen in {count}/{len(snapshots)} papers",
                     "evidence_score": round(sum(ev_list) / len(ev_list), 4) if ev_list else None,
+                    "plausibility_score": round(sum(plaus_list) / len(plaus_list), 4)
+                    if plaus_list
+                    else None,
+                    "offline_novelty_score": round(sum(off_nov_list) / len(off_nov_list), 2)
+                    if off_nov_list
+                    else None,
                     "novelty_score": round(sum(nov_list) / len(nov_list), 2) if nov_list else None,
                     "supporting_papers": gap_papers.get(key, []),
                 }

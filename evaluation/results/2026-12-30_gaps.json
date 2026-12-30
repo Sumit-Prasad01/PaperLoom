@@ -1,0 +1,248 @@
+{
+  "metadata": {
+    "suite": "gaps",
+    "mode": "live",
+    "seed": 42,
+    "git_commit": "fc89a64",
+    "python": "3.12.9",
+    "timestamp_utc": "2026-12-30T14:32:15.378884+00:00",
+    "libraries": {
+      "torch": "2.15.0+cu132",
+      "transformers": "5.27.1",
+      "sentence-transformers": "6.3.0",
+      "pymupdf": "2.3",
+      "pydantic": "2.14.4"
+    },
+    "paper_count": 85,
+    "fold_count": 5,
+    "years": [
+      2018,
+      2019,
+      2020,
+      2021,
+      2022,
+      2023,
+      2024
+    ]
+  },
+  "metrics": {
+    "methods": {
+      "random": {
+        "p@5": 0.1168,
+        "p@10": 0.1144,
+        "hits@10": 0.436,
+        "mrr": 0.2229
+      },
+      "naive_missing": {
+        "p@5": 0.04,
+        "p@10": 0.04,
+        "hits@10": 0.2,
+        "mrr": 0.1192
+      },
+      "preferential_attachment": {
+        "p@5": 0.2,
+        "p@10": 0.14,
+        "hits@10": 0.4,
+        "mrr": 0.4219
+      },
+      "adamic_adar": {
+        "p@5": 0.16,
+        "p@10": 0.16,
+        "hits@10": 0.4,
+        "mrr": 0.2457
+      },
+      "hybrid_plausibility": {
+        "p@5": 0.16,
+        "p@10": 0.16,
+        "hits@10": 0.4,
+        "mrr": 0.252
+      }
+    },
+    "folds": [
+      {
+        "train_through": 2018,
+        "test_year": 2019,
+        "train_edges": 16,
+        "candidates": 26,
+        "future_new_edges": 11,
+        "hybrid_p@10": 0.6,
+        "random_p@10": 0.424
+      },
+      {
+        "train_through": 2019,
+        "test_year": 2020,
+        "train_edges": 72,
+        "candidates": 115,
+        "future_new_edges": 7,
+        "hybrid_p@10": 0.2,
+        "random_p@10": 0.064
+      },
+      {
+        "train_through": 2020,
+        "test_year": 2021,
+        "train_edges": 88,
+        "candidates": 178,
+        "future_new_edges": 9,
+        "hybrid_p@10": 0.0,
+        "random_p@10": 0.05
+      },
+      {
+        "train_through": 2021,
+        "test_year": 2022,
+        "train_edges": 103,
+        "candidates": 275,
+        "future_new_edges": 4,
+        "hybrid_p@10": 0.0,
+        "random_p@10": 0.026
+      },
+      {
+        "train_through": 2022,
+        "test_year": 2023,
+        "train_edges": 115,
+        "candidates": 299,
+        "future_new_edges": 2,
+        "hybrid_p@10": 0.0,
+        "random_p@10": 0.008
+      }
+    ],
+    "verifier_confirmation": {
+      "checked": 8,
+      "verified": 7,
+      "rate": 0.875
+    },
+    "offline_novelty_sample": {
+      "checked": 8,
+      "avg_offline_novelty": 2.09,
+      "min": 1.39,
+      "max": 2.5
+    },
+    "latency_ms": 27794.56
+  },
+  "folds_markdown": "| Train \u2264 | Test Year | Train Edges | Candidates | Future New Edges | Random P@10 | Hybrid P@10 |\n| ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n| 2018 | 2019 | 16 | 26 | 11 | 0.424 | 0.600 |\n| 2019 | 2020 | 72 | 115 | 7 | 0.064 | 0.200 |\n| 2020 | 2021 | 88 | 178 | 9 | 0.050 | 0.000 |\n| 2021 | 2022 | 103 | 275 | 4 | 0.026 | 0.000 |\n| 2022 | 2023 | 115 | 299 | 2 | 0.008 | 0.000 |",
+  "markdown": "| Method | Precision@5 | Precision@10 | Hits@10 | MRR |\n| --- | ---: | ---: | ---: | ---: |\n| random | 0.117 | 0.114 | 0.436 | 0.223 |\n| naive_missing | 0.040 | 0.040 | 0.200 | 0.119 |\n| preferential_attachment | 0.200 | 0.140 | 0.400 | 0.422 |\n| adamic_adar | 0.160 | 0.160 | 0.400 | 0.246 |\n| hybrid_plausibility | 0.160 | 0.160 | 0.400 | 0.252 |",
+  "suites": {
+    "gaps": {
+      "metadata": {
+        "suite": "gaps",
+        "mode": "live",
+        "seed": 42,
+        "git_commit": "fc89a64",
+        "python": "3.12.9",
+        "timestamp_utc": "2026-12-30T14:32:15.378884+00:00",
+        "libraries": {
+          "torch": "2.15.0+cu132",
+          "transformers": "5.27.1",
+          "sentence-transformers": "6.3.0",
+          "pymupdf": "2.3",
+          "pydantic": "2.14.4"
+        },
+        "paper_count": 85,
+        "fold_count": 5,
+        "years": [
+          2018,
+          2019,
+          2020,
+          2021,
+          2022,
+          2023,
+          2024
+        ]
+      },
+      "metrics": {
+        "methods": {
+          "random": {
+            "p@5": 0.1168,
+            "p@10": 0.1144,
+            "hits@10": 0.436,
+            "mrr": 0.2229
+          },
+          "naive_missing": {
+            "p@5": 0.04,
+            "p@10": 0.04,
+            "hits@10": 0.2,
+            "mrr": 0.1192
+          },
+          "preferential_attachment": {
+            "p@5": 0.2,
+            "p@10": 0.14,
+            "hits@10": 0.4,
+            "mrr": 0.4219
+          },
+          "adamic_adar": {
+            "p@5": 0.16,
+            "p@10": 0.16,
+            "hits@10": 0.4,
+            "mrr": 0.2457
+          },
+          "hybrid_plausibility": {
+            "p@5": 0.16,
+            "p@10": 0.16,
+            "hits@10": 0.4,
+            "mrr": 0.252
+          }
+        },
+        "folds": [
+          {
+            "train_through": 2018,
+            "test_year": 2019,
+            "train_edges": 16,
+            "candidates": 26,
+            "future_new_edges": 11,
+            "hybrid_p@10": 0.6,
+            "random_p@10": 0.424
+          },
+          {
+            "train_through": 2019,
+            "test_year": 2020,
+            "train_edges": 72,
+            "candidates": 115,
+            "future_new_edges": 7,
+            "hybrid_p@10": 0.2,
+            "random_p@10": 0.064
+          },
+          {
+            "train_through": 2020,
+            "test_year": 2021,
+            "train_edges": 88,
+            "candidates": 178,
+            "future_new_edges": 9,
+            "hybrid_p@10": 0.0,
+            "random_p@10": 0.05
+          },
+          {
+            "train_through": 2021,
+            "test_year": 2022,
+            "train_edges": 103,
+            "candidates": 275,
+            "future_new_edges": 4,
+            "hybrid_p@10": 0.0,
+            "random_p@10": 0.026
+          },
+          {
+            "train_through": 2022,
+            "test_year": 2023,
+            "train_edges": 115,
+            "candidates": 299,
+            "future_new_edges": 2,
+            "hybrid_p@10": 0.0,
+            "random_p@10": 0.008
+          }
+        ],
+        "verifier_confirmation": {
+          "checked": 8,
+          "verified": 7,
+          "rate": 0.875
+        },
+        "offline_novelty_sample": {
+          "checked": 8,
+          "avg_offline_novelty": 2.09,
+          "min": 1.39,
+          "max": 2.5
+        },
+        "latency_ms": 27794.56
+      },
+      "folds_markdown": "| Train \u2264 | Test Year | Train Edges | Candidates | Future New Edges | Random P@10 | Hybrid P@10 |\n| ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n| 2018 | 2019 | 16 | 26 | 11 | 0.424 | 0.600 |\n| 2019 | 2020 | 72 | 115 | 7 | 0.064 | 0.200 |\n| 2020 | 2021 | 88 | 178 | 9 | 0.050 | 0.000 |\n| 2021 | 2022 | 103 | 275 | 4 | 0.026 | 0.000 |\n| 2022 | 2023 | 115 | 299 | 2 | 0.008 | 0.000 |",
+      "markdown": "| Method | Precision@5 | Precision@10 | Hits@10 | MRR |\n| --- | ---: | ---: | ---: | ---: |\n| random | 0.117 | 0.114 | 0.436 | 0.223 |\n| naive_missing | 0.040 | 0.040 | 0.200 | 0.119 |\n| preferential_attachment | 0.200 | 0.140 | 0.400 | 0.422 |\n| adamic_adar | 0.160 | 0.160 | 0.400 | 0.246 |\n| hybrid_plausibility | 0.160 | 0.160 | 0.400 | 0.252 |"
+    }
+  }
+}

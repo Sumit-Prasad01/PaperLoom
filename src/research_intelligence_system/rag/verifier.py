@@ -321,4 +321,12 @@ def score_gaps(
     )
     if not ok:
         return [{**g, "evidence_score": None} for g in gaps]
-    return [{**g, "evidence_score": r["score"]} for g, r in zip(gaps, rows, strict=True)]
+    out: list[dict[str, Any]] = []
+    for g, r in zip(gaps, rows, strict=True):
+        item = {**g, "evidence_score": r["score"]}
+        if r.get("best_page") is not None:
+            item.setdefault("best_page", r["best_page"])
+        if r.get("best_evidence"):
+            item.setdefault("best_evidence", r["best_evidence"])
+        out.append(item)
+    return out

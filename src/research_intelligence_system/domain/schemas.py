@@ -219,6 +219,15 @@ class ResearchGapItem(BaseModel):
     novelty_score: float = Field(default=5.0, ge=0.0, le=10.0)
     supporting_evidence: str = ""
     suggested_experiment: str = ""
+    source: str = ""
+    relation: str = ""
+    target: str = ""
+    cited_pages: list[int] = Field(default_factory=list)
+    plausibility_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    offline_novelty_score: float | None = Field(default=None, ge=0.0, le=10.0)
+    evidence_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    combined_score: float | None = Field(default=None, ge=0.0, le=10.0)
+    nearest_corpus_ref: str = ""
 
     @field_validator("novelty_score", mode="before")
     @classmethod
@@ -227,6 +236,21 @@ class ResearchGapItem(BaseModel):
             return max(0.0, min(10.0, float(value)))
         except (TypeError, ValueError):
             return 5.0
+
+    @field_validator("cited_pages", mode="before")
+    @classmethod
+    def _clean_pages(cls, value: Any) -> list[int]:
+        if not isinstance(value, list):
+            return []
+        pages: list[int] = []
+        for p in value:
+            try:
+                pi = int(p)
+                if pi >= 1 and pi not in pages:
+                    pages.append(pi)
+            except (TypeError, ValueError):
+                continue
+        return pages[:10]
 
 
 class GapInterpretationOutput(BaseModel):
@@ -259,6 +283,15 @@ class CrossPaperGapItem(BaseModel):
     paper_2: str = ""
     supporting_evidence: str = ""
     suggested_experiment: str = ""
+    source: str = ""
+    relation: str = ""
+    target: str = ""
+    cited_pages: list[int] = Field(default_factory=list)
+    plausibility_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    offline_novelty_score: float | None = Field(default=None, ge=0.0, le=10.0)
+    evidence_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    combined_score: float | None = Field(default=None, ge=0.0, le=10.0)
+    nearest_corpus_ref: str = ""
 
     @field_validator("novelty_score", mode="before")
     @classmethod
@@ -267,6 +300,21 @@ class CrossPaperGapItem(BaseModel):
             return max(0.0, min(10.0, float(value)))
         except (TypeError, ValueError):
             return 5.0
+
+    @field_validator("cited_pages", mode="before")
+    @classmethod
+    def _clean_pages(cls, value: Any) -> list[int]:
+        if not isinstance(value, list):
+            return []
+        pages: list[int] = []
+        for p in value:
+            try:
+                pi = int(p)
+                if pi >= 1 and pi not in pages:
+                    pages.append(pi)
+            except (TypeError, ValueError):
+                continue
+        return pages[:10]
 
 
 class CrossPaperGapOutput(BaseModel):

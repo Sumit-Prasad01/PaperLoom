@@ -520,51 +520,267 @@ async def extract_triples(
     return canonical[:25]
 
 
+def _collect_neo4j_edges(chat_id: str, neo4j: Any) -> list[dict[str, Any]]:
+    if neo4j is None:
+        return []
+    edges: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for rel in (
+        "EVALUATED_ON",
+        "TRAINED_ON",
+        "APPLIED_TO",
+        "USES",
+        "IMPROVES_OVER",
+        "OUTPERFORMS",
+        "BASED_ON",
+        "ACHIEVES",
+    ):
+        for edge in neo4j.get_edges_by_type(chat_id, rel, strict=False):
+            src = str(edge.get("subject") or edge.get("source") or "").strip()
+            dst = str(edge.get("object") or edge.get("target") or "").strip()
+            if not src or not dst:
+                continue
+            key = (src.lower(), rel, dst.lower())
+            if key not in seen:
+                seen.add(key)
+                edges.append({"source": src, "relation": rel, "target": dst})
+    return edges
+
+
+def _canon_name(name: str, alias_lookup: dict[str, dict[str, Any]] | None) -> str:
+    clean = str(name or "").strip()
+    if not clean or not alias_lookup:
+        return clean
+    info = alias_lookup.get(clean.lower())
+    if info and info.get("canonical_name"):
+        return str(info["canonical_name"]).strip()
+    return clean
+
+
+def _format_candidate_line(cand: dict[str, Any]) -> str:
+    src = str(cand.get("source") or "")
+    rel = str(cand.get("relation") or "EVALUATED_ON")
+    dst = str(cand.get("target") or "")
+    parts: list[str] = []
+    if cand.get("plausibility_score") is not None:
+        parts.append(f"plaus={float(cand['plausibility_score']):.2f}")
+    if cand.get("offline_novelty_score") is not None:
+        parts.append(f"nov={float(cand['offline_novelty_score']):.1f}/10")
+    if cand.get("evidence_score") is not None:
+        parts.append(f"ev={float(cand['evidence_score']):.2f}")
+    if cand.get("combined_score") is not None:
+        parts.append(f"rank={float(cand['combined_score']):.1f}/10")
+    if cand.get("best_page") is not None:
+        parts.append(f"p.{int(cand['best_page'])}")
+    meta = f" [{', '.join(parts)}]" if parts else ""
+    label = str(cand.get("gap") or f"{src} --{rel}--> {dst}")
+    snippet = str(cand.get("best_evidence") or "").strip()
+    snip_txt = f" | snippet: {snippet[:140]}" if snippet else ""
+    ref = str(cand.get("nearest_corpus_ref") or "").strip()
+    ref_txt = f" | nearest: {ref[:90]}" if ref else ""
+    return f"- {label}{meta}{snip_txt}{ref_txt}"
+
+
+def _match_candidate(
+    gap_dict: dict[str, Any], candidates: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    src = str(gap_dict.get("source") or "").strip().lower()
+    dst = str(gap_dict.get("target") or "").strip().lower()
+    if src and dst:
+        for c in candidates:
+            if (
+                str(c.get("source") or "").lower() == src
+                and str(c.get("target") or "").lower() == dst
+            ):
+                return c
+    gtxt = str(gap_dict.get("gap") or "").lower()
+    if gtxt:
+        for c in candidates:
+            cs = str(c.get("source") or "").lower()
+            ct = str(c.get("target") or "").lower()
+            if cs and ct and cs in gtxt and ct in gtxt:
+                return c
+    return None
+
+
+def _attach_candidate_scores(
+    gap_items: list[dict[str, Any]],
+    ranked_candidates: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    from src.research_intelligence_system.knowledge_graph.gap_scoring import (
+        compute_gap_composite_score,
+    )
+
+    enriched: list[dict[str, Any]] = []
+    for item in gap_items:
+        row = dict(item)
+        matched = _match_candidate(row, ranked_candidates)
+        if matched is not None:
+            row.setdefault("source", matched.get("source") or "")
+            if not row.get("source"):
+                row["source"] = matched.get("source") or ""
+            if not row.get("relation"):
+                row["relation"] = matched.get("relation") or ""
+            if not row.get("target"):
+                row["target"] = matched.get("target") or ""
+            row["plausibility_score"] = matched.get("plausibility_score")
+            if matched.get("offline_novelty_score") is not None:
+                row["offline_novelty_score"] = matched["offline_novelty_score"]
+            if matched.get("evidence_score") is not None:
+                row["evidence_score"] = matched["evidence_score"]
+            if matched.get("nearest_corpus_ref") and not row.get("nearest_corpus_ref"):
+                row["nearest_corpus_ref"] = matched["nearest_corpus_ref"]
+            if matched.get("score_breakdown"):
+                row["score_breakdown"] = matched["score_breakdown"]
+            pages = list(row.get("cited_pages") or [])
+            bp = matched.get("best_page")
+            if bp is not None:
+                try:
+                    bpi = int(bp)
+                    if bpi >= 1 and bpi not in pages:
+                        pages.append(bpi)
+                except (TypeError, ValueError):
+                    pass
+            row["cited_pages"] = pages[:10]
+        row["combined_score"] = compute_gap_composite_score(
+            plausibility_score=row.get("plausibility_score"),
+            offline_novelty_score=row.get("offline_novelty_score"),
+            evidence_score=row.get("evidence_score"),
+            llm_novelty_score=row.get("novelty_score"),
+        )
+        enriched.append(row)
+
+    enriched.sort(
+        key=lambda g: (
+            -float(g.get("combined_score") or 0.0),
+            -float(g.get("plausibility_score") or 0.0),
+            -float(g.get("novelty_score") or 0.0),
+        )
+    )
+    return enriched
+
+
 async def detect_paper_gaps(
     chat_id: str,
     entities: dict[str, Any],
     *,
     neo4j: Any = None,
+    chunks: list[dict[str, Any]] | None = None,
+    references: list[dict[str, Any]] | None = None,
+    alias_lookup: dict[str, dict[str, Any]] | None = None,
+    corpus_entries: list[dict[str, Any]] | None = None,
+    embed_fn: Any = None,
+    verifier_fn: Any = None,
+    enable_offline_novelty: bool | None = None,
     model: str | None = None,
     client: OllamaClient | None = None,
 ) -> dict[str, Any]:
-    """Compute structural missing edges (case-insensitive) + LLM gap interpretation."""
+    """Compute ranked, domain-filtered, evidence- and novelty-scored gaps + LLM context."""
+    from src.research_intelligence_system.knowledge_graph.gap_scoring import (
+        compute_gap_composite_score,
+        rank_candidate_edges,
+        score_offline_novelty,
+    )
+    from src.research_intelligence_system.rag.verifier import score_gaps
+
     llm = client or ollama_client
-    models = [str(m).strip() for m in (entities.get("models") or []) if str(m).strip()]
-    datasets = [str(d).strip() for d in (entities.get("datasets") or []) if str(d).strip()]
-    tasks = [str(t).strip() for t in (entities.get("tasks") or []) if str(t).strip()]
+    models = list(
+        dict.fromkeys(
+            _canon_name(m, alias_lookup) for m in (entities.get("models") or []) if str(m).strip()
+        )
+    )
+    datasets = list(
+        dict.fromkeys(
+            _canon_name(d, alias_lookup) for d in (entities.get("datasets") or []) if str(d).strip()
+        )
+    )
+    tasks = list(
+        dict.fromkeys(
+            _canon_name(t, alias_lookup) for t in (entities.get("tasks") or []) if str(t).strip()
+        )
+    )
 
-    existing_eval: set[tuple[str, str]] = set()
-    existing_task: set[tuple[str, str]] = set()
-    if neo4j is not None:
-        for rel in ("EVALUATED_ON", "TRAINED_ON"):
-            for edge in neo4j.get_edges_by_type(chat_id, rel, strict=False):
-                src = edge.get("subject") or edge.get("source") or ""
-                dst = edge.get("object") or edge.get("target") or ""
-                if src and dst:
-                    existing_eval.add((str(src).lower(), str(dst).lower()))
-        for edge in neo4j.get_edges_by_type(chat_id, "APPLIED_TO", strict=False):
-            src = edge.get("subject") or edge.get("source") or ""
-            dst = edge.get("object") or edge.get("target") or ""
-            if src and dst:
-                existing_task.add((str(src).lower(), str(dst).lower()))
+    graph_edges = _collect_neo4j_edges(chat_id, neo4j)
+    existing_eval: set[tuple[str, str]] = {
+        (e["source"].lower(), e["target"].lower())
+        for e in graph_edges
+        if e["relation"] in ("EVALUATED_ON", "TRAINED_ON")
+    }
+    existing_task: set[tuple[str, str]] = {
+        (e["source"].lower(), e["target"].lower())
+        for e in graph_edges
+        if e["relation"] == "APPLIED_TO"
+    }
 
-    missing_edges: list[dict[str, str]] = []
-    for m in models[:8]:
-        for d in datasets[:8]:
+    raw_candidates: list[dict[str, Any]] = []
+    for m in models[:16]:
+        for d in datasets[:16]:
             if (m.lower(), d.lower()) not in existing_eval:
-                missing_edges.append({"source": m, "relation": "EVALUATED_ON", "target": d})
-        for t in tasks[:6]:
+                raw_candidates.append({"source": m, "relation": "EVALUATED_ON", "target": d})
+        for t in tasks[:12]:
             if (m.lower(), t.lower()) not in existing_task:
-                missing_edges.append({"source": m, "relation": "APPLIED_TO", "target": t})
-    missing_edges = missing_edges[:15]
+                raw_candidates.append({"source": m, "relation": "APPLIED_TO", "target": t})
+
+    missing_edges, filtered_incompatible = rank_candidate_edges(
+        raw_candidates,
+        graph_edges,
+        limit=15,
+        drop_incompatible=True,
+    )
+
+    if chunks and missing_edges:
+        scorer = verifier_fn or score_gaps
+        probe_gaps = [
+            {
+                **c,
+                "gap": f"{c['source']} {c['relation'].replace('_', ' ').lower()} {c['target']}",
+            }
+            for c in missing_edges
+        ]
+        try:
+            missing_edges = scorer(probe_gaps, chunks)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[GAPS] candidate evidence scoring failed: {exc}")
+
+    run_novelty = (
+        enable_offline_novelty
+        if enable_offline_novelty is not None
+        else (embed_fn is not None or corpus_entries is not None)
+    )
+    if run_novelty and missing_edges:
+        nov_rows = await score_offline_novelty(
+            [
+                f"{c['source']} {c['relation'].replace('_', ' ').lower()} {c['target']}"
+                for c in missing_edges
+            ],
+            references=references,
+            corpus_entries=corpus_entries,
+            embed_fn=embed_fn,
+            client=client,
+        )
+        for c, nrow in zip(missing_edges, nov_rows, strict=True):
+            c.update(nrow)
+
+    for c in missing_edges:
+        c["combined_score"] = compute_gap_composite_score(
+            plausibility_score=c.get("plausibility_score"),
+            offline_novelty_score=c.get("offline_novelty_score"),
+            evidence_score=c.get("evidence_score"),
+        )
+    missing_edges.sort(
+        key=lambda c: (
+            -float(c.get("combined_score") or 0.0),
+            -float(c.get("plausibility_score") or 0.0),
+        )
+    )
 
     block = (
         f"Models: {', '.join(models[:12])}\n"
         f"Datasets: {', '.join(datasets[:12])}\n"
         f"Tasks: {', '.join(tasks[:10])}\n"
-        f"Candidate missing relations:\n"
-        + "\n".join(f"- {e['source']} --{e['relation']}--> {e['target']}" for e in missing_edges)
+        f"Filtered domain-incompatible candidates: {filtered_incompatible}\n"
+        f"Ranked candidate missing relations:\n"
+        + "\n".join(_format_candidate_line(e) for e in missing_edges)
     )
     prompt = GAP_INTERPRETATION_PROMPT.format(
         data=wrap_data("untrusted_gap_candidates", block, "gap_detection")
@@ -577,11 +793,16 @@ async def detect_paper_gaps(
         max_repairs=1,
         priority=Priority.ANALYSIS,
     )
+    enriched_gaps = _attach_candidate_scores(
+        [g.model_dump() for g in parsed.research_gaps],
+        missing_edges,
+    )
     return {
         "missing_edges": missing_edges,
-        "research_gaps": [g.model_dump() for g in parsed.research_gaps],
+        "research_gaps": enriched_gaps,
         "future_directions": parsed.future_directions,
         "novelty_score": parsed.overall_novelty_score,
+        "filtered_incompatible": filtered_incompatible,
         "prompt_version": PROMPT_VERSIONS["gap_interpretation"],
     }
 
@@ -613,48 +834,120 @@ def find_cross_paper_candidates(papers: list[dict[str, Any]]) -> list[dict[str, 
                 task_papers.setdefault(k, set()).add(pname)
 
     candidates: list[dict[str, Any]] = []
-    for mk in sorted(model_papers)[:10]:
+    for mk in sorted(model_papers)[:12]:
         mp = model_papers[mk]
-        for dk in sorted(dataset_papers)[:10]:
+        for dk in sorted(dataset_papers)[:12]:
             dp = dataset_papers[dk]
             if mp.isdisjoint(dp):
                 p1, p2 = sorted(mp)[0], sorted(dp)[0]
                 candidates.append(
                     {
+                        "source": display[mk],
+                        "relation": "EVALUATED_ON",
+                        "target": display[dk],
                         "gap": f"{display[mk]} (from {p1}) has not been evaluated on {display[dk]} (from {p2}).",
                         "paper_1": p1,
                         "paper_2": p2,
                     }
                 )
-        for tk in sorted(task_papers)[:8]:
+        for tk in sorted(task_papers)[:10]:
             tp = task_papers[tk]
             if mp.isdisjoint(tp):
                 p1, p2 = sorted(mp)[0], sorted(tp)[0]
                 candidates.append(
                     {
+                        "source": display[mk],
+                        "relation": "APPLIED_TO",
+                        "target": display[tk],
                         "gap": f"{display[mk]} (from {p1}) has not been applied to {display[tk]} (from {p2}).",
                         "paper_1": p1,
                         "paper_2": p2,
                     }
                 )
-    return candidates[:20]
+    return candidates[:60]
 
 
 async def detect_cross_paper_gaps(
     papers: list[dict[str, Any]],
     *,
+    chat_id: str | None = None,
+    neo4j: Any = None,
+    chunks: list[dict[str, Any]] | None = None,
+    references: list[dict[str, Any]] | None = None,
+    corpus_entries: list[dict[str, Any]] | None = None,
+    embed_fn: Any = None,
+    verifier_fn: Any = None,
+    enable_offline_novelty: bool | None = None,
     model: str | None = None,
     client: OllamaClient | None = None,
 ) -> dict[str, Any]:
-    """Identify cross-paper gaps across >=2 uploaded PDFs (uses ResourceCoordinator via ollama_client)."""
+    """Identify ranked, domain-filtered, novelty-scored cross-paper gaps across >=2 PDFs."""
+    from src.research_intelligence_system.knowledge_graph.gap_scoring import (
+        compute_gap_composite_score,
+        rank_candidate_edges,
+        score_offline_novelty,
+    )
+    from src.research_intelligence_system.rag.verifier import score_gaps
+
     if len(papers) < 2:
         return {"cross_paper_gaps": [], "field_level_insight": "", "overall_novelty_score": 0.0}
-    candidates = find_cross_paper_candidates(papers)
-    if not candidates:
+    raw_candidates = find_cross_paper_candidates(papers)
+    if not raw_candidates:
         return {"cross_paper_gaps": [], "field_level_insight": "", "overall_novelty_score": 0.0}
 
+    graph_edges = _collect_neo4j_edges(chat_id, neo4j) if (chat_id and neo4j is not None) else []
+    candidates, filtered_incompatible = rank_candidate_edges(
+        raw_candidates,
+        graph_edges,
+        limit=20,
+        drop_incompatible=True,
+    )
+    if not candidates:
+        return {
+            "cross_paper_gaps": [],
+            "field_level_insight": "",
+            "overall_novelty_score": 0.0,
+            "filtered_incompatible": filtered_incompatible,
+        }
+
+    if chunks:
+        scorer = verifier_fn or score_gaps
+        try:
+            candidates = scorer(candidates, chunks)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[CROSS_GAPS] candidate evidence scoring failed: {exc}")
+
+    run_novelty = (
+        enable_offline_novelty
+        if enable_offline_novelty is not None
+        else (embed_fn is not None or corpus_entries is not None)
+    )
+    if run_novelty:
+        nov_rows = await score_offline_novelty(
+            [str(c["gap"]) for c in candidates],
+            references=references,
+            corpus_entries=corpus_entries,
+            embed_fn=embed_fn,
+            client=client,
+        )
+        for c, nrow in zip(candidates, nov_rows, strict=True):
+            c.update(nrow)
+
+    for c in candidates:
+        c["combined_score"] = compute_gap_composite_score(
+            plausibility_score=c.get("plausibility_score"),
+            offline_novelty_score=c.get("offline_novelty_score"),
+            evidence_score=c.get("evidence_score"),
+        )
+    candidates.sort(
+        key=lambda c: (
+            -float(c.get("combined_score") or 0.0),
+            -float(c.get("plausibility_score") or 0.0),
+        )
+    )
+
     llm = client or ollama_client
-    block = "\n".join(f"- {c['gap']}" for c in candidates)
+    block = "\n".join(_format_candidate_line(c) for c in candidates)
     prompt = CROSS_PAPER_GAPS_PROMPT.format(
         data=wrap_data("untrusted_cross_paper_candidates", block, "cross_paper_gaps")
     )
@@ -666,10 +959,15 @@ async def detect_cross_paper_gaps(
         max_repairs=1,
         priority=Priority.ANALYSIS,
     )
+    enriched_gaps = _attach_candidate_scores(
+        [g.model_dump() for g in parsed.cross_paper_gaps],
+        candidates,
+    )
     return {
-        "cross_paper_gaps": [g.model_dump() for g in parsed.cross_paper_gaps],
+        "cross_paper_gaps": enriched_gaps,
         "field_level_insight": parsed.field_level_insight,
         "overall_novelty_score": parsed.overall_novelty_score,
+        "filtered_incompatible": filtered_incompatible,
         "prompt_version": PROMPT_VERSIONS["cross_paper_gaps"],
     }
 

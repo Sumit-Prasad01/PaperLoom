@@ -67,6 +67,8 @@ class Settings(BaseSettings):
     VERIFIER_SUMMARY_THRESHOLD: float = 0.50
     VERIFIER_TRIPLE_THRESHOLD: float = 0.55
     VERIFIER_GAP_THRESHOLD: float = 0.45
+    GAP_OFFLINE_NOVELTY_ENABLED: bool = True
+    GAP_CORPUS_MANIFEST_PATH: str = "artifacts/corpus/manifest.csv"
     QA_CONFIDENCE_ABSTAIN_ENABLED: bool = False
     QA_ABSTENTION_THRESHOLD: float = 0.25
 

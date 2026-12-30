@@ -521,23 +521,50 @@ async def run_full_analysis(
                     non_fatal=True,
                 )
 
-                # 7. Single-paper gap detection & evidence scoring
+                # 7. Single-paper gap detection: link plausibility + offline novelty + evidence scoring
                 async def _detect_and_score_gaps(
                     _pid: str = pid,
                     _entities: dict[str, Any] = entities,
                     _chunks: list[dict[str, Any]] = rich_chunks,
+                    _lookup: dict[str, dict[str, Any]] = alias_lookup,
                 ) -> dict[str, Any]:
+                    async with AsyncSessionLocal() as db:
+                        refs = await get_paper_references(db, _pid, chat_id=chat_id)
                     neo = await asyncio.to_thread(Neo4jService)
-                    gap_res = await detect_paper_gaps(chat_id, _entities, neo4j=neo, model=model)
-                    scored = await asyncio.to_thread(score_gaps, gap_res["research_gaps"], _chunks)
-                    gap_res["research_gaps"] = scored
+                    gap_res = await detect_paper_gaps(
+                        chat_id,
+                        _entities,
+                        neo4j=neo,
+                        chunks=_chunks,
+                        references=refs,
+                        alias_lookup=_lookup,
+                        enable_offline_novelty=settings.GAP_OFFLINE_NOVELTY_ENABLED,
+                        model=model,
+                    )
+                    unscored = [
+                        g
+                        for g in (gap_res.get("research_gaps") or [])
+                        if g.get("evidence_score") is None
+                    ]
+                    if unscored:
+                        scored = await asyncio.to_thread(score_gaps, unscored, _chunks)
+                        by_gap = {str(g.get("gap") or ""): g for g in scored}
+                        merged_gaps = [
+                            by_gap.get(str(g.get("gap") or ""), g)
+                            if g.get("evidence_score") is None
+                            else g
+                            for g in (gap_res.get("research_gaps") or [])
+                        ]
+                        gap_res["research_gaps"] = merged_gaps
+                    else:
+                        merged_gaps = list(gap_res.get("research_gaps") or [])
                     async with AsyncSessionLocal() as db:
                         await update_paper_analysis(
                             db,
                             _pid,
                             chat_id=chat_id,
                             missing_edges=gap_res["missing_edges"],
-                            research_gaps=scored,
+                            research_gaps=merged_gaps,
                             future_directions=gap_res["future_directions"],
                             novelty_score=gap_res["novelty_score"],
                         )
@@ -642,6 +669,12 @@ async def run_full_analysis(
                     positioning=str(comp_out.get("positioning") or ""),
                 )
 
+        # Collect local linked bibliography across papers
+        async with AsyncSessionLocal() as db:
+            bib_rows: list[dict[str, Any]] = []
+            for a in analyses_sorted:
+                bib_rows.extend(await get_paper_references(db, str(a.id), chat_id=chat_id))
+
         cross_out: dict[str, Any] = {}
         if len(analyses_sorted) >= 2:
             paper_dicts: list[dict[str, Any]] = [
@@ -652,6 +685,18 @@ async def run_full_analysis(
                 }
                 for a in analyses_sorted
             ]
+
+            async def _run_cross_gaps() -> dict[str, Any]:
+                neo = await asyncio.to_thread(Neo4jService)
+                return await detect_cross_paper_gaps(
+                    paper_dicts,
+                    chat_id=chat_id,
+                    neo4j=neo,
+                    references=bib_rows[:60],
+                    enable_offline_novelty=settings.GAP_OFFLINE_NOVELTY_ENABLED,
+                    model=model,
+                )
+
             cross_out = (
                 await _run_stage(
                     job_id=job_id,
@@ -662,18 +707,12 @@ async def run_full_analysis(
                     completed=completed_cross,
                     force=force,
                     output_pointer=f"literature_reviews:{chat_id}:cross_gaps",
-                    fn=lambda: detect_cross_paper_gaps(paper_dicts, model=model),
+                    fn=_run_cross_gaps,
                     on_skip=lambda: _noop_dict(),
                     non_fatal=True,
                 )
                 or {}
             )
-
-        # Collect local linked bibliography across papers
-        async with AsyncSessionLocal() as db:
-            bib_rows: list[dict[str, Any]] = []
-            for a in analyses_sorted:
-                bib_rows.extend(await get_paper_references(db, str(a.id), chat_id=chat_id))
 
         rev_out = await _run_stage(
             job_id=job_id,
