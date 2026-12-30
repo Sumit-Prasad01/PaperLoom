@@ -1,16 +1,32 @@
-{"a":"BERT","b":"bert","entity_type":"Model","is_alias":true}
-{"a":"BERT (Devlin et al., 2019)","b":"BERT","entity_type":"Model","is_alias":true}
-{"a":"Sci-BERT","b":"SciBERT","entity_type":"Model","is_alias":true}
-{"a":"WMT-14","b":"WMT14","entity_type":"Dataset","is_alias":true}
-{"a":"SQuAD_v1.1","b":"SQuAD v1.1","entity_type":"Dataset","is_alias":true}
-{"a":"Cross-Entropy Loss","b":"Cross Entropy Loss","entity_type":"Metric","is_alias":true}
-{"a":"Multi-Head Attention","b":"Multi Head Attention","entity_type":"Method","is_alias":true}
-{"a":"Retrieval-Augmented Generation","b":"Retrieval Augmented Generation","entity_type":"Method","is_alias":true}
-{"a":"BERT","b":"RoBERTa","entity_type":"Model","is_alias":false}
-{"a":"GPT-2","b":"GPT-3","entity_type":"Model","is_alias":false}
-{"a":"BERT-base","b":"BERT-large","entity_type":"Model","is_alias":false}
-{"a":"ResNet-50","b":"ResNet-101","entity_type":"Model","is_alias":false}
-{"a":"SQuAD v1.1","b":"SQuAD v2.0","entity_type":"Dataset","is_alias":false}
-{"a":"Llama-2-7B","b":"Llama-2-70B","entity_type":"Model","is_alias":false}
-{"a":"BLEU","b":"ROUGE","entity_type":"Metric","is_alias":false}
-{"a":"ImageNet","b":"CIFAR-10","entity_type":"Dataset","is_alias":false}
+{"dataset_version":"1.1.0","split":"dev","a":"BERT","b":"bert","entity_type":"Model","is_alias":true}
+{"dataset_version":"1.1.0","split":"dev","a":"BERT (Devlin et al., 2019)","b":"BERT","entity_type":"Model","is_alias":true}
+{"dataset_version":"1.1.0","split":"dev","a":"Sci-BERT","b":"SciBERT","entity_type":"Model","is_alias":true}
+{"dataset_version":"1.1.0","split":"dev","a":"WMT-14","b":"WMT14","entity_type":"Dataset","is_alias":true}
+{"dataset_version":"1.1.0","split":"dev","a":"SQuAD_v1.1","b":"SQuAD v1.1","entity_type":"Dataset","is_alias":true}
+{"dataset_version":"1.1.0","split":"dev","a":"Cross-Entropy Loss","b":"Cross Entropy Loss","entity_type":"Metric","is_alias":true}
+{"dataset_version":"1.1.0","split":"dev","a":"Multi-Head Attention","b":"Multi Head Attention","entity_type":"Method","is_alias":true}
+{"dataset_version":"1.1.0","split":"dev","a":"Retrieval-Augmented Generation","b":"Retrieval Augmented Generation","entity_type":"Method","is_alias":true}
+{"dataset_version":"1.1.0","split":"test","a":"Bio-BERT","b":"BioBERT","entity_type":"Model","is_alias":true}
+{"dataset_version":"1.1.0","split":"test","a":"Graph-RAG","b":"GraphRAG","entity_type":"Method","is_alias":true}
+{"dataset_version":"1.1.0","split":"test","a":"BM-25","b":"BM25","entity_type":"Method","is_alias":true}
+{"dataset_version":"1.1.0","split":"test","a":"Self-RAG (Asai et al., 2023)","b":"Self-RAG","entity_type":"Model","is_alias":true}
+{"dataset_version":"1.1.0","split":"test","a":"MS-MARCO","b":"MS MARCO","entity_type":"Dataset","is_alias":true}
+{"dataset_version":"1.1.0","split":"test","a":"MRR@10","b":"mrr@10","entity_type":"Metric","is_alias":true}
+{"dataset_version":"1.1.0","split":"test","a":"ROUGE_L","b":"ROUGE-L","entity_type":"Metric","is_alias":true}
+{"dataset_version":"1.1.0","split":"test","a":"Col-BERT","b":"ColBERT","entity_type":"Model","is_alias":true}
+{"dataset_version":"1.1.0","split":"dev","a":"BERT","b":"RoBERTa","entity_type":"Model","is_alias":false}
+{"dataset_version":"1.1.0","split":"dev","a":"GPT-2","b":"GPT-3","entity_type":"Model","is_alias":false}
+{"dataset_version":"1.1.0","split":"dev","a":"BERT-base","b":"BERT-large","entity_type":"Model","is_alias":false}
+{"dataset_version":"1.1.0","split":"dev","a":"ResNet-50","b":"ResNet-101","entity_type":"Model","is_alias":false}
+{"dataset_version":"1.1.0","split":"dev","a":"SQuAD v1.1","b":"SQuAD v2.0","entity_type":"Dataset","is_alias":false}
+{"dataset_version":"1.1.0","split":"dev","a":"Llama-2-7B","b":"Llama-2-70B","entity_type":"Model","is_alias":false}
+{"dataset_version":"1.1.0","split":"dev","a":"BLEU","b":"ROUGE","entity_type":"Metric","is_alias":false}
+{"dataset_version":"1.1.0","split":"dev","a":"ImageNet","b":"CIFAR-10","entity_type":"Dataset","is_alias":false}
+{"dataset_version":"1.1.0","split":"test","a":"Llama-3-8B","b":"Llama-3-70B","entity_type":"Model","is_alias":false}
+{"dataset_version":"1.1.0","split":"test","a":"T5-small","b":"T5-large","entity_type":"Model","is_alias":false}
+{"dataset_version":"1.1.0","split":"test","a":"ResNet-18","b":"ResNet-50","entity_type":"Model","is_alias":false}
+{"dataset_version":"1.1.0","split":"test","a":"GLUE","b":"SuperGLUE","entity_type":"Dataset","is_alias":false}
+{"dataset_version":"1.1.0","split":"test","a":"BLEU-1","b":"BLEU-4","entity_type":"Metric","is_alias":false}
+{"dataset_version":"1.1.0","split":"test","a":"RoBERTa","b":"DeBERTa","entity_type":"Model","is_alias":false}
+{"dataset_version":"1.1.0","split":"test","a":"RAG-Token","b":"RAG-Sequence","entity_type":"Model","is_alias":false}
+{"dataset_version":"1.1.0","split":"test","a":"MMLU","b":"MMLU-Pro","entity_type":"Dataset","is_alias":false}

@@ -413,6 +413,8 @@ async def test_gap_runner_historical_validation_fake():
     assert len(res["metrics"]["folds"]) == 2
     assert _rank_metrics([], set())["mrr"] == 0.0
 
-    empty_summary, empty_folds, _ = _evaluate_folds({2020: {("TransE", "FB15k-237")}})
+    empty_summary, _empty_cis, empty_folds, _empty_items, _ = _evaluate_folds(
+        {2020: {("TransE", "FB15k-237")}}
+    )
     assert empty_folds == []
     assert empty_summary["random"]["p@10"] == 0.0

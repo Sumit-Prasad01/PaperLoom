@@ -1,0 +1,66 @@
+{
+  "schema_version": "1.2.0",
+  "files": {
+    "papers.jsonl": {
+      "sha256": "836a33b26081b171f34f63d95e77c7bbae473dc54b76d3c32fdc6f62bf758931",
+      "rows": 16,
+      "versions": [
+        "1.1.0"
+      ],
+      "split_counts": {
+        "dev": 8,
+        "test": 8
+      }
+    },
+    "qa_benchmark.jsonl": {
+      "sha256": "54794aa8e23d897d203a22c3028308a417e09cc786165c7aae878e6241b310f5",
+      "rows": 36,
+      "versions": [
+        "1.2.0"
+      ],
+      "split_counts": {
+        "dev": 21,
+        "test": 15
+      }
+    },
+    "triples_gold.jsonl": {
+      "sha256": "d901f78ed97bcc16de81bd8c416c10187af4aeb65a38fc578498cd02cbb62aab",
+      "rows": 5,
+      "versions": [
+        "1.1.0"
+      ],
+      "split_counts": {
+        "dev": 3,
+        "test": 2
+      }
+    },
+    "summaries_gold.jsonl": {
+      "sha256": "52d1b83d41cfaeec831a381ae5d1978ffdde44a39227e4921ad4a76b7abb50db",
+      "rows": 16,
+      "versions": [
+        "1.1.0"
+      ],
+      "split_counts": {
+        "dev": 8,
+        "test": 8
+      }
+    },
+    "aliases_gold.jsonl": {
+      "sha256": "55712213d752477559c6a1085439dd86b5770d5810e821af6c9ad1e25cfb33af",
+      "rows": 32,
+      "versions": [
+        "1.1.0"
+      ],
+      "split_counts": {
+        "dev": 16,
+        "test": 16
+      }
+    }
+  },
+  "external_eval_only": {
+    "artifacts/corpus/manifest.csv": {
+      "sha256": "326e8ed71e7a65c7ca39bc71b79411e2572de58168b89134f1e1dd076fa95473",
+      "eval_only": true
+    }
+  }
+}

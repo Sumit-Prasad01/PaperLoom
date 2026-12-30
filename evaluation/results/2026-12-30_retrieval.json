@@ -2,79 +2,452 @@
   "metadata": {
     "suite": "retrieval",
     "mode": "live",
+    "split": "all",
     "seed": 42,
-    "git_commit": "a6fa5c5",
+    "git_commit": "97befd2",
+    "git_dirty": true,
     "python": "3.12.9",
-    "timestamp_utc": "2026-12-30T17:36:36.620755+00:00",
+    "timestamp_utc": "2026-12-30T18:03:41.332820+00:00",
+    "dataset_schema_version": "1.2.0",
+    "dataset_sha256": {
+      "papers.jsonl": "836a33b26081",
+      "qa_benchmark.jsonl": "54794aa8e23d",
+      "triples_gold.jsonl": "d901f78ed97b",
+      "summaries_gold.jsonl": "52d1b83d41cf",
+      "aliases_gold.jsonl": "55712213d752"
+    },
+    "prompt_versions": {
+      "extraction": "extraction_v3",
+      "summary": "summary_v3",
+      "critic_eval": "critic_eval_v4",
+      "critic_refine": "critic_refine_v4",
+      "triple_extraction": "triple_extraction_v4",
+      "gap_interpretation": "gap_interpretation_v5",
+      "cross_paper_gaps": "cross_paper_gaps_v5",
+      "comparison": "comparison_v3",
+      "lit_review_themes": "lit_review_themes_v3",
+      "lit_review_generate": "lit_review_generate_v3",
+      "qa": "qa_v3",
+      "vlm_figure": "vlm_figure_v3",
+      "community_summary": "community_summary_v1"
+    },
+    "config_snapshot": {
+      "OLLAMA_MODEL": "qwen3.5:4b",
+      "OLLAMA_EMBEDDING_MODEL": "embeddinggemma-2:740m",
+      "OLLAMA_NUM_CTX": 8192,
+      "RERANKER_MODEL_NAME": "BAAI/bge-reranker-v2-m3",
+      "CRITIC_MAX_ATTEMPTS": 1,
+      "VERIFIER_SUMMARY_THRESHOLD": 0.5,
+      "VERIFIER_TRIPLE_THRESHOLD": 0.55,
+      "VERIFIER_GAP_THRESHOLD": 0.45,
+      "GRAPHRAG_MAX_COMMUNITIES": 6,
+      "GRAPHRAG_PPR_TOP_K": 15,
+      "QA_CONFIDENCE_ABSTAIN_ENABLED": false,
+      "QA_ABSTENTION_THRESHOLD": 0.25,
+      "FORCE_CPU": false
+    },
     "libraries": {
       "torch": "2.15.0+cu132",
       "transformers": "5.27.1",
       "sentence-transformers": "6.3.0",
       "pymupdf": "2.3",
-      "pydantic": "2.14.4"
+      "pydantic": "2.14.4",
+      "qdrant-client": "1.20.1",
+      "neo4j": "6.4.1",
+      "docling": "2.159.1",
+      "networkx": "3.7",
+      "httpx": "0.29.0"
     },
     "embedder": "embeddinggemma-2:740m",
     "reranker": "BAAI/bge-reranker-v2-m3",
     "top_k": 5,
     "query_count": 30,
-    "corpus_chunks": 32,
+    "unanswerable_count": 6,
+    "paper_count": 16,
+    "corpus_chunks": 310,
+    "distractor_corpus": true,
+    "distractor_chunks": 278,
     "community_count": 8,
-    "router_accuracy": 0.9333
+    "router_accuracy": 0.9444,
+    "bootstrap_resamples": 1000,
+    "vram_mb": {
+      "pytorch_peak_mb": 1357.4,
+      "gpu_used_mb": 2385.8,
+      "gpu_total_mb": 4095.5
+    }
   },
   "metrics": {
     "dense": {
-      "recall_at_5": 0.9722,
+      "recall_at_5": 0.9278,
       "mrr": 0.9833,
-      "ndcg_at_5": 0.956,
-      "page_recall_at_5": 0.9833,
-      "latency_ms": 4.2796
+      "ndcg_at_5": 0.9323,
+      "page_recall_at_5": 0.95,
+      "latency_ms": 34.3767
     },
     "bm25": {
       "recall_at_5": 0.9278,
-      "mrr": 0.9333,
-      "ndcg_at_5": 0.888,
+      "mrr": 0.9667,
+      "ndcg_at_5": 0.9166,
       "page_recall_at_5": 0.9667,
-      "latency_ms": 0.2526
+      "latency_ms": 0.9259
     },
     "hybrid_rrf": {
       "recall_at_5": 0.9556,
       "mrr": 1.0,
-      "ndcg_at_5": 0.9554,
-      "page_recall_at_5": 0.9833,
-      "latency_ms": 4.5754
+      "ndcg_at_5": 0.9536,
+      "page_recall_at_5": 0.95,
+      "latency_ms": 35.3471
     },
     "hybrid_rerank": {
-      "recall_at_5": 0.9556,
-      "mrr": 1.0,
-      "ndcg_at_5": 0.9595,
-      "page_recall_at_5": 0.9833,
-      "latency_ms": 134.4849
+      "recall_at_5": 0.9222,
+      "mrr": 0.9833,
+      "ndcg_at_5": 0.9304,
+      "page_recall_at_5": 0.95,
+      "latency_ms": 1735.0721
     },
     "hybrid_rerank_graph": {
-      "recall_at_5": 0.9722,
-      "mrr": 0.9583,
-      "ndcg_at_5": 0.9427,
-      "page_recall_at_5": 1.0,
-      "latency_ms": 134.6461
+      "recall_at_5": 0.9389,
+      "mrr": 0.9778,
+      "ndcg_at_5": 0.931,
+      "page_recall_at_5": 0.9667,
+      "latency_ms": 1735.1736
     },
     "hybrid_rerank_ppr": {
-      "recall_at_5": 0.9556,
+      "recall_at_5": 0.9222,
       "mrr": 1.0,
-      "ndcg_at_5": 0.9595,
-      "page_recall_at_5": 0.9833,
-      "latency_ms": 139.9521
+      "ndcg_at_5": 0.9362,
+      "page_recall_at_5": 0.95,
+      "latency_ms": 1739.1497
+    }
+  },
+  "confidence_intervals": {
+    "dense": {
+      "recall_at_5": {
+        "mean": 0.9278,
+        "ci_low": 0.8642,
+        "ci_high": 0.9808,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      },
+      "mrr": {
+        "mean": 0.9833,
+        "ci_low": 0.9483,
+        "ci_high": 1.0,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      },
+      "ndcg_at_5": {
+        "mean": 0.9323,
+        "ci_low": 0.8807,
+        "ci_high": 0.9742,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      },
+      "page_recall_at_5": {
+        "mean": 0.95,
+        "ci_low": 0.8939,
+        "ci_high": 1.0,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      }
+    },
+    "bm25": {
+      "recall_at_5": {
+        "mean": 0.9278,
+        "ci_low": 0.8541,
+        "ci_high": 0.9877,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      },
+      "mrr": {
+        "mean": 0.9667,
+        "ci_low": 0.9167,
+        "ci_high": 1.0,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      },
+      "ndcg_at_5": {
+        "mean": 0.9166,
+        "ci_low": 0.8463,
+        "ci_high": 0.973,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      },
+      "page_recall_at_5": {
+        "mean": 0.9667,
+        "ci_low": 0.9194,
+        "ci_high": 1.0,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      }
+    },
+    "hybrid_rrf": {
+      "recall_at_5": {
+        "mean": 0.9556,
+        "ci_low": 0.9069,
+        "ci_high": 1.0,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      },
+      "mrr": {
+        "mean": 1.0,
+        "ci_low": 1.0,
+        "ci_high": 1.0,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      },
+      "ndcg_at_5": {
+        "mean": 0.9536,
+        "ci_low": 0.9148,
+        "ci_high": 0.986,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      },
+      "page_recall_at_5": {
+        "mean": 0.95,
+        "ci_low": 0.8966,
+        "ci_high": 1.0,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      }
+    },
+    "hybrid_rerank": {
+      "recall_at_5": {
+        "mean": 0.9222,
+        "ci_low": 0.8656,
+        "ci_high": 0.9792,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      },
+      "mrr": {
+        "mean": 0.9833,
+        "ci_low": 0.9483,
+        "ci_high": 1.0,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      },
+      "ndcg_at_5": {
+        "mean": 0.9304,
+        "ci_low": 0.8802,
+        "ci_high": 0.977,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      },
+      "page_recall_at_5": {
+        "mean": 0.95,
+        "ci_low": 0.8966,
+        "ci_high": 1.0,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      }
+    },
+    "hybrid_rerank_graph": {
+      "recall_at_5": {
+        "mean": 0.9389,
+        "ci_low": 0.8802,
+        "ci_high": 0.9889,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      },
+      "mrr": {
+        "mean": 0.9778,
+        "ci_low": 0.9354,
+        "ci_high": 1.0,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      },
+      "ndcg_at_5": {
+        "mean": 0.931,
+        "ci_low": 0.8797,
+        "ci_high": 0.9804,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      },
+      "page_recall_at_5": {
+        "mean": 0.9667,
+        "ci_low": 0.9107,
+        "ci_high": 1.0,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      }
+    },
+    "hybrid_rerank_ppr": {
+      "recall_at_5": {
+        "mean": 0.9222,
+        "ci_low": 0.8656,
+        "ci_high": 0.9792,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      },
+      "mrr": {
+        "mean": 1.0,
+        "ci_low": 1.0,
+        "ci_high": 1.0,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      },
+      "ndcg_at_5": {
+        "mean": 0.9362,
+        "ci_low": 0.8915,
+        "ci_high": 0.9777,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      },
+      "page_recall_at_5": {
+        "mean": 0.95,
+        "ci_low": 0.8966,
+        "ci_high": 1.0,
+        "n_items": 30.0,
+        "n_clusters": 16.0,
+        "n_resamples": 1000.0
+      }
+    }
+  },
+  "paired_vs_hybrid_rrf": {
+    "dense": {
+      "mrr": {
+        "delta": -0.0167,
+        "ci_low": -0.0517,
+        "ci_high": 0.0,
+        "n_items": 30,
+        "n_clusters": 16,
+        "n_resamples": 1000,
+        "within_noise": true,
+        "significant": false
+      },
+      "ndcg_at_5": {
+        "delta": -0.0213,
+        "ci_low": -0.0475,
+        "ci_high": 0.0,
+        "n_items": 30,
+        "n_clusters": 16,
+        "n_resamples": 1000,
+        "within_noise": true,
+        "significant": false
+      }
+    },
+    "bm25": {
+      "mrr": {
+        "delta": -0.0333,
+        "ci_low": -0.0833,
+        "ci_high": 0.0,
+        "n_items": 30,
+        "n_clusters": 16,
+        "n_resamples": 1000,
+        "within_noise": true,
+        "significant": false
+      },
+      "ndcg_at_5": {
+        "delta": -0.037,
+        "ci_low": -0.0909,
+        "ci_high": 0.0029,
+        "n_items": 30,
+        "n_clusters": 16,
+        "n_resamples": 1000,
+        "within_noise": true,
+        "significant": false
+      }
+    },
+    "hybrid_rerank": {
+      "mrr": {
+        "delta": -0.0167,
+        "ci_low": -0.0517,
+        "ci_high": 0.0,
+        "n_items": 30,
+        "n_clusters": 16,
+        "n_resamples": 1000,
+        "within_noise": true,
+        "significant": false
+      },
+      "ndcg_at_5": {
+        "delta": -0.0233,
+        "ci_low": -0.0556,
+        "ci_high": 0.0033,
+        "n_items": 30,
+        "n_clusters": 16,
+        "n_resamples": 1000,
+        "within_noise": true,
+        "significant": false
+      }
+    },
+    "hybrid_rerank_graph": {
+      "mrr": {
+        "delta": -0.0222,
+        "ci_low": -0.0646,
+        "ci_high": 0.0,
+        "n_items": 30,
+        "n_clusters": 16,
+        "n_resamples": 1000,
+        "within_noise": true,
+        "significant": false
+      },
+      "ndcg_at_5": {
+        "delta": -0.0227,
+        "ci_low": -0.0506,
+        "ci_high": 0.0049,
+        "n_items": 30,
+        "n_clusters": 16,
+        "n_resamples": 1000,
+        "within_noise": true,
+        "significant": false
+      }
+    },
+    "hybrid_rerank_ppr": {
+      "mrr": {
+        "delta": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0,
+        "n_items": 30,
+        "n_clusters": 16,
+        "n_resamples": 1000,
+        "within_noise": true,
+        "significant": false
+      },
+      "ndcg_at_5": {
+        "delta": -0.0175,
+        "ci_low": -0.0434,
+        "ci_high": 0.0033,
+        "n_items": 30,
+        "n_clusters": 16,
+        "n_resamples": 1000,
+        "within_noise": true,
+        "significant": false
+      }
     }
   },
   "by_query_type_mrr": {
     "factual": {
-      "dense": 0.9737,
-      "bm25": 0.9474,
+      "dense": 0.975,
+      "bm25": 0.95,
       "hybrid_rrf": 1.0,
       "hybrid_rerank": 1.0,
-      "hybrid_rerank_graph": 0.9342,
+      "hybrid_rerank_graph": 0.9667,
       "hybrid_rerank_ppr": 1.0
     },
-    "thematic": {
+    "comparative": {
       "dense": 1.0,
       "bm25": 1.0,
       "hybrid_rrf": 1.0,
@@ -82,129 +455,4957 @@
       "hybrid_rerank_graph": 1.0,
       "hybrid_rerank_ppr": 1.0
     },
-    "comparative": {
+    "thematic": {
       "dense": 1.0,
-      "bm25": 0.875,
+      "bm25": 1.0,
       "hybrid_rrf": 1.0,
-      "hybrid_rerank": 1.0,
+      "hybrid_rerank": 0.8333,
       "hybrid_rerank_graph": 1.0,
       "hybrid_rerank_ppr": 1.0
     },
     "summary_or_gap": {
       "dense": 1.0,
-      "bm25": 0.8333,
+      "bm25": 1.0,
       "hybrid_rrf": 1.0,
       "hybrid_rerank": 1.0,
       "hybrid_rerank_graph": 1.0,
       "hybrid_rerank_ppr": 1.0
     }
   },
-  "router_accuracy": 0.9333,
-  "markdown": "| Strategy | Recall@5 | MRR | nDCG@5 | PageRecall@5 | Latency (ms) |\n| --- | --- | --- | --- | --- | --- |\n| dense | 0.972 | 0.983 | 0.956 | 0.983 | 4.28 |\n| bm25 | 0.928 | 0.933 | 0.888 | 0.967 | 0.25 |\n| hybrid_rrf | 0.956 | 1.000 | 0.955 | 0.983 | 4.58 |\n| hybrid_rerank | 0.956 | 1.000 | 0.960 | 0.983 | 134.48 |\n| hybrid_rerank_graph | 0.972 | 0.958 | 0.943 | 1.000 | 134.65 |\n| hybrid_rerank_ppr | 0.956 | 1.000 | 0.960 | 0.983 | 139.95 |",
-  "suites": {
-    "retrieval": {
-      "metadata": {
-        "suite": "retrieval",
-        "mode": "live",
-        "seed": 42,
-        "git_commit": "a6fa5c5",
-        "python": "3.12.9",
-        "timestamp_utc": "2026-12-30T17:36:36.620755+00:00",
-        "libraries": {
-          "torch": "2.15.0+cu132",
-          "transformers": "5.27.1",
-          "sentence-transformers": "6.3.0",
-          "pymupdf": "2.3",
-          "pydantic": "2.14.4"
-        },
-        "embedder": "embeddinggemma-2:740m",
-        "reranker": "BAAI/bge-reranker-v2-m3",
-        "top_k": 5,
-        "query_count": 30,
-        "corpus_chunks": 32,
-        "community_count": 8,
-        "router_accuracy": 0.9333
-      },
-      "metrics": {
-        "dense": {
-          "recall_at_5": 0.9722,
-          "mrr": 0.9833,
-          "ndcg_at_5": 0.956,
-          "page_recall_at_5": 0.9833,
-          "latency_ms": 4.2796
-        },
-        "bm25": {
-          "recall_at_5": 0.9278,
-          "mrr": 0.9333,
-          "ndcg_at_5": 0.888,
-          "page_recall_at_5": 0.9667,
-          "latency_ms": 0.2526
-        },
-        "hybrid_rrf": {
-          "recall_at_5": 0.9556,
-          "mrr": 1.0,
-          "ndcg_at_5": 0.9554,
-          "page_recall_at_5": 0.9833,
-          "latency_ms": 4.5754
-        },
-        "hybrid_rerank": {
-          "recall_at_5": 0.9556,
-          "mrr": 1.0,
-          "ndcg_at_5": 0.9595,
-          "page_recall_at_5": 0.9833,
-          "latency_ms": 134.4849
-        },
-        "hybrid_rerank_graph": {
-          "recall_at_5": 0.9722,
-          "mrr": 0.9583,
-          "ndcg_at_5": 0.9427,
-          "page_recall_at_5": 1.0,
-          "latency_ms": 134.6461
-        },
-        "hybrid_rerank_ppr": {
-          "recall_at_5": 0.9556,
-          "mrr": 1.0,
-          "ndcg_at_5": 0.9595,
-          "page_recall_at_5": 0.9833,
-          "latency_ms": 139.9521
-        }
-      },
-      "by_query_type_mrr": {
-        "factual": {
-          "dense": 0.9737,
-          "bm25": 0.9474,
-          "hybrid_rrf": 1.0,
-          "hybrid_rerank": 1.0,
-          "hybrid_rerank_graph": 0.9342,
-          "hybrid_rerank_ppr": 1.0
-        },
-        "thematic": {
-          "dense": 1.0,
-          "bm25": 1.0,
-          "hybrid_rrf": 1.0,
-          "hybrid_rerank": 1.0,
-          "hybrid_rerank_graph": 1.0,
-          "hybrid_rerank_ppr": 1.0
-        },
-        "comparative": {
-          "dense": 1.0,
-          "bm25": 0.875,
-          "hybrid_rrf": 1.0,
-          "hybrid_rerank": 1.0,
-          "hybrid_rerank_graph": 1.0,
-          "hybrid_rerank_ppr": 1.0
-        },
-        "summary_or_gap": {
-          "dense": 1.0,
-          "bm25": 0.8333,
-          "hybrid_rrf": 1.0,
-          "hybrid_rerank": 1.0,
-          "hybrid_rerank_graph": 1.0,
-          "hybrid_rerank_ppr": 1.0
-        }
-      },
-      "router_accuracy": 0.9333,
-      "markdown": "| Strategy | Recall@5 | MRR | nDCG@5 | PageRecall@5 | Latency (ms) |\n| --- | --- | --- | --- | --- | --- |\n| dense | 0.972 | 0.983 | 0.956 | 0.983 | 4.28 |\n| bm25 | 0.928 | 0.933 | 0.888 | 0.967 | 0.25 |\n| hybrid_rrf | 0.956 | 1.000 | 0.955 | 0.983 | 4.58 |\n| hybrid_rerank | 0.956 | 1.000 | 0.960 | 0.983 | 134.48 |\n| hybrid_rerank_graph | 0.972 | 0.958 | 0.943 | 1.000 | 134.65 |\n| hybrid_rerank_ppr | 0.956 | 1.000 | 0.960 | 0.983 | 139.95 |"
+  "router_accuracy": 0.9444,
+  "per_item": [
+    {
+      "item_id": "q-1706.03762-1",
+      "question_id": "q-1706.03762-1",
+      "paper_id": "1706.03762",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "What attention mechanism and positional encoding does Transformer use?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1706.03762:p4:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1706.03762:p4:c0",
+        "1706.03762:p1:c0",
+        "corpus:1802.04868:c2",
+        "1810.04805:p1:c0",
+        "2305.14314:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 47.1098
+      }
+    },
+    {
+      "item_id": "q-1706.03762-1",
+      "question_id": "q-1706.03762-1",
+      "paper_id": "1706.03762",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "What attention mechanism and positional encoding does Transformer use?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1706.03762:p4:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1706.03762:p4:c0",
+        "1706.03762:p1:c0",
+        "corpus:1808.03752:c20",
+        "2010.11929:p1:c0",
+        "corpus:1802.04868:c6"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 0.9986
+      }
+    },
+    {
+      "item_id": "q-1706.03762-1",
+      "question_id": "q-1706.03762-1",
+      "paper_id": "1706.03762",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "What attention mechanism and positional encoding does Transformer use?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1706.03762:p4:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1706.03762:p4:c0",
+        "1706.03762:p1:c0",
+        "1706.03762:p8:c0",
+        "2010.11929:p1:c0",
+        "corpus:1808.03752:c20"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 48.1718
+      }
+    },
+    {
+      "item_id": "q-1706.03762-1",
+      "question_id": "q-1706.03762-1",
+      "paper_id": "1706.03762",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "What attention mechanism and positional encoding does Transformer use?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1706.03762:p4:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1706.03762:p4:c0",
+        "1706.03762:p1:c0",
+        "1810.04805:p1:c0",
+        "corpus:1808.03752:c18",
+        "corpus:1808.03752:c20"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 1779.0963
+      }
+    },
+    {
+      "item_id": "q-1706.03762-1",
+      "question_id": "q-1706.03762-1",
+      "paper_id": "1706.03762",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "What attention mechanism and positional encoding does Transformer use?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1706.03762:p4:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1706.03762:p4:c0",
+        "1706.03762:p1:c0",
+        "1810.04805:p1:c0",
+        "1706.03762:p8:c0",
+        "corpus:1808.03752:c18"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 1779.2004
+      }
+    },
+    {
+      "item_id": "q-1706.03762-1",
+      "question_id": "q-1706.03762-1",
+      "paper_id": "1706.03762",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "What attention mechanism and positional encoding does Transformer use?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1706.03762:p4:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1706.03762:p4:c0",
+        "1706.03762:p1:c0",
+        "1810.04805:p1:c0",
+        "corpus:1808.03752:c18",
+        "corpus:1808.03752:c20"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 1789.7083
+      }
+    },
+    {
+      "item_id": "q-1706.03762-2",
+      "question_id": "q-1706.03762-2",
+      "paper_id": "1706.03762",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "What BLEU score did the big Transformer achieve on WMT 2014 English-to-German and English-to-French?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1706.03762:p8:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1706.03762:p8:c0",
+        "1706.03762:p4:c0",
+        "1810.04805:p1:c0",
+        "corpus:1806.06478:c1",
+        "corpus:1806.06478:c19"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 49.2035
+      }
+    },
+    {
+      "item_id": "q-1706.03762-2",
+      "question_id": "q-1706.03762-2",
+      "paper_id": "1706.03762",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "What BLEU score did the big Transformer achieve on WMT 2014 English-to-German and English-to-French?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1706.03762:p8:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1706.03762:p8:c0",
+        "corpus:1806.06478:c16",
+        "1810.04805:p4:c0",
+        "corpus:1806.06478:c4",
+        "corpus:1808.03752:c25"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 1.6399
+      }
+    },
+    {
+      "item_id": "q-1706.03762-2",
+      "question_id": "q-1706.03762-2",
+      "paper_id": "1706.03762",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "What BLEU score did the big Transformer achieve on WMT 2014 English-to-German and English-to-French?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1706.03762:p8:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1706.03762:p8:c0",
+        "1810.04805:p4:c0",
+        "1706.03762:p4:c0",
+        "corpus:1806.06478:c16",
+        "1706.03762:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 50.897
+      }
+    },
+    {
+      "item_id": "q-1706.03762-2",
+      "question_id": "q-1706.03762-2",
+      "paper_id": "1706.03762",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "What BLEU score did the big Transformer achieve on WMT 2014 English-to-German and English-to-French?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1706.03762:p8:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1706.03762:p8:c0",
+        "1810.04805:p7:c0",
+        "corpus:1806.06478:c18",
+        "corpus:1806.06478:c16",
+        "corpus:1806.06478:c19"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 958.6173
+      }
+    },
+    {
+      "item_id": "q-1706.03762-2",
+      "question_id": "q-1706.03762-2",
+      "paper_id": "1706.03762",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "What BLEU score did the big Transformer achieve on WMT 2014 English-to-German and English-to-French?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1706.03762:p8:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1706.03762:p8:c0",
+        "1810.04805:p7:c0",
+        "1706.03762:p4:c0",
+        "1706.03762:p1:c0",
+        "corpus:1806.06478:c18"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 958.6918
+      }
+    },
+    {
+      "item_id": "q-1706.03762-2",
+      "question_id": "q-1706.03762-2",
+      "paper_id": "1706.03762",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "What BLEU score did the big Transformer achieve on WMT 2014 English-to-German and English-to-French?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1706.03762:p8:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1706.03762:p8:c0",
+        "1810.04805:p7:c0",
+        "corpus:1806.06478:c18",
+        "corpus:1806.06478:c16",
+        "corpus:1806.06478:c19"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 963.5044
+      }
+    },
+    {
+      "item_id": "q-1810.04805-1",
+      "question_id": "q-1810.04805-1",
+      "paper_id": "1810.04805",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "Which two pre-training objectives and corpora does BERT use?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1810.04805:p4:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1810.04805:p4:c0",
+        "1810.04805:p1:c0",
+        "2004.04906:p3:c0",
+        "1908.08345:p3:c0",
+        "2004.12832:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 43.9956
+      }
+    },
+    {
+      "item_id": "q-1810.04805-1",
+      "question_id": "q-1810.04805-1",
+      "paper_id": "1810.04805",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "Which two pre-training objectives and corpora does BERT use?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1810.04805:p4:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1810.04805:p4:c0",
+        "1810.04805:p1:c0",
+        "corpus:1810.12582:c11",
+        "corpus:1810.12582:c9",
+        "corpus:1902.10197:c14"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 1.0567
+      }
+    },
+    {
+      "item_id": "q-1810.04805-1",
+      "question_id": "q-1810.04805-1",
+      "paper_id": "1810.04805",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "Which two pre-training objectives and corpora does BERT use?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1810.04805:p4:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1810.04805:p4:c0",
+        "1810.04805:p1:c0",
+        "2004.04906:p3:c0",
+        "1908.08345:p6:c0",
+        "corpus:1811.00147:c17"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 45.1014
+      }
+    },
+    {
+      "item_id": "q-1810.04805-1",
+      "question_id": "q-1810.04805-1",
+      "paper_id": "1810.04805",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "Which two pre-training objectives and corpora does BERT use?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1810.04805:p4:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1810.04805:p4:c0",
+        "1810.04805:p1:c0",
+        "2005.11401:p1:c0",
+        "2004.04906:p3:c0",
+        "1908.08345:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 8342.4031
+      }
+    },
+    {
+      "item_id": "q-1810.04805-1",
+      "question_id": "q-1810.04805-1",
+      "paper_id": "1810.04805",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "Which two pre-training objectives and corpora does BERT use?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1810.04805:p4:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1810.04805:p4:c0",
+        "1810.04805:p1:c0",
+        "2005.11401:p1:c0",
+        "2004.04906:p3:c0",
+        "1810.04805:p7:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 8342.5589
+      }
+    },
+    {
+      "item_id": "q-1810.04805-1",
+      "question_id": "q-1810.04805-1",
+      "paper_id": "1810.04805",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "Which two pre-training objectives and corpora does BERT use?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1810.04805:p4:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1810.04805:p4:c0",
+        "1810.04805:p1:c0",
+        "2005.11401:p1:c0",
+        "2004.04906:p3:c0",
+        "1908.08345:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 8347.5792
+      }
+    },
+    {
+      "item_id": "q-1810.04805-2",
+      "question_id": "q-1810.04805-2",
+      "paper_id": "1810.04805",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "What score did BERT-Large achieve on GLUE and SQuAD v1.1?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1810.04805:p7:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1810.04805:p7:c0",
+        "2004.12832:p5:c0",
+        "1908.08345:p6:c0",
+        "1909.06146:p5:c0",
+        "1908.08345:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 45.434
+      }
+    },
+    {
+      "item_id": "q-1810.04805-2",
+      "question_id": "q-1810.04805-2",
+      "paper_id": "1810.04805",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "What score did BERT-Large achieve on GLUE and SQuAD v1.1?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1810.04805:p7:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1810.04805:p7:c0",
+        "1908.08345:p1:c0",
+        "corpus:1802.04868:c7",
+        "1908.08345:p6:c0",
+        "2104.08663:p5:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 0.9199
+      }
+    },
+    {
+      "item_id": "q-1810.04805-2",
+      "question_id": "q-1810.04805-2",
+      "paper_id": "1810.04805",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "What score did BERT-Large achieve on GLUE and SQuAD v1.1?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1810.04805:p7:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1810.04805:p7:c0",
+        "1908.08345:p1:c0",
+        "1908.08345:p6:c0",
+        "2004.12832:p5:c0",
+        "2104.08663:p5:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 46.4009
+      }
+    },
+    {
+      "item_id": "q-1810.04805-2",
+      "question_id": "q-1810.04805-2",
+      "paper_id": "1810.04805",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "What score did BERT-Large achieve on GLUE and SQuAD v1.1?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1810.04805:p7:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1810.04805:p7:c0",
+        "2104.08663:p5:c0",
+        "2004.12832:p5:c0",
+        "1909.06146:p5:c0",
+        "1706.03762:p8:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 21319.1424
+      }
+    },
+    {
+      "item_id": "q-1810.04805-2",
+      "question_id": "q-1810.04805-2",
+      "paper_id": "1810.04805",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "What score did BERT-Large achieve on GLUE and SQuAD v1.1?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1810.04805:p7:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1810.04805:p7:c0",
+        "1909.06146:p5:c0",
+        "1706.03762:p8:c0",
+        "2010.11929:p5:c0",
+        "1810.04805:p4:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 21319.299
+      }
+    },
+    {
+      "item_id": "q-1810.04805-2",
+      "question_id": "q-1810.04805-2",
+      "paper_id": "1810.04805",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "What score did BERT-Large achieve on GLUE and SQuAD v1.1?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1810.04805:p7:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1810.04805:p7:c0",
+        "2104.08663:p5:c0",
+        "2004.12832:p5:c0",
+        "1909.06146:p5:c0",
+        "1706.03762:p8:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 21323.937
+      }
+    },
+    {
+      "item_id": "q-1908.08345-1",
+      "question_id": "q-1908.08345-1",
+      "paper_id": "1908.08345",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "How large was the pre-training corpus and vocabulary of SciBERT?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1908.08345:p3:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1908.08345:p3:c0",
+        "1908.08345:p1:c0",
+        "1908.08345:p6:c0",
+        "1810.04805:p4:c0",
+        "1810.04805:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 29.8836
+      }
+    },
+    {
+      "item_id": "q-1908.08345-1",
+      "question_id": "q-1908.08345-1",
+      "paper_id": "1908.08345",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "How large was the pre-training corpus and vocabulary of SciBERT?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1908.08345:p3:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1908.08345:p1:c0",
+        "1908.08345:p3:c0",
+        "corpus:1806.06478:c21",
+        "corpus:1810.12582:c9",
+        "2010.11929:p5:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 0.5,
+        "ndcg_at_5": 0.6309,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 1.1114
+      }
+    },
+    {
+      "item_id": "q-1908.08345-1",
+      "question_id": "q-1908.08345-1",
+      "paper_id": "1908.08345",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "How large was the pre-training corpus and vocabulary of SciBERT?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1908.08345:p3:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1908.08345:p3:c0",
+        "1908.08345:p1:c0",
+        "1908.08345:p6:c0",
+        "2010.11929:p5:c0",
+        "corpus:1806.06478:c21"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 31.039
+      }
+    },
+    {
+      "item_id": "q-1908.08345-1",
+      "question_id": "q-1908.08345-1",
+      "paper_id": "1908.08345",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "How large was the pre-training corpus and vocabulary of SciBERT?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1908.08345:p3:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1908.08345:p3:c0",
+        "1908.08345:p1:c0",
+        "corpus:1806.06478:c21",
+        "1810.04805:p4:c0",
+        "1908.08345:p6:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 1579.8219
+      }
+    },
+    {
+      "item_id": "q-1908.08345-1",
+      "question_id": "q-1908.08345-1",
+      "paper_id": "1908.08345",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "How large was the pre-training corpus and vocabulary of SciBERT?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1908.08345:p3:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1810.04805:p4:c0",
+        "1810.04805:p1:c0",
+        "1908.08345:p3:c0",
+        "1810.04805:p7:c0",
+        "1908.08345:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 0.3333,
+        "ndcg_at_5": 0.5,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 1579.9222
+      }
+    },
+    {
+      "item_id": "q-1908.08345-1",
+      "question_id": "q-1908.08345-1",
+      "paper_id": "1908.08345",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "How large was the pre-training corpus and vocabulary of SciBERT?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1908.08345:p3:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1908.08345:p3:c0",
+        "1908.08345:p1:c0",
+        "corpus:1806.06478:c21",
+        "1810.04805:p4:c0",
+        "1908.08345:p6:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 1584.5729
+      }
+    },
+    {
+      "item_id": "q-1908.08345-2",
+      "question_id": "q-1908.08345-2",
+      "paper_id": "1908.08345",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "Which scientific datasets did SciBERT evaluate on?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1908.08345:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1908.08345:p6:c0",
+        "1908.08345:p1:c0",
+        "1908.08345:p3:c0",
+        "2004.14974:p1:c0",
+        "2004.14974:p6:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 29.1489
+      }
+    },
+    {
+      "item_id": "q-1908.08345-2",
+      "question_id": "q-1908.08345-2",
+      "paper_id": "1908.08345",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "Which scientific datasets did SciBERT evaluate on?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1908.08345:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1908.08345:p6:c0",
+        "1908.08345:p1:c0",
+        "1908.08345:p3:c0",
+        "2201.11903:p6:c0",
+        "corpus:1806.06478:c15"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 0.6564
+      }
+    },
+    {
+      "item_id": "q-1908.08345-2",
+      "question_id": "q-1908.08345-2",
+      "paper_id": "1908.08345",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "Which scientific datasets did SciBERT evaluate on?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1908.08345:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1908.08345:p6:c0",
+        "1908.08345:p1:c0",
+        "1908.08345:p3:c0",
+        "2004.14974:p1:c0",
+        "2004.14974:p6:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 29.8404
+      }
+    },
+    {
+      "item_id": "q-1908.08345-2",
+      "question_id": "q-1908.08345-2",
+      "paper_id": "1908.08345",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "Which scientific datasets did SciBERT evaluate on?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1908.08345:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1908.08345:p6:c0",
+        "1908.08345:p1:c0",
+        "1908.08345:p3:c0",
+        "corpus:1903.03772:c9",
+        "corpus:1905.10702:c20"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 1400.6581
+      }
+    },
+    {
+      "item_id": "q-1908.08345-2",
+      "question_id": "q-1908.08345-2",
+      "paper_id": "1908.08345",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "Which scientific datasets did SciBERT evaluate on?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1908.08345:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1908.08345:p6:c0",
+        "1908.08345:p1:c0",
+        "1908.08345:p3:c0",
+        "2004.14974:p1:c0",
+        "corpus:1903.03772:c9"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 1400.7858
+      }
+    },
+    {
+      "item_id": "q-1908.08345-2",
+      "question_id": "q-1908.08345-2",
+      "paper_id": "1908.08345",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "Which scientific datasets did SciBERT evaluate on?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1908.08345:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1908.08345:p6:c0",
+        "1908.08345:p1:c0",
+        "1908.08345:p3:c0",
+        "corpus:1903.03772:c9",
+        "corpus:1905.10702:c20"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 1405.4367
+      }
+    },
+    {
+      "item_id": "q-2004.04906-1",
+      "question_id": "q-2004.04906-1",
+      "paper_id": "2004.04906",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "How is DPR trained and what architecture does it use?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.04906:p3:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.04906:p3:c0",
+        "2005.11401:p1:c0",
+        "2004.04906:p6:c0",
+        "2305.14314:p1:c0",
+        "corpus:1905.10702:c26"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 33.269
+      }
+    },
+    {
+      "item_id": "q-2004.04906-1",
+      "question_id": "q-2004.04906-1",
+      "paper_id": "2004.04906",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "How is DPR trained and what architecture does it use?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.04906:p3:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.04906:p3:c0",
+        "2005.11401:p1:c0",
+        "corpus:1902.10197:c14",
+        "corpus:1802.04868:c14",
+        "2004.04906:p6:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 0.8373
+      }
+    },
+    {
+      "item_id": "q-2004.04906-1",
+      "question_id": "q-2004.04906-1",
+      "paper_id": "2004.04906",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "How is DPR trained and what architecture does it use?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.04906:p3:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.04906:p3:c0",
+        "2005.11401:p1:c0",
+        "2004.04906:p6:c0",
+        "corpus:1811.00147:c21",
+        "1810.04805:p4:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 34.1449
+      }
+    },
+    {
+      "item_id": "q-2004.04906-1",
+      "question_id": "q-2004.04906-1",
+      "paper_id": "2004.04906",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "How is DPR trained and what architecture does it use?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.04906:p3:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.04906:p3:c0",
+        "2005.11401:p1:c0",
+        "2201.11903:p1:c0",
+        "2004.04906:p6:c0",
+        "corpus:1810.12582:c12"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 1236.2154
+      }
+    },
+    {
+      "item_id": "q-2004.04906-1",
+      "question_id": "q-2004.04906-1",
+      "paper_id": "2004.04906",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "How is DPR trained and what architecture does it use?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.04906:p3:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.04906:p3:c0",
+        "2005.11401:p1:c0",
+        "2004.04906:p6:c0",
+        "2201.11903:p1:c0",
+        "corpus:1810.12582:c12"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 1236.2923
+      }
+    },
+    {
+      "item_id": "q-2004.04906-1",
+      "question_id": "q-2004.04906-1",
+      "paper_id": "2004.04906",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "How is DPR trained and what architecture does it use?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.04906:p3:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.04906:p3:c0",
+        "2005.11401:p1:c0",
+        "2201.11903:p1:c0",
+        "2004.04906:p6:c0",
+        "corpus:1810.12582:c12"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 1239.5696
+      }
+    },
+    {
+      "item_id": "q-2004.04906-2",
+      "question_id": "q-2004.04906-2",
+      "paper_id": "2004.04906",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "How much does DPR improve top-20 passage retrieval over BM25?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.04906:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.04906:p6:c0",
+        "2201.11903:p6:c0",
+        "2005.11401:p1:c0",
+        "2004.04906:p1:c0",
+        "1706.03762:p8:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 30.2702
+      }
+    },
+    {
+      "item_id": "q-2004.04906-2",
+      "question_id": "q-2004.04906-2",
+      "paper_id": "2004.04906",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "How much does DPR improve top-20 passage retrieval over BM25?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.04906:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.04906:p6:c0",
+        "2004.04906:p1:c0",
+        "2201.11903:p6:c0",
+        "2005.11401:p1:c0",
+        "corpus:1902.10197:c14"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 0.798
+      }
+    },
+    {
+      "item_id": "q-2004.04906-2",
+      "question_id": "q-2004.04906-2",
+      "paper_id": "2004.04906",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "How much does DPR improve top-20 passage retrieval over BM25?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.04906:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.04906:p6:c0",
+        "2201.11903:p6:c0",
+        "2004.04906:p1:c0",
+        "2005.11401:p1:c0",
+        "2005.11401:p3:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 31.1151
+      }
+    },
+    {
+      "item_id": "q-2004.04906-2",
+      "question_id": "q-2004.04906-2",
+      "paper_id": "2004.04906",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "How much does DPR improve top-20 passage retrieval over BM25?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.04906:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.04906:p6:c0",
+        "2201.11903:p6:c0",
+        "2004.04906:p3:c0",
+        "2005.11401:p1:c0",
+        "corpus:1811.00147:c25"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 3278.3161
+      }
+    },
+    {
+      "item_id": "q-2004.04906-2",
+      "question_id": "q-2004.04906-2",
+      "paper_id": "2004.04906",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "How much does DPR improve top-20 passage retrieval over BM25?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.04906:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.04906:p6:c0",
+        "2004.04906:p3:c0",
+        "2005.11401:p1:c0",
+        "2004.04906:p1:c0",
+        "2201.11903:p6:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 3278.4081
+      }
+    },
+    {
+      "item_id": "q-2004.04906-2",
+      "question_id": "q-2004.04906-2",
+      "paper_id": "2004.04906",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "How much does DPR improve top-20 passage retrieval over BM25?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.04906:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.04906:p6:c0",
+        "2201.11903:p6:c0",
+        "2004.04906:p3:c0",
+        "2005.11401:p1:c0",
+        "corpus:1811.00147:c25"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 3281.7117
+      }
+    },
+    {
+      "item_id": "q-2005.11401-1",
+      "question_id": "q-2005.11401-1",
+      "paper_id": "2005.11401",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "Which retriever and generator models does RAG combine?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2005.11401:p1:c0",
+        "2005.11401:p3:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2005.11401:p6:c0",
+        "2005.11401:p1:c0",
+        "2005.11401:p3:c0",
+        "2404.16130:p1:c0",
+        "2201.11903:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 0.5,
+        "ndcg_at_5": 0.6934,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 29.5771
+      }
+    },
+    {
+      "item_id": "q-2005.11401-1",
+      "question_id": "q-2005.11401-1",
+      "paper_id": "2005.11401",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "Which retriever and generator models does RAG combine?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2005.11401:p1:c0",
+        "2005.11401:p3:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2005.11401:p3:c0",
+        "corpus:1902.10197:c14",
+        "2212.10496:p1:c0",
+        "2310.11511:p1:c0",
+        "2005.11401:p6:c0"
+      ],
+      "scores": {
+        "recall_at_5": 0.5,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.6131,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 0.7186
+      }
+    },
+    {
+      "item_id": "q-2005.11401-1",
+      "question_id": "q-2005.11401-1",
+      "paper_id": "2005.11401",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "Which retriever and generator models does RAG combine?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2005.11401:p1:c0",
+        "2005.11401:p3:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2005.11401:p3:c0",
+        "2005.11401:p6:c0",
+        "2005.11401:p1:c0",
+        "2310.11511:p1:c0",
+        "corpus:1806.06478:c13"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.9197,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 30.3331
+      }
+    },
+    {
+      "item_id": "q-2005.11401-1",
+      "question_id": "q-2005.11401-1",
+      "paper_id": "2005.11401",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "Which retriever and generator models does RAG combine?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2005.11401:p1:c0",
+        "2005.11401:p3:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2005.11401:p1:c0",
+        "2005.11401:p3:c0",
+        "2005.11401:p6:c0",
+        "2310.11511:p1:c0",
+        "2404.16130:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 499.0825
+      }
+    },
+    {
+      "item_id": "q-2005.11401-1",
+      "question_id": "q-2005.11401-1",
+      "paper_id": "2005.11401",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "Which retriever and generator models does RAG combine?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2005.11401:p1:c0",
+        "2005.11401:p3:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2005.11401:p1:c0",
+        "2005.11401:p3:c0",
+        "2005.11401:p6:c0",
+        "2404.16130:p1:c0",
+        "2310.11511:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 499.1599
+      }
+    },
+    {
+      "item_id": "q-2005.11401-1",
+      "question_id": "q-2005.11401-1",
+      "paper_id": "2005.11401",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "Which retriever and generator models does RAG combine?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2005.11401:p1:c0",
+        "2005.11401:p3:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2005.11401:p1:c0",
+        "2005.11401:p3:c0",
+        "2005.11401:p6:c0",
+        "2310.11511:p1:c0",
+        "2404.16130:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 502.2003
+      }
+    },
+    {
+      "item_id": "q-2004.12832-1",
+      "question_id": "q-2004.12832-1",
+      "paper_id": "2004.12832",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "How does ColBERT compute query-document relevance efficiently?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.12832:p1:c0",
+        "2004.12832:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.12832:p1:c0",
+        "2004.12832:p5:c0",
+        "1908.08345:p6:c0",
+        "1908.08345:p1:c0",
+        "2004.04906:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 29.8286
+      }
+    },
+    {
+      "item_id": "q-2004.12832-1",
+      "question_id": "q-2004.12832-1",
+      "paper_id": "2004.12832",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "How does ColBERT compute query-document relevance efficiently?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.12832:p1:c0",
+        "2004.12832:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.12832:p1:c0",
+        "2004.12832:p5:c0",
+        "2201.11903:p1:c0",
+        "2212.10496:p1:c0",
+        "2310.11511:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 0.6157
+      }
+    },
+    {
+      "item_id": "q-2004.12832-1",
+      "question_id": "q-2004.12832-1",
+      "paper_id": "2004.12832",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "How does ColBERT compute query-document relevance efficiently?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.12832:p1:c0",
+        "2004.12832:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.12832:p1:c0",
+        "2004.12832:p5:c0",
+        "2201.11903:p1:c0",
+        "1908.08345:p6:c0",
+        "1908.08345:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 30.4834
+      }
+    },
+    {
+      "item_id": "q-2004.12832-1",
+      "question_id": "q-2004.12832-1",
+      "paper_id": "2004.12832",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "How does ColBERT compute query-document relevance efficiently?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.12832:p1:c0",
+        "2004.12832:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.12832:p1:c0",
+        "2004.12832:p5:c0",
+        "2201.11903:p1:c0",
+        "corpus:1808.03752:c13",
+        "corpus:1808.03752:c20"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 580.0813
+      }
+    },
+    {
+      "item_id": "q-2004.12832-1",
+      "question_id": "q-2004.12832-1",
+      "paper_id": "2004.12832",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "How does ColBERT compute query-document relevance efficiently?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.12832:p1:c0",
+        "2004.12832:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.12832:p1:c0",
+        "2004.12832:p5:c0",
+        "2201.11903:p1:c0",
+        "corpus:1808.03752:c13",
+        "corpus:1808.03752:c20"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 580.1892
+      }
+    },
+    {
+      "item_id": "q-2004.12832-1",
+      "question_id": "q-2004.12832-1",
+      "paper_id": "2004.12832",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "How does ColBERT compute query-document relevance efficiently?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.12832:p1:c0",
+        "2004.12832:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.12832:p1:c0",
+        "2004.12832:p5:c0",
+        "2201.11903:p1:c0",
+        "corpus:1808.03752:c13",
+        "corpus:1808.03752:c20"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 583.5564
+      }
+    },
+    {
+      "item_id": "q-2004.14974-1",
+      "question_id": "q-2004.14974-1",
+      "paper_id": "2004.14974",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "What labels and baseline system are introduced in SciFact?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.14974:p1:c0",
+        "2004.14974:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.14974:p1:c0",
+        "1908.08345:p1:c0",
+        "corpus:1904.12211:c3",
+        "1908.08345:p6:c0",
+        "1909.06146:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 0.5,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.6131,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 30.272
+      }
+    },
+    {
+      "item_id": "q-2004.14974-1",
+      "question_id": "q-2004.14974-1",
+      "paper_id": "2004.14974",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "What labels and baseline system are introduced in SciFact?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.14974:p1:c0",
+        "2004.14974:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.14974:p1:c0",
+        "corpus:1901.09590:c1",
+        "corpus:1902.10197:c19",
+        "corpus:1905.12665:c2",
+        "corpus:1810.12582:c15"
+      ],
+      "scores": {
+        "recall_at_5": 0.5,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.6131,
+        "page_recall_at_5": 0.5,
+        "latency_ms": 0.8835
+      }
+    },
+    {
+      "item_id": "q-2004.14974-1",
+      "question_id": "q-2004.14974-1",
+      "paper_id": "2004.14974",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "What labels and baseline system are introduced in SciFact?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.14974:p1:c0",
+        "2004.14974:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.14974:p1:c0",
+        "corpus:1904.12211:c3",
+        "corpus:1902.10197:c18",
+        "corpus:1905.09557:c1",
+        "1908.08345:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 0.5,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.6131,
+        "page_recall_at_5": 0.5,
+        "latency_ms": 31.2046
+      }
+    },
+    {
+      "item_id": "q-2004.14974-1",
+      "question_id": "q-2004.14974-1",
+      "paper_id": "2004.14974",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "What labels and baseline system are introduced in SciFact?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.14974:p1:c0",
+        "2004.14974:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.14974:p1:c0",
+        "corpus:1904.12211:c3",
+        "corpus:1902.10197:c18",
+        "corpus:1806.06478:c17",
+        "corpus:1901.09590:c1"
+      ],
+      "scores": {
+        "recall_at_5": 0.5,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.6131,
+        "page_recall_at_5": 0.5,
+        "latency_ms": 527.2265
+      }
+    },
+    {
+      "item_id": "q-2004.14974-1",
+      "question_id": "q-2004.14974-1",
+      "paper_id": "2004.14974",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "What labels and baseline system are introduced in SciFact?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.14974:p1:c0",
+        "2004.14974:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.14974:p1:c0",
+        "corpus:1904.12211:c3",
+        "corpus:1902.10197:c18",
+        "corpus:1806.06478:c17",
+        "corpus:1901.09590:c1"
+      ],
+      "scores": {
+        "recall_at_5": 0.5,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.6131,
+        "page_recall_at_5": 0.5,
+        "latency_ms": 527.3085
+      }
+    },
+    {
+      "item_id": "q-2004.14974-1",
+      "question_id": "q-2004.14974-1",
+      "paper_id": "2004.14974",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "What labels and baseline system are introduced in SciFact?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.14974:p1:c0",
+        "2004.14974:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.14974:p1:c0",
+        "corpus:1904.12211:c3",
+        "corpus:1902.10197:c18",
+        "corpus:1806.06478:c17",
+        "corpus:1901.09590:c1"
+      ],
+      "scores": {
+        "recall_at_5": 0.5,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.6131,
+        "page_recall_at_5": 0.5,
+        "latency_ms": 530.9397
+      }
+    },
+    {
+      "item_id": "q-1909.06146-1",
+      "question_id": "q-1909.06146-1",
+      "paper_id": "1909.06146",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "What accuracy does BioBERT achieve on PubMedQA compared to human performance?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1909.06146:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1909.06146:p5:c0",
+        "2004.04906:p6:c0",
+        "2201.11903:p6:c0",
+        "1908.08345:p6:c0",
+        "1810.04805:p7:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 30.2585
+      }
+    },
+    {
+      "item_id": "q-1909.06146-1",
+      "question_id": "q-1909.06146-1",
+      "paper_id": "1909.06146",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "What accuracy does BioBERT achieve on PubMedQA compared to human performance?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1909.06146:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1909.06146:p5:c0",
+        "corpus:1905.12665:c14",
+        "corpus:1802.04868:c14",
+        "corpus:1810.12582:c6",
+        "1909.06146:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 0.8826
+      }
+    },
+    {
+      "item_id": "q-1909.06146-1",
+      "question_id": "q-1909.06146-1",
+      "paper_id": "1909.06146",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "What accuracy does BioBERT achieve on PubMedQA compared to human performance?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1909.06146:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1909.06146:p5:c0",
+        "2004.04906:p6:c0",
+        "1909.06146:p1:c0",
+        "corpus:1904.12211:c1",
+        "1908.08345:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 31.1787
+      }
+    },
+    {
+      "item_id": "q-1909.06146-1",
+      "question_id": "q-1909.06146-1",
+      "paper_id": "1909.06146",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "What accuracy does BioBERT achieve on PubMedQA compared to human performance?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1909.06146:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1909.06146:p5:c0",
+        "2004.04906:p6:c0",
+        "1909.06146:p1:c0",
+        "corpus:1905.12665:c14",
+        "corpus:1904.12211:c1"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 467.5241
+      }
+    },
+    {
+      "item_id": "q-1909.06146-1",
+      "question_id": "q-1909.06146-1",
+      "paper_id": "1909.06146",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "What accuracy does BioBERT achieve on PubMedQA compared to human performance?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1909.06146:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1909.06146:p5:c0",
+        "2004.04906:p6:c0",
+        "1909.06146:p1:c0",
+        "2010.11929:p5:c0",
+        "1810.04805:p4:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 467.6322
+      }
+    },
+    {
+      "item_id": "q-1909.06146-1",
+      "question_id": "q-1909.06146-1",
+      "paper_id": "1909.06146",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "What accuracy does BioBERT achieve on PubMedQA compared to human performance?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1909.06146:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1909.06146:p5:c0",
+        "2004.04906:p6:c0",
+        "1909.06146:p1:c0",
+        "corpus:1905.12665:c14",
+        "corpus:1904.12211:c1"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 472.6159
+      }
+    },
+    {
+      "item_id": "q-2010.11929-1",
+      "question_id": "q-2010.11929-1",
+      "paper_id": "2010.11929",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "What top-1 ImageNet accuracy did ViT-Huge achieve after JFT-300M pre-training?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2010.11929:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2010.11929:p5:c0",
+        "2010.11929:p1:c0",
+        "1706.03762:p8:c0",
+        "1810.04805:p7:c0",
+        "1908.08345:p3:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 32.3007
+      }
+    },
+    {
+      "item_id": "q-2010.11929-1",
+      "question_id": "q-2010.11929-1",
+      "paper_id": "2010.11929",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "What top-1 ImageNet accuracy did ViT-Huge achieve after JFT-300M pre-training?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2010.11929:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2010.11929:p5:c0",
+        "2004.04906:p6:c0",
+        "corpus:1806.06478:c9",
+        "2010.11929:p1:c0",
+        "2005.11401:p3:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 0.8171
+      }
+    },
+    {
+      "item_id": "q-2010.11929-1",
+      "question_id": "q-2010.11929-1",
+      "paper_id": "2010.11929",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "What top-1 ImageNet accuracy did ViT-Huge achieve after JFT-300M pre-training?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2010.11929:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2010.11929:p5:c0",
+        "2010.11929:p1:c0",
+        "2004.04906:p6:c0",
+        "1909.06146:p5:c0",
+        "2005.11401:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 33.1571
+      }
+    },
+    {
+      "item_id": "q-2010.11929-1",
+      "question_id": "q-2010.11929-1",
+      "paper_id": "2010.11929",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "What top-1 ImageNet accuracy did ViT-Huge achieve after JFT-300M pre-training?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2010.11929:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2010.11929:p5:c0",
+        "2010.11929:p1:c0",
+        "corpus:1806.06478:c21",
+        "corpus:1806.06478:c20",
+        "corpus:1808.03752:c27"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 658.4268
+      }
+    },
+    {
+      "item_id": "q-2010.11929-1",
+      "question_id": "q-2010.11929-1",
+      "paper_id": "2010.11929",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "What top-1 ImageNet accuracy did ViT-Huge achieve after JFT-300M pre-training?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2010.11929:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2010.11929:p5:c0",
+        "2010.11929:p1:c0",
+        "1909.06146:p5:c0",
+        "corpus:1806.06478:c21",
+        "corpus:1806.06478:c20"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 658.5163
+      }
+    },
+    {
+      "item_id": "q-2010.11929-1",
+      "question_id": "q-2010.11929-1",
+      "paper_id": "2010.11929",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "What top-1 ImageNet accuracy did ViT-Huge achieve after JFT-300M pre-training?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2010.11929:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2010.11929:p5:c0",
+        "2010.11929:p1:c0",
+        "corpus:1806.06478:c21",
+        "corpus:1806.06478:c20",
+        "corpus:1808.03752:c27"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 661.8683
+      }
+    },
+    {
+      "item_id": "q-2104.08663-1",
+      "question_id": "q-2104.08663-1",
+      "paper_id": "2104.08663",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "What data augmentation does unsupervised SimCSE use and what STS correlation does it reach?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2104.08663:p1:c0",
+        "2104.08663:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2104.08663:p5:c0",
+        "2104.08663:p1:c0",
+        "corpus:1802.04868:c2",
+        "corpus:1905.12665:c13",
+        "corpus:1905.10702:c26"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 29.7508
+      }
+    },
+    {
+      "item_id": "q-2104.08663-1",
+      "question_id": "q-2104.08663-1",
+      "paper_id": "2104.08663",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "What data augmentation does unsupervised SimCSE use and what STS correlation does it reach?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2104.08663:p1:c0",
+        "2104.08663:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2104.08663:p5:c0",
+        "2104.08663:p1:c0",
+        "corpus:1802.04868:c14",
+        "corpus:1806.06478:c13",
+        "corpus:1802.04868:c1"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 0.8635
+      }
+    },
+    {
+      "item_id": "q-2104.08663-1",
+      "question_id": "q-2104.08663-1",
+      "paper_id": "2104.08663",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "What data augmentation does unsupervised SimCSE use and what STS correlation does it reach?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2104.08663:p1:c0",
+        "2104.08663:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2104.08663:p5:c0",
+        "2104.08663:p1:c0",
+        "corpus:1905.10702:c12",
+        "corpus:1802.04868:c6",
+        "corpus:1902.10197:c14"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 30.6514
+      }
+    },
+    {
+      "item_id": "q-2104.08663-1",
+      "question_id": "q-2104.08663-1",
+      "paper_id": "2104.08663",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "What data augmentation does unsupervised SimCSE use and what STS correlation does it reach?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2104.08663:p1:c0",
+        "2104.08663:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2104.08663:p5:c0",
+        "2104.08663:p1:c0",
+        "corpus:1901.09590:c19",
+        "2201.11903:p1:c0",
+        "corpus:1806.06478:c14"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 658.7829
+      }
+    },
+    {
+      "item_id": "q-2104.08663-1",
+      "question_id": "q-2104.08663-1",
+      "paper_id": "2104.08663",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "What data augmentation does unsupervised SimCSE use and what STS correlation does it reach?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2104.08663:p1:c0",
+        "2104.08663:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2104.08663:p5:c0",
+        "2104.08663:p1:c0",
+        "corpus:1901.09590:c19",
+        "2201.11903:p1:c0",
+        "corpus:1806.06478:c14"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 658.8697
+      }
+    },
+    {
+      "item_id": "q-2104.08663-1",
+      "question_id": "q-2104.08663-1",
+      "paper_id": "2104.08663",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "What data augmentation does unsupervised SimCSE use and what STS correlation does it reach?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2104.08663:p1:c0",
+        "2104.08663:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2104.08663:p5:c0",
+        "2104.08663:p1:c0",
+        "corpus:1901.09590:c19",
+        "2201.11903:p1:c0",
+        "corpus:1806.06478:c14"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 662.5669
+      }
+    },
+    {
+      "item_id": "q-2201.11903-1",
+      "question_id": "q-2201.11903-1",
+      "paper_id": "2201.11903",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "How does Contriever train dense retrieval without labeled pairs?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2201.11903:p1:c0",
+        "2201.11903:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2201.11903:p1:c0",
+        "2004.04906:p1:c0",
+        "2005.11401:p1:c0",
+        "corpus:1905.10702:c24",
+        "2104.08663:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 0.5,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.6131,
+        "page_recall_at_5": 0.5,
+        "latency_ms": 31.9399
+      }
+    },
+    {
+      "item_id": "q-2201.11903-1",
+      "question_id": "q-2201.11903-1",
+      "paper_id": "2201.11903",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "How does Contriever train dense retrieval without labeled pairs?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2201.11903:p1:c0",
+        "2201.11903:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2201.11903:p1:c0",
+        "2004.04906:p1:c0",
+        "2201.11903:p6:c0",
+        "2005.11401:p1:c0",
+        "corpus:1902.10197:c14"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.9197,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 0.6794
+      }
+    },
+    {
+      "item_id": "q-2201.11903-1",
+      "question_id": "q-2201.11903-1",
+      "paper_id": "2201.11903",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "How does Contriever train dense retrieval without labeled pairs?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2201.11903:p1:c0",
+        "2201.11903:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2201.11903:p1:c0",
+        "2004.04906:p1:c0",
+        "2005.11401:p1:c0",
+        "2201.11903:p6:c0",
+        "2004.04906:p6:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.8772,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 32.6614
+      }
+    },
+    {
+      "item_id": "q-2201.11903-1",
+      "question_id": "q-2201.11903-1",
+      "paper_id": "2201.11903",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "How does Contriever train dense retrieval without labeled pairs?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2201.11903:p1:c0",
+        "2201.11903:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2201.11903:p1:c0",
+        "2004.04906:p1:c0",
+        "2201.11903:p6:c0",
+        "1810.04805:p1:c0",
+        "2212.10496:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.9197,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 525.6791
+      }
+    },
+    {
+      "item_id": "q-2201.11903-1",
+      "question_id": "q-2201.11903-1",
+      "paper_id": "2201.11903",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "How does Contriever train dense retrieval without labeled pairs?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2201.11903:p1:c0",
+        "2201.11903:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2201.11903:p1:c0",
+        "2201.11903:p6:c0",
+        "2004.04906:p1:c0",
+        "1810.04805:p1:c0",
+        "2212.10496:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 525.7554
+      }
+    },
+    {
+      "item_id": "q-2201.11903-1",
+      "question_id": "q-2201.11903-1",
+      "paper_id": "2201.11903",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "How does Contriever train dense retrieval without labeled pairs?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2201.11903:p1:c0",
+        "2201.11903:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2201.11903:p1:c0",
+        "2004.04906:p1:c0",
+        "2201.11903:p6:c0",
+        "1810.04805:p1:c0",
+        "2212.10496:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.9197,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 529.114
+      }
+    },
+    {
+      "item_id": "q-2203.15556-1",
+      "question_id": "q-2203.15556-1",
+      "paper_id": "2203.15556",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "What parameter and token counts did Chinchilla use for compute-optimal training?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2203.15556:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2203.15556:p1:c0",
+        "2005.11401:p1:c0",
+        "2305.14314:p1:c0",
+        "corpus:1802.04868:c2",
+        "corpus:1905.10702:c23"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 41.3146
+      }
+    },
+    {
+      "item_id": "q-2203.15556-1",
+      "question_id": "q-2203.15556-1",
+      "paper_id": "2203.15556",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "What parameter and token counts did Chinchilla use for compute-optimal training?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2203.15556:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2203.15556:p1:c0",
+        "corpus:1802.04868:c6",
+        "2005.11401:p3:c0",
+        "1706.03762:p4:c0",
+        "2004.12832:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 1.0835
+      }
+    },
+    {
+      "item_id": "q-2203.15556-1",
+      "question_id": "q-2203.15556-1",
+      "paper_id": "2203.15556",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "What parameter and token counts did Chinchilla use for compute-optimal training?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2203.15556:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2203.15556:p1:c0",
+        "2005.11401:p3:c0",
+        "corpus:1905.10702:c23",
+        "corpus:1802.04868:c6",
+        "1706.03762:p4:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 42.438
+      }
+    },
+    {
+      "item_id": "q-2203.15556-1",
+      "question_id": "q-2203.15556-1",
+      "paper_id": "2203.15556",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "What parameter and token counts did Chinchilla use for compute-optimal training?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2203.15556:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2203.15556:p1:c0",
+        "corpus:1806.06478:c20",
+        "corpus:1905.10702:c22",
+        "corpus:1905.10702:c23",
+        "corpus:1806.06478:c26"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 514.3254
+      }
+    },
+    {
+      "item_id": "q-2203.15556-1",
+      "question_id": "q-2203.15556-1",
+      "paper_id": "2203.15556",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "What parameter and token counts did Chinchilla use for compute-optimal training?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2203.15556:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2203.15556:p1:c0",
+        "corpus:1806.06478:c20",
+        "corpus:1905.10702:c22",
+        "corpus:1905.10702:c23",
+        "corpus:1806.06478:c26"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 514.4127
+      }
+    },
+    {
+      "item_id": "q-2203.15556-1",
+      "question_id": "q-2203.15556-1",
+      "paper_id": "2203.15556",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "What parameter and token counts did Chinchilla use for compute-optimal training?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2203.15556:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2203.15556:p1:c0",
+        "corpus:1806.06478:c20",
+        "corpus:1905.10702:c22",
+        "corpus:1905.10702:c23",
+        "corpus:1806.06478:c26"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 518.1162
+      }
+    },
+    {
+      "item_id": "q-2212.10496-1",
+      "question_id": "q-2212.10496-1",
+      "paper_id": "2212.10496",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "How does HyDE perform zero-shot dense retrieval?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2212.10496:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2212.10496:p1:c0",
+        "2004.04906:p1:c0",
+        "2201.11903:p6:c0",
+        "2201.11903:p1:c0",
+        "corpus:1806.06478:c25"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 40.7044
+      }
+    },
+    {
+      "item_id": "q-2212.10496-1",
+      "question_id": "q-2212.10496-1",
+      "paper_id": "2212.10496",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "How does HyDE perform zero-shot dense retrieval?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2212.10496:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2201.11903:p6:c0",
+        "2212.10496:p1:c0",
+        "2004.04906:p1:c0",
+        "2005.11401:p1:c0",
+        "corpus:1806.06478:c25"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 0.5,
+        "ndcg_at_5": 0.6309,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 1.0716
+      }
+    },
+    {
+      "item_id": "q-2212.10496-1",
+      "question_id": "q-2212.10496-1",
+      "paper_id": "2212.10496",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "How does HyDE perform zero-shot dense retrieval?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2212.10496:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2212.10496:p1:c0",
+        "2201.11903:p6:c0",
+        "2004.04906:p1:c0",
+        "2005.11401:p1:c0",
+        "corpus:1806.06478:c25"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 41.8321
+      }
+    },
+    {
+      "item_id": "q-2212.10496-1",
+      "question_id": "q-2212.10496-1",
+      "paper_id": "2212.10496",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "How does HyDE perform zero-shot dense retrieval?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2212.10496:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2212.10496:p1:c0",
+        "2201.11903:p1:c0",
+        "corpus:1806.06478:c23",
+        "corpus:1806.06478:c2",
+        "corpus:1806.06478:c18"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 635.6739
+      }
+    },
+    {
+      "item_id": "q-2212.10496-1",
+      "question_id": "q-2212.10496-1",
+      "paper_id": "2212.10496",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "How does HyDE perform zero-shot dense retrieval?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2212.10496:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2212.10496:p1:c0",
+        "2201.11903:p1:c0",
+        "corpus:1806.06478:c23",
+        "corpus:1806.06478:c2",
+        "corpus:1806.06478:c18"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 635.7611
+      }
+    },
+    {
+      "item_id": "q-2212.10496-1",
+      "question_id": "q-2212.10496-1",
+      "paper_id": "2212.10496",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "How does HyDE perform zero-shot dense retrieval?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2212.10496:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2212.10496:p1:c0",
+        "2201.11903:p1:c0",
+        "corpus:1806.06478:c23",
+        "corpus:1806.06478:c2",
+        "corpus:1806.06478:c18"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 638.9915
+      }
+    },
+    {
+      "item_id": "q-2305.14314-1",
+      "question_id": "q-2305.14314-1",
+      "paper_id": "2305.14314",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "What quantization type enables QLoRA 65B fine-tuning on one 48GB GPU?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2305.14314:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2305.14314:p1:c0",
+        "2203.15556:p1:c0",
+        "corpus:1808.03752:c13",
+        "1909.06146:p5:c0",
+        "2005.11401:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 31.3026
+      }
+    },
+    {
+      "item_id": "q-2305.14314-1",
+      "question_id": "q-2305.14314-1",
+      "paper_id": "2305.14314",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "What quantization type enables QLoRA 65B fine-tuning on one 48GB GPU?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2305.14314:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2305.14314:p1:c0",
+        "1909.06146:p5:c0",
+        "2005.11401:p1:c0",
+        "2004.12832:p1:c0",
+        "corpus:1901.09590:c8"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 1.2014
+      }
+    },
+    {
+      "item_id": "q-2305.14314-1",
+      "question_id": "q-2305.14314-1",
+      "paper_id": "2305.14314",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "What quantization type enables QLoRA 65B fine-tuning on one 48GB GPU?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2305.14314:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2305.14314:p1:c0",
+        "1909.06146:p5:c0",
+        "2005.11401:p1:c0",
+        "2004.12832:p1:c0",
+        "2203.15556:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 32.5573
+      }
+    },
+    {
+      "item_id": "q-2305.14314-1",
+      "question_id": "q-2305.14314-1",
+      "paper_id": "2305.14314",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "What quantization type enables QLoRA 65B fine-tuning on one 48GB GPU?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2305.14314:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2305.14314:p1:c0",
+        "2005.11401:p1:c0",
+        "corpus:1802.04868:c2",
+        "corpus:1905.12665:c22",
+        "corpus:1902.10197:c17"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 527.1732
+      }
+    },
+    {
+      "item_id": "q-2305.14314-1",
+      "question_id": "q-2305.14314-1",
+      "paper_id": "2305.14314",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "What quantization type enables QLoRA 65B fine-tuning on one 48GB GPU?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2305.14314:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2305.14314:p1:c0",
+        "1909.06146:p5:c0",
+        "1706.03762:p8:c0",
+        "2005.11401:p1:c0",
+        "1706.03762:p4:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 527.2691
+      }
+    },
+    {
+      "item_id": "q-2305.14314-1",
+      "question_id": "q-2305.14314-1",
+      "paper_id": "2305.14314",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "What quantization type enables QLoRA 65B fine-tuning on one 48GB GPU?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2305.14314:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2305.14314:p1:c0",
+        "2005.11401:p1:c0",
+        "corpus:1802.04868:c2",
+        "corpus:1905.12665:c22",
+        "corpus:1902.10197:c17"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 530.8022
+      }
+    },
+    {
+      "item_id": "q-2310.11511-1",
+      "question_id": "q-2310.11511-1",
+      "paper_id": "2310.11511",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "How does Self-RAG critique retrieved passages and generations?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2310.11511:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2310.11511:p1:c0",
+        "2004.04906:p1:c0",
+        "2005.11401:p3:c0",
+        "2404.16130:p1:c0",
+        "2005.11401:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 31.1193
+      }
+    },
+    {
+      "item_id": "q-2310.11511-1",
+      "question_id": "q-2310.11511-1",
+      "paper_id": "2310.11511",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "How does Self-RAG critique retrieved passages and generations?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2310.11511:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2310.11511:p1:c0",
+        "2005.11401:p3:c0",
+        "corpus:1902.10197:c14",
+        "2004.04906:p3:c0",
+        "2005.11401:p6:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 0.7663
+      }
+    },
+    {
+      "item_id": "q-2310.11511-1",
+      "question_id": "q-2310.11511-1",
+      "paper_id": "2310.11511",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "How does Self-RAG critique retrieved passages and generations?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2310.11511:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2310.11511:p1:c0",
+        "2005.11401:p3:c0",
+        "corpus:1902.10197:c14",
+        "2005.11401:p1:c0",
+        "2005.11401:p6:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 31.9262
+      }
+    },
+    {
+      "item_id": "q-2310.11511-1",
+      "question_id": "q-2310.11511-1",
+      "paper_id": "2310.11511",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "How does Self-RAG critique retrieved passages and generations?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2310.11511:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2310.11511:p1:c0",
+        "2005.11401:p3:c0",
+        "2005.11401:p1:c0",
+        "2004.04906:p1:c0",
+        "2004.04906:p6:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 543.2914
+      }
+    },
+    {
+      "item_id": "q-2310.11511-1",
+      "question_id": "q-2310.11511-1",
+      "paper_id": "2310.11511",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "How does Self-RAG critique retrieved passages and generations?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2310.11511:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2310.11511:p1:c0",
+        "2005.11401:p3:c0",
+        "2005.11401:p1:c0",
+        "2404.16130:p1:c0",
+        "2005.11401:p6:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 543.3957
+      }
+    },
+    {
+      "item_id": "q-2310.11511-1",
+      "question_id": "q-2310.11511-1",
+      "paper_id": "2310.11511",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "How does Self-RAG critique retrieved passages and generations?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2310.11511:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2310.11511:p1:c0",
+        "2005.11401:p3:c0",
+        "2005.11401:p1:c0",
+        "2004.04906:p1:c0",
+        "2004.04906:p6:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 546.7798
+      }
+    },
+    {
+      "item_id": "q-2404.16130-1",
+      "question_id": "q-2404.16130-1",
+      "paper_id": "2404.16130",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "How does GraphRAG answer global sensemaking questions?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "2404.16130:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2404.16130:p1:c0",
+        "2005.11401:p6:c0",
+        "2005.11401:p1:c0",
+        "2004.04906:p1:c0",
+        "corpus:1810.12582:c21"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 41.7985
+      }
+    },
+    {
+      "item_id": "q-2404.16130-1",
+      "question_id": "q-2404.16130-1",
+      "paper_id": "2404.16130",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "How does GraphRAG answer global sensemaking questions?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "2404.16130:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2404.16130:p1:c0",
+        "corpus:1902.10197:c14",
+        "2004.04906:p6:c0",
+        "2004.04906:p3:c0",
+        "2005.11401:p6:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 0.5338
+      }
+    },
+    {
+      "item_id": "q-2404.16130-1",
+      "question_id": "q-2404.16130-1",
+      "paper_id": "2404.16130",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "How does GraphRAG answer global sensemaking questions?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "2404.16130:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2404.16130:p1:c0",
+        "2005.11401:p6:c0",
+        "corpus:1905.12665:c8",
+        "corpus:1902.10197:c14",
+        "2005.11401:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 42.3724
+      }
+    },
+    {
+      "item_id": "q-2404.16130-1",
+      "question_id": "q-2404.16130-1",
+      "paper_id": "2404.16130",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "How does GraphRAG answer global sensemaking questions?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "2404.16130:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2404.16130:p1:c0",
+        "2005.11401:p6:c0",
+        "corpus:1905.12665:c6",
+        "corpus:1905.12665:c8",
+        "corpus:1811.00147:c3"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 635.1636
+      }
+    },
+    {
+      "item_id": "q-2404.16130-1",
+      "question_id": "q-2404.16130-1",
+      "paper_id": "2404.16130",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "How does GraphRAG answer global sensemaking questions?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "2404.16130:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2404.16130:p1:c0",
+        "2005.11401:p6:c0",
+        "corpus:1905.12665:c6",
+        "corpus:1905.12665:c8",
+        "corpus:1811.00147:c3"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 635.2673
+      }
+    },
+    {
+      "item_id": "q-2404.16130-1",
+      "question_id": "q-2404.16130-1",
+      "paper_id": "2404.16130",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "How does GraphRAG answer global sensemaking questions?",
+      "gold_query_type": "factual",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "2404.16130:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2404.16130:p1:c0",
+        "2005.11401:p6:c0",
+        "corpus:1905.12665:c6",
+        "corpus:1905.12665:c8",
+        "corpus:1811.00147:c3"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 639.1732
+      }
+    },
+    {
+      "item_id": "q-comp-1",
+      "question_id": "q-comp-1",
+      "paper_id": "1908.08345",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "Compare SciBERT versus BERT-Base on scientific named entity recognition and relation classification.",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "1810.04805:p4:c0",
+        "1908.08345:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1908.08345:p6:c0",
+        "1908.08345:p1:c0",
+        "1909.06146:p5:c0",
+        "1908.08345:p3:c0",
+        "2004.14974:p6:c0"
+      ],
+      "scores": {
+        "recall_at_5": 0.5,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.6131,
+        "page_recall_at_5": 0.5,
+        "latency_ms": 32.0358
+      }
+    },
+    {
+      "item_id": "q-comp-1",
+      "question_id": "q-comp-1",
+      "paper_id": "1908.08345",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "Compare SciBERT versus BERT-Base on scientific named entity recognition and relation classification.",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "1810.04805:p4:c0",
+        "1908.08345:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1908.08345:p6:c0",
+        "1908.08345:p1:c0",
+        "2104.08663:p5:c0",
+        "2004.04906:p3:c0",
+        "1908.08345:p3:c0"
+      ],
+      "scores": {
+        "recall_at_5": 0.5,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.6131,
+        "page_recall_at_5": 0.5,
+        "latency_ms": 1.0589
+      }
+    },
+    {
+      "item_id": "q-comp-1",
+      "question_id": "q-comp-1",
+      "paper_id": "1908.08345",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "Compare SciBERT versus BERT-Base on scientific named entity recognition and relation classification.",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "1810.04805:p4:c0",
+        "1908.08345:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1908.08345:p6:c0",
+        "1908.08345:p1:c0",
+        "1908.08345:p3:c0",
+        "2201.11903:p6:c0",
+        "2004.14974:p6:c0"
+      ],
+      "scores": {
+        "recall_at_5": 0.5,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.6131,
+        "page_recall_at_5": 0.5,
+        "latency_ms": 33.1289
+      }
+    },
+    {
+      "item_id": "q-comp-1",
+      "question_id": "q-comp-1",
+      "paper_id": "1908.08345",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "Compare SciBERT versus BERT-Base on scientific named entity recognition and relation classification.",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "1810.04805:p4:c0",
+        "1908.08345:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1908.08345:p6:c0",
+        "1908.08345:p1:c0",
+        "2104.08663:p5:c0",
+        "1908.08345:p3:c0",
+        "2004.12832:p5:c0"
+      ],
+      "scores": {
+        "recall_at_5": 0.5,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.6131,
+        "page_recall_at_5": 0.5,
+        "latency_ms": 477.9035
+      }
+    },
+    {
+      "item_id": "q-comp-1",
+      "question_id": "q-comp-1",
+      "paper_id": "1908.08345",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "Compare SciBERT versus BERT-Base on scientific named entity recognition and relation classification.",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "1810.04805:p4:c0",
+        "1908.08345:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1908.08345:p6:c0",
+        "1908.08345:p1:c0",
+        "1908.08345:p3:c0",
+        "1810.04805:p4:c0",
+        "2004.04906:p3:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.8772,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 478.033
+      }
+    },
+    {
+      "item_id": "q-comp-1",
+      "question_id": "q-comp-1",
+      "paper_id": "1908.08345",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "Compare SciBERT versus BERT-Base on scientific named entity recognition and relation classification.",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "1810.04805:p4:c0",
+        "1908.08345:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1908.08345:p6:c0",
+        "1908.08345:p1:c0",
+        "1908.08345:p3:c0",
+        "2104.08663:p5:c0",
+        "2004.12832:p5:c0"
+      ],
+      "scores": {
+        "recall_at_5": 0.5,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.6131,
+        "page_recall_at_5": 0.5,
+        "latency_ms": 481.7169
+      }
+    },
+    {
+      "item_id": "q-comp-2",
+      "question_id": "q-comp-2",
+      "paper_id": "2004.04906",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "How does DPR compare against BM25 for open-domain passage retrieval?",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "2004.04906:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.04906:p6:c0",
+        "2004.04906:p1:c0",
+        "2005.11401:p1:c0",
+        "2201.11903:p6:c0",
+        "2004.04906:p3:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 31.6059
+      }
+    },
+    {
+      "item_id": "q-comp-2",
+      "question_id": "q-comp-2",
+      "paper_id": "2004.04906",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "How does DPR compare against BM25 for open-domain passage retrieval?",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "2004.04906:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.04906:p6:c0",
+        "2004.04906:p1:c0",
+        "2201.11903:p6:c0",
+        "2005.11401:p1:c0",
+        "2004.04906:p3:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 0.7514
+      }
+    },
+    {
+      "item_id": "q-comp-2",
+      "question_id": "q-comp-2",
+      "paper_id": "2004.04906",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "How does DPR compare against BM25 for open-domain passage retrieval?",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "2004.04906:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.04906:p6:c0",
+        "2004.04906:p1:c0",
+        "2005.11401:p1:c0",
+        "2201.11903:p6:c0",
+        "2004.04906:p3:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 32.4266
+      }
+    },
+    {
+      "item_id": "q-comp-2",
+      "question_id": "q-comp-2",
+      "paper_id": "2004.04906",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "How does DPR compare against BM25 for open-domain passage retrieval?",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "2004.04906:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.04906:p6:c0",
+        "2201.11903:p6:c0",
+        "2004.04906:p1:c0",
+        "2004.04906:p3:c0",
+        "2005.11401:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 549.0823
+      }
+    },
+    {
+      "item_id": "q-comp-2",
+      "question_id": "q-comp-2",
+      "paper_id": "2004.04906",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "How does DPR compare against BM25 for open-domain passage retrieval?",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "2004.04906:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.04906:p6:c0",
+        "2004.04906:p1:c0",
+        "2004.04906:p3:c0",
+        "2005.11401:p1:c0",
+        "2201.11903:p6:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 549.2085
+      }
+    },
+    {
+      "item_id": "q-comp-2",
+      "question_id": "q-comp-2",
+      "paper_id": "2004.04906",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "How does DPR compare against BM25 for open-domain passage retrieval?",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "2004.04906:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.04906:p6:c0",
+        "2004.04906:p1:c0",
+        "2201.11903:p6:c0",
+        "2004.04906:p3:c0",
+        "2005.11401:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 552.3846
+      }
+    },
+    {
+      "item_id": "q-comp-3",
+      "question_id": "q-comp-3",
+      "paper_id": "2004.12832",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "Compare ColBERT late interaction versus BERT cross-encoder re-ranking in latency and FLOPs.",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "2004.12832:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.12832:p5:c0",
+        "2004.12832:p1:c0",
+        "1908.08345:p6:c0",
+        "1909.06146:p5:c0",
+        "corpus:1806.06478:c19"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 29.5499
+      }
+    },
+    {
+      "item_id": "q-comp-3",
+      "question_id": "q-comp-3",
+      "paper_id": "2004.12832",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "Compare ColBERT late interaction versus BERT cross-encoder re-ranking in latency and FLOPs.",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "2004.12832:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.12832:p5:c0",
+        "2004.12832:p1:c0",
+        "2004.04906:p3:c0",
+        "corpus:1806.06478:c25",
+        "1810.04805:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 0.9528
+      }
+    },
+    {
+      "item_id": "q-comp-3",
+      "question_id": "q-comp-3",
+      "paper_id": "2004.12832",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "Compare ColBERT late interaction versus BERT cross-encoder re-ranking in latency and FLOPs.",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "2004.12832:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.12832:p5:c0",
+        "2004.12832:p1:c0",
+        "1810.04805:p1:c0",
+        "1908.08345:p6:c0",
+        "2004.04906:p3:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 30.5373
+      }
+    },
+    {
+      "item_id": "q-comp-3",
+      "question_id": "q-comp-3",
+      "paper_id": "2004.12832",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "Compare ColBERT late interaction versus BERT cross-encoder re-ranking in latency and FLOPs.",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "2004.12832:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.12832:p5:c0",
+        "2004.12832:p1:c0",
+        "2104.08663:p5:c0",
+        "2004.04906:p3:c0",
+        "corpus:1905.10702:c22"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 593.4042
+      }
+    },
+    {
+      "item_id": "q-comp-3",
+      "question_id": "q-comp-3",
+      "paper_id": "2004.12832",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "Compare ColBERT late interaction versus BERT cross-encoder re-ranking in latency and FLOPs.",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "2004.12832:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.12832:p5:c0",
+        "2004.12832:p1:c0",
+        "2004.04906:p3:c0",
+        "1810.04805:p4:c0",
+        "1810.04805:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 593.4945
+      }
+    },
+    {
+      "item_id": "q-comp-3",
+      "question_id": "q-comp-3",
+      "paper_id": "2004.12832",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "Compare ColBERT late interaction versus BERT cross-encoder re-ranking in latency and FLOPs.",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "2004.12832:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.12832:p5:c0",
+        "2004.12832:p1:c0",
+        "2104.08663:p5:c0",
+        "2004.04906:p3:c0",
+        "corpus:1905.10702:c22"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 597.006
+      }
+    },
+    {
+      "item_id": "q-comp-4",
+      "question_id": "q-comp-4",
+      "paper_id": "2203.15556",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "Compare Chinchilla (70B) versus Gopher (280B) for compute-optimal training.",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "2203.15556:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2203.15556:p1:c0",
+        "2010.11929:p5:c0",
+        "2305.14314:p1:c0",
+        "2004.12832:p5:c0",
+        "2005.11401:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 33.5966
+      }
+    },
+    {
+      "item_id": "q-comp-4",
+      "question_id": "q-comp-4",
+      "paper_id": "2203.15556",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "Compare Chinchilla (70B) versus Gopher (280B) for compute-optimal training.",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "2203.15556:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2203.15556:p1:c0",
+        "corpus:1806.06478:c25",
+        "corpus:1806.06478:c17",
+        "corpus:1905.10702:c21",
+        "corpus:1808.03752:c28"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 0.6852
+      }
+    },
+    {
+      "item_id": "q-comp-4",
+      "question_id": "q-comp-4",
+      "paper_id": "2203.15556",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "Compare Chinchilla (70B) versus Gopher (280B) for compute-optimal training.",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "2203.15556:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2203.15556:p1:c0",
+        "corpus:1808.03752:c28",
+        "corpus:1905.10702:c22",
+        "2010.11929:p5:c0",
+        "corpus:1806.06478:c25"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 34.3205
+      }
+    },
+    {
+      "item_id": "q-comp-4",
+      "question_id": "q-comp-4",
+      "paper_id": "2203.15556",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "Compare Chinchilla (70B) versus Gopher (280B) for compute-optimal training.",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "2203.15556:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2203.15556:p1:c0",
+        "corpus:1806.06478:c20",
+        "corpus:1905.10702:c23",
+        "corpus:1806.06478:c16",
+        "corpus:1806.06478:c21"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 557.4066
+      }
+    },
+    {
+      "item_id": "q-comp-4",
+      "question_id": "q-comp-4",
+      "paper_id": "2203.15556",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "Compare Chinchilla (70B) versus Gopher (280B) for compute-optimal training.",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "2203.15556:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2203.15556:p1:c0",
+        "corpus:1806.06478:c20",
+        "corpus:1905.10702:c23",
+        "corpus:1806.06478:c16",
+        "corpus:1806.06478:c21"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 557.4941
+      }
+    },
+    {
+      "item_id": "q-comp-4",
+      "question_id": "q-comp-4",
+      "paper_id": "2203.15556",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "Compare Chinchilla (70B) versus Gopher (280B) for compute-optimal training.",
+      "gold_query_type": "comparative",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "2203.15556:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2203.15556:p1:c0",
+        "corpus:1806.06478:c20",
+        "corpus:1905.10702:c23",
+        "corpus:1806.06478:c16",
+        "corpus:1806.06478:c21"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 561.1078
+      }
+    },
+    {
+      "item_id": "q-them-1",
+      "question_id": "q-them-1",
+      "paper_id": "2005.11401",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "What are the main themes across all papers connecting dense retrieval and language generation?",
+      "gold_query_type": "thematic",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "2004.04906:p1:c0",
+        "2005.11401:p1:c0",
+        "2201.11903:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2005.11401:p1:c0",
+        "2004.04906:p1:c0",
+        "corpus:1806.06478:c10",
+        "2201.11903:p1:c0",
+        "corpus:1808.03752:c18"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.9675,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 30.9362
+      }
+    },
+    {
+      "item_id": "q-them-1",
+      "question_id": "q-them-1",
+      "paper_id": "2005.11401",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "What are the main themes across all papers connecting dense retrieval and language generation?",
+      "gold_query_type": "thematic",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "2004.04906:p1:c0",
+        "2005.11401:p1:c0",
+        "2201.11903:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2005.11401:p1:c0",
+        "2004.04906:p1:c0",
+        "2201.11903:p6:c0",
+        "corpus:1904.12211:c12",
+        "corpus:1903.03772:c17"
+      ],
+      "scores": {
+        "recall_at_5": 0.6667,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.7654,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 0.9031
+      }
+    },
+    {
+      "item_id": "q-them-1",
+      "question_id": "q-them-1",
+      "paper_id": "2005.11401",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "What are the main themes across all papers connecting dense retrieval and language generation?",
+      "gold_query_type": "thematic",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "2004.04906:p1:c0",
+        "2005.11401:p1:c0",
+        "2201.11903:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2005.11401:p1:c0",
+        "2004.04906:p1:c0",
+        "2201.11903:p6:c0",
+        "2201.11903:p1:c0",
+        "2004.04906:p6:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.9675,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 31.8755
+      }
+    },
+    {
+      "item_id": "q-them-1",
+      "question_id": "q-them-1",
+      "paper_id": "2005.11401",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "What are the main themes across all papers connecting dense retrieval and language generation?",
+      "gold_query_type": "thematic",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "2004.04906:p1:c0",
+        "2005.11401:p1:c0",
+        "2201.11903:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "corpus:1811.00147:c20",
+        "2005.11401:p1:c0",
+        "2004.04906:p1:c0",
+        "2212.10496:p1:c0",
+        "corpus:1904.12211:c4"
+      ],
+      "scores": {
+        "recall_at_5": 0.6667,
+        "mrr": 0.5,
+        "ndcg_at_5": 0.5307,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 552.2855
+      }
+    },
+    {
+      "item_id": "q-them-1",
+      "question_id": "q-them-1",
+      "paper_id": "2005.11401",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "What are the main themes across all papers connecting dense retrieval and language generation?",
+      "gold_query_type": "thematic",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "2004.04906:p1:c0",
+        "2005.11401:p1:c0",
+        "2201.11903:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2005.11401:p1:c0",
+        "corpus:1811.00147:c20",
+        "2004.04906:p1:c0",
+        "2212.10496:p1:c0",
+        "corpus:1904.12211:c4"
+      ],
+      "scores": {
+        "recall_at_5": 0.6667,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.7039,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 552.3768
+      }
+    },
+    {
+      "item_id": "q-them-1",
+      "question_id": "q-them-1",
+      "paper_id": "2005.11401",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "What are the main themes across all papers connecting dense retrieval and language generation?",
+      "gold_query_type": "thematic",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "2004.04906:p1:c0",
+        "2005.11401:p1:c0",
+        "2201.11903:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2005.11401:p1:c0",
+        "corpus:1811.00147:c20",
+        "2004.04906:p1:c0",
+        "2212.10496:p1:c0",
+        "corpus:1904.12211:c4"
+      ],
+      "scores": {
+        "recall_at_5": 0.6667,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.7039,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 556.0853
+      }
+    },
+    {
+      "item_id": "q-them-2",
+      "question_id": "q-them-2",
+      "paper_id": "1810.04805",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "Give a high-level overview of the Transformer architecture evolution across these papers.",
+      "gold_query_type": "thematic",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "1706.03762:p1:c0",
+        "1810.04805:p1:c0",
+        "2010.11929:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1706.03762:p1:c0",
+        "1706.03762:p4:c0",
+        "1810.04805:p1:c0",
+        "corpus:1806.06478:c10",
+        "corpus:1901.09590:c6"
+      ],
+      "scores": {
+        "recall_at_5": 0.6667,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.7039,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 31.0673
+      }
+    },
+    {
+      "item_id": "q-them-2",
+      "question_id": "q-them-2",
+      "paper_id": "1810.04805",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "Give a high-level overview of the Transformer architecture evolution across these papers.",
+      "gold_query_type": "thematic",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "1706.03762:p1:c0",
+        "1810.04805:p1:c0",
+        "2010.11929:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1706.03762:p1:c0",
+        "2010.11929:p1:c0",
+        "corpus:1901.09590:c15",
+        "corpus:1904.12211:c12",
+        "1908.08345:p3:c0"
+      ],
+      "scores": {
+        "recall_at_5": 0.6667,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.7654,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 0.8499
+      }
+    },
+    {
+      "item_id": "q-them-2",
+      "question_id": "q-them-2",
+      "paper_id": "1810.04805",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "Give a high-level overview of the Transformer architecture evolution across these papers.",
+      "gold_query_type": "thematic",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "1706.03762:p1:c0",
+        "1810.04805:p1:c0",
+        "2010.11929:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1706.03762:p1:c0",
+        "1706.03762:p4:c0",
+        "1706.03762:p8:c0",
+        "2010.11929:p1:c0",
+        "1810.04805:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.8529,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 31.9557
+      }
+    },
+    {
+      "item_id": "q-them-2",
+      "question_id": "q-them-2",
+      "paper_id": "1810.04805",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "Give a high-level overview of the Transformer architecture evolution across these papers.",
+      "gold_query_type": "thematic",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "1706.03762:p1:c0",
+        "1810.04805:p1:c0",
+        "2010.11929:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1706.03762:p1:c0",
+        "1706.03762:p4:c0",
+        "corpus:1904.12211:c10",
+        "1706.03762:p8:c0",
+        "corpus:1811.00147:c25"
+      ],
+      "scores": {
+        "recall_at_5": 0.3333,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.4693,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 554.335
+      }
+    },
+    {
+      "item_id": "q-them-2",
+      "question_id": "q-them-2",
+      "paper_id": "1810.04805",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "Give a high-level overview of the Transformer architecture evolution across these papers.",
+      "gold_query_type": "thematic",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "1706.03762:p1:c0",
+        "1810.04805:p1:c0",
+        "2010.11929:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1706.03762:p1:c0",
+        "1706.03762:p4:c0",
+        "1706.03762:p8:c0",
+        "corpus:1904.12211:c10",
+        "corpus:1811.00147:c25"
+      ],
+      "scores": {
+        "recall_at_5": 0.3333,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.4693,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 554.4326
+      }
+    },
+    {
+      "item_id": "q-them-2",
+      "question_id": "q-them-2",
+      "paper_id": "1810.04805",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "Give a high-level overview of the Transformer architecture evolution across these papers.",
+      "gold_query_type": "thematic",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "1706.03762:p1:c0",
+        "1810.04805:p1:c0",
+        "2010.11929:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1706.03762:p1:c0",
+        "1706.03762:p4:c0",
+        "1706.03762:p8:c0",
+        "corpus:1904.12211:c10",
+        "corpus:1811.00147:c25"
+      ],
+      "scores": {
+        "recall_at_5": 0.3333,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.4693,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 557.9254
+      }
+    },
+    {
+      "item_id": "q-them-3",
+      "question_id": "q-them-3",
+      "paper_id": "2104.08663",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "What common trends in contrastive learning appear across all papers?",
+      "gold_query_type": "thematic",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "2004.04906:p3:c0",
+        "2104.08663:p1:c0",
+        "2201.11903:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2104.08663:p1:c0",
+        "2201.11903:p1:c0",
+        "corpus:1905.10702:c2",
+        "corpus:1802.04868:c2",
+        "corpus:1905.10702:c1"
+      ],
+      "scores": {
+        "recall_at_5": 0.6667,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.7654,
+        "page_recall_at_5": 0.5,
+        "latency_ms": 30.6517
+      }
+    },
+    {
+      "item_id": "q-them-3",
+      "question_id": "q-them-3",
+      "paper_id": "2104.08663",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "What common trends in contrastive learning appear across all papers?",
+      "gold_query_type": "thematic",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "2004.04906:p3:c0",
+        "2104.08663:p1:c0",
+        "2201.11903:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2104.08663:p1:c0",
+        "2201.11903:p1:c0",
+        "corpus:1904.12211:c12",
+        "1908.08345:p3:c0",
+        "2004.04906:p3:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.9469,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 0.8415
+      }
+    },
+    {
+      "item_id": "q-them-3",
+      "question_id": "q-them-3",
+      "paper_id": "2104.08663",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "What common trends in contrastive learning appear across all papers?",
+      "gold_query_type": "thematic",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "2004.04906:p3:c0",
+        "2104.08663:p1:c0",
+        "2201.11903:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2104.08663:p1:c0",
+        "2201.11903:p1:c0",
+        "2201.11903:p6:c0",
+        "corpus:1905.10702:c2",
+        "corpus:1904.12211:c12"
+      ],
+      "scores": {
+        "recall_at_5": 0.6667,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.7654,
+        "page_recall_at_5": 0.5,
+        "latency_ms": 31.5315
+      }
+    },
+    {
+      "item_id": "q-them-3",
+      "question_id": "q-them-3",
+      "paper_id": "2104.08663",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "What common trends in contrastive learning appear across all papers?",
+      "gold_query_type": "thematic",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "2004.04906:p3:c0",
+        "2104.08663:p1:c0",
+        "2201.11903:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2201.11903:p1:c0",
+        "2104.08663:p1:c0",
+        "corpus:1904.12211:c4",
+        "corpus:1905.10702:c18",
+        "corpus:1808.03752:c23"
+      ],
+      "scores": {
+        "recall_at_5": 0.6667,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.7654,
+        "page_recall_at_5": 0.5,
+        "latency_ms": 580.7569
+      }
+    },
+    {
+      "item_id": "q-them-3",
+      "question_id": "q-them-3",
+      "paper_id": "2104.08663",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "What common trends in contrastive learning appear across all papers?",
+      "gold_query_type": "thematic",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "2004.04906:p3:c0",
+        "2104.08663:p1:c0",
+        "2201.11903:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2104.08663:p1:c0",
+        "2201.11903:p1:c0",
+        "corpus:1904.12211:c4",
+        "corpus:1905.10702:c18",
+        "corpus:1808.03752:c23"
+      ],
+      "scores": {
+        "recall_at_5": 0.6667,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.7654,
+        "page_recall_at_5": 0.5,
+        "latency_ms": 580.8339
+      }
+    },
+    {
+      "item_id": "q-them-3",
+      "question_id": "q-them-3",
+      "paper_id": "2104.08663",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "What common trends in contrastive learning appear across all papers?",
+      "gold_query_type": "thematic",
+      "predicted_query_type": "thematic",
+      "relevant_chunk_ids": [
+        "2004.04906:p3:c0",
+        "2104.08663:p1:c0",
+        "2201.11903:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2104.08663:p1:c0",
+        "2201.11903:p1:c0",
+        "corpus:1904.12211:c4",
+        "corpus:1905.10702:c18",
+        "corpus:1808.03752:c23"
+      ],
+      "scores": {
+        "recall_at_5": 0.6667,
+        "mrr": 1.0,
+        "ndcg_at_5": 0.7654,
+        "page_recall_at_5": 0.5,
+        "latency_ms": 584.76
+      }
+    },
+    {
+      "item_id": "q-sum-1",
+      "question_id": "q-sum-1",
+      "paper_id": "2310.11511",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "Summarize the main contributions of Self-RAG for retrieval critique.",
+      "gold_query_type": "summary_or_gap",
+      "predicted_query_type": "summary_or_gap",
+      "relevant_chunk_ids": [
+        "2310.11511:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2310.11511:p1:c0",
+        "2404.16130:p1:c0",
+        "2005.11401:p6:c0",
+        "2005.11401:p1:c0",
+        "2004.04906:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 35.31
+      }
+    },
+    {
+      "item_id": "q-sum-1",
+      "question_id": "q-sum-1",
+      "paper_id": "2310.11511",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "Summarize the main contributions of Self-RAG for retrieval critique.",
+      "gold_query_type": "summary_or_gap",
+      "predicted_query_type": "summary_or_gap",
+      "relevant_chunk_ids": [
+        "2310.11511:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2310.11511:p1:c0",
+        "2005.11401:p1:c0",
+        "corpus:1811.00147:c8",
+        "2005.11401:p3:c0",
+        "corpus:1903.03772:c10"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 0.8559
+      }
+    },
+    {
+      "item_id": "q-sum-1",
+      "question_id": "q-sum-1",
+      "paper_id": "2310.11511",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "Summarize the main contributions of Self-RAG for retrieval critique.",
+      "gold_query_type": "summary_or_gap",
+      "predicted_query_type": "summary_or_gap",
+      "relevant_chunk_ids": [
+        "2310.11511:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2310.11511:p1:c0",
+        "2005.11401:p1:c0",
+        "2005.11401:p6:c0",
+        "2005.11401:p3:c0",
+        "2004.04906:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 36.2048
+      }
+    },
+    {
+      "item_id": "q-sum-1",
+      "question_id": "q-sum-1",
+      "paper_id": "2310.11511",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "Summarize the main contributions of Self-RAG for retrieval critique.",
+      "gold_query_type": "summary_or_gap",
+      "predicted_query_type": "summary_or_gap",
+      "relevant_chunk_ids": [
+        "2310.11511:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2310.11511:p1:c0",
+        "corpus:1811.00147:c8",
+        "corpus:1903.03772:c10",
+        "corpus:1905.09557:c5",
+        "2005.11401:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 512.1075
+      }
+    },
+    {
+      "item_id": "q-sum-1",
+      "question_id": "q-sum-1",
+      "paper_id": "2310.11511",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "Summarize the main contributions of Self-RAG for retrieval critique.",
+      "gold_query_type": "summary_or_gap",
+      "predicted_query_type": "summary_or_gap",
+      "relevant_chunk_ids": [
+        "2310.11511:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2310.11511:p1:c0",
+        "corpus:1811.00147:c8",
+        "corpus:1903.03772:c10",
+        "corpus:1905.09557:c5",
+        "2005.11401:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 512.2456
+      }
+    },
+    {
+      "item_id": "q-sum-1",
+      "question_id": "q-sum-1",
+      "paper_id": "2310.11511",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "Summarize the main contributions of Self-RAG for retrieval critique.",
+      "gold_query_type": "summary_or_gap",
+      "predicted_query_type": "summary_or_gap",
+      "relevant_chunk_ids": [
+        "2310.11511:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2310.11511:p1:c0",
+        "corpus:1811.00147:c8",
+        "corpus:1903.03772:c10",
+        "corpus:1905.09557:c5",
+        "2005.11401:p1:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 515.4744
+      }
+    },
+    {
+      "item_id": "q-sum-2",
+      "question_id": "q-sum-2",
+      "paper_id": "2305.14314",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "Summarize the main contributions of QLoRA for memory-efficient LLM fine-tuning.",
+      "gold_query_type": "summary_or_gap",
+      "predicted_query_type": "summary_or_gap",
+      "relevant_chunk_ids": [
+        "2305.14314:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2305.14314:p1:c0",
+        "2005.11401:p1:c0",
+        "corpus:1808.03752:c13",
+        "2004.12832:p5:c0",
+        "1909.06146:p5:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 34.6623
+      }
+    },
+    {
+      "item_id": "q-sum-2",
+      "question_id": "q-sum-2",
+      "paper_id": "2305.14314",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "Summarize the main contributions of QLoRA for memory-efficient LLM fine-tuning.",
+      "gold_query_type": "summary_or_gap",
+      "predicted_query_type": "summary_or_gap",
+      "relevant_chunk_ids": [
+        "2305.14314:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2305.14314:p1:c0",
+        "2005.11401:p1:c0",
+        "1909.06146:p5:c0",
+        "corpus:1811.00147:c8",
+        "corpus:1903.03772:c10"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 1.5316
+      }
+    },
+    {
+      "item_id": "q-sum-2",
+      "question_id": "q-sum-2",
+      "paper_id": "2305.14314",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "Summarize the main contributions of QLoRA for memory-efficient LLM fine-tuning.",
+      "gold_query_type": "summary_or_gap",
+      "predicted_query_type": "summary_or_gap",
+      "relevant_chunk_ids": [
+        "2305.14314:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2305.14314:p1:c0",
+        "2005.11401:p1:c0",
+        "1909.06146:p5:c0",
+        "corpus:1808.03752:c13",
+        "corpus:1811.00147:c8"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 36.243
+      }
+    },
+    {
+      "item_id": "q-sum-2",
+      "question_id": "q-sum-2",
+      "paper_id": "2305.14314",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "Summarize the main contributions of QLoRA for memory-efficient LLM fine-tuning.",
+      "gold_query_type": "summary_or_gap",
+      "predicted_query_type": "summary_or_gap",
+      "relevant_chunk_ids": [
+        "2305.14314:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2305.14314:p1:c0",
+        "corpus:1811.00147:c8",
+        "corpus:1903.03772:c10",
+        "corpus:1901.09590:c6",
+        "corpus:1905.09557:c5"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 493.0416
+      }
+    },
+    {
+      "item_id": "q-sum-2",
+      "question_id": "q-sum-2",
+      "paper_id": "2305.14314",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "Summarize the main contributions of QLoRA for memory-efficient LLM fine-tuning.",
+      "gold_query_type": "summary_or_gap",
+      "predicted_query_type": "summary_or_gap",
+      "relevant_chunk_ids": [
+        "2305.14314:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2305.14314:p1:c0",
+        "corpus:1811.00147:c8",
+        "corpus:1903.03772:c10",
+        "corpus:1901.09590:c6",
+        "corpus:1905.09557:c5"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 493.1561
+      }
+    },
+    {
+      "item_id": "q-sum-2",
+      "question_id": "q-sum-2",
+      "paper_id": "2305.14314",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "Summarize the main contributions of QLoRA for memory-efficient LLM fine-tuning.",
+      "gold_query_type": "summary_or_gap",
+      "predicted_query_type": "summary_or_gap",
+      "relevant_chunk_ids": [
+        "2305.14314:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2305.14314:p1:c0",
+        "corpus:1811.00147:c8",
+        "corpus:1903.03772:c10",
+        "corpus:1901.09590:c6",
+        "corpus:1905.09557:c5"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 496.5722
+      }
+    },
+    {
+      "item_id": "q-sum-3",
+      "question_id": "q-sum-3",
+      "paper_id": "1909.06146",
+      "strategy": "dense",
+      "config": "dense",
+      "question": "Summarize the key takeaways and remaining gap vs human performance on PubMedQA.",
+      "gold_query_type": "summary_or_gap",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "1909.06146:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1909.06146:p5:c0",
+        "1909.06146:p1:c0",
+        "2004.04906:p6:c0",
+        "corpus:1904.12211:c1",
+        "2201.11903:p6:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 33.4034
+      }
+    },
+    {
+      "item_id": "q-sum-3",
+      "question_id": "q-sum-3",
+      "paper_id": "1909.06146",
+      "strategy": "bm25",
+      "config": "bm25",
+      "question": "Summarize the key takeaways and remaining gap vs human performance on PubMedQA.",
+      "gold_query_type": "summary_or_gap",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "1909.06146:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1909.06146:p5:c0",
+        "corpus:1810.12582:c0",
+        "1909.06146:p1:c0",
+        "corpus:1811.00147:c8",
+        "corpus:1810.12582:c21"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 1.211
+      }
+    },
+    {
+      "item_id": "q-sum-3",
+      "question_id": "q-sum-3",
+      "paper_id": "1909.06146",
+      "strategy": "hybrid_rrf",
+      "config": "hybrid_rrf",
+      "question": "Summarize the key takeaways and remaining gap vs human performance on PubMedQA.",
+      "gold_query_type": "summary_or_gap",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "1909.06146:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1909.06146:p5:c0",
+        "1909.06146:p1:c0",
+        "1908.08345:p1:c0",
+        "corpus:1904.12211:c9",
+        "corpus:1810.12582:c0"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 34.6816
+      }
+    },
+    {
+      "item_id": "q-sum-3",
+      "question_id": "q-sum-3",
+      "paper_id": "1909.06146",
+      "strategy": "hybrid_rerank",
+      "config": "hybrid_rerank",
+      "question": "Summarize the key takeaways and remaining gap vs human performance on PubMedQA.",
+      "gold_query_type": "summary_or_gap",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "1909.06146:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1909.06146:p5:c0",
+        "1909.06146:p1:c0",
+        "corpus:1811.00147:c8",
+        "corpus:1903.03772:c10",
+        "corpus:1811.00147:c25"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 515.1372
+      }
+    },
+    {
+      "item_id": "q-sum-3",
+      "question_id": "q-sum-3",
+      "paper_id": "1909.06146",
+      "strategy": "hybrid_rerank_graph",
+      "config": "hybrid_rerank_graph",
+      "question": "Summarize the key takeaways and remaining gap vs human performance on PubMedQA.",
+      "gold_query_type": "summary_or_gap",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "1909.06146:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1909.06146:p5:c0",
+        "1909.06146:p1:c0",
+        "2004.04906:p6:c0",
+        "corpus:1811.00147:c8",
+        "corpus:1903.03772:c10"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 515.2383
+      }
+    },
+    {
+      "item_id": "q-sum-3",
+      "question_id": "q-sum-3",
+      "paper_id": "1909.06146",
+      "strategy": "hybrid_rerank_ppr",
+      "config": "hybrid_rerank_ppr",
+      "question": "Summarize the key takeaways and remaining gap vs human performance on PubMedQA.",
+      "gold_query_type": "summary_or_gap",
+      "predicted_query_type": "comparative",
+      "relevant_chunk_ids": [
+        "1909.06146:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1909.06146:p5:c0",
+        "1909.06146:p1:c0",
+        "corpus:1811.00147:c8",
+        "corpus:1903.03772:c10",
+        "corpus:1811.00147:c25"
+      ],
+      "scores": {
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "page_recall_at_5": 1.0,
+        "latency_ms": 518.7142
+      }
     }
-  }
+  ],
+  "markdown": "| Strategy | Recall@5 (95% CI) | MRR (95% CI) | nDCG@5 (95% CI) | PageRecall@5 | Latency (ms) |\n| --- | --- | --- | --- | --- | --- |\n| dense | 0.928 [0.864, 0.981] | 0.983 [0.948, 1.000] | 0.932 [0.881, 0.974] | 0.950 | 34.38 |\n| bm25 | 0.928 [0.854, 0.988] | 0.967 [0.917, 1.000] | 0.917 [0.846, 0.973] | 0.967 | 0.93 |\n| hybrid_rrf | 0.956 [0.907, 1.000] | 1.000 [1.000, 1.000] | 0.954 [0.915, 0.986] | 0.950 | 35.35 |\n| hybrid_rerank | 0.922 [0.866, 0.979] | 0.983 [0.948, 1.000] | 0.930 [0.880, 0.977] | 0.950 | 1735.07 |\n| hybrid_rerank_graph | 0.939 [0.880, 0.989] | 0.978 [0.935, 1.000] | 0.931 [0.880, 0.980] | 0.967 | 1735.17 |\n| hybrid_rerank_ppr | 0.922 [0.866, 0.979] | 1.000 [1.000, 1.000] | 0.936 [0.891, 0.978] | 0.950 | 1739.15 |"
 }

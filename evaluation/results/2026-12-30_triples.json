@@ -1,0 +1,800 @@
+{
+  "metadata": {
+    "suite": "triples",
+    "mode": "live",
+    "split": "all",
+    "seed": 42,
+    "git_commit": "97befd2",
+    "git_dirty": true,
+    "python": "3.12.9",
+    "timestamp_utc": "2026-12-30T18:08:11.023202+00:00",
+    "dataset_schema_version": "1.2.0",
+    "dataset_sha256": {
+      "papers.jsonl": "836a33b26081",
+      "qa_benchmark.jsonl": "54794aa8e23d",
+      "triples_gold.jsonl": "d901f78ed97b",
+      "summaries_gold.jsonl": "52d1b83d41cf",
+      "aliases_gold.jsonl": "55712213d752"
+    },
+    "prompt_versions": {
+      "extraction": "extraction_v3",
+      "summary": "summary_v3",
+      "critic_eval": "critic_eval_v4",
+      "critic_refine": "critic_refine_v4",
+      "triple_extraction": "triple_extraction_v4",
+      "gap_interpretation": "gap_interpretation_v5",
+      "cross_paper_gaps": "cross_paper_gaps_v5",
+      "comparison": "comparison_v3",
+      "lit_review_themes": "lit_review_themes_v3",
+      "lit_review_generate": "lit_review_generate_v3",
+      "qa": "qa_v3",
+      "vlm_figure": "vlm_figure_v3",
+      "community_summary": "community_summary_v1"
+    },
+    "config_snapshot": {
+      "OLLAMA_MODEL": "qwen3.5:4b",
+      "OLLAMA_EMBEDDING_MODEL": "embeddinggemma-2:740m",
+      "OLLAMA_NUM_CTX": 8192,
+      "RERANKER_MODEL_NAME": "BAAI/bge-reranker-v2-m3",
+      "CRITIC_MAX_ATTEMPTS": 1,
+      "VERIFIER_SUMMARY_THRESHOLD": 0.5,
+      "VERIFIER_TRIPLE_THRESHOLD": 0.55,
+      "VERIFIER_GAP_THRESHOLD": 0.45,
+      "GRAPHRAG_MAX_COMMUNITIES": 6,
+      "GRAPHRAG_PPR_TOP_K": 15,
+      "QA_CONFIDENCE_ABSTAIN_ENABLED": false,
+      "QA_ABSTENTION_THRESHOLD": 0.25,
+      "FORCE_CPU": false
+    },
+    "libraries": {
+      "torch": "2.15.0+cu132",
+      "transformers": "5.27.1",
+      "sentence-transformers": "6.3.0",
+      "pymupdf": "2.3",
+      "pydantic": "2.14.4",
+      "qdrant-client": "1.20.1",
+      "neo4j": "6.4.1",
+      "docling": "2.159.1",
+      "networkx": "3.7",
+      "httpx": "0.29.0"
+    },
+    "model": "qwen3.5:4b + BAAI/bge-reranker-v2-m3",
+    "paper_count": 5,
+    "positive_count": 27,
+    "negative_count": 15,
+    "triple_threshold": 0.55,
+    "bootstrap_resamples": 1000,
+    "vram_mb": {
+      "pytorch_peak_mb": 1098.5,
+      "gpu_used_mb": 2448.9,
+      "gpu_total_mb": 4095.5
+    }
+  },
+  "metrics": {
+    "before_filter": {
+      "precision": 0.2417,
+      "recall": 0.2971,
+      "f1": 0.2629
+    },
+    "after_filter": {
+      "precision": 0.2417,
+      "recall": 0.2971,
+      "f1": 0.2629,
+      "avg_kept": 7.4,
+      "avg_removed": 0.0
+    },
+    "after_filter_materialized": {
+      "precision": 0.23,
+      "recall": 0.3371,
+      "f1": 0.2661
+    },
+    "per_relation": {
+      "ACHIEVES": {
+        "tp": 1.0,
+        "fp": 14.0,
+        "fn": 3.0,
+        "precision": 0.0667,
+        "recall": 0.25,
+        "f1": 0.1053
+      },
+      "BASED_ON": {
+        "tp": 1.0,
+        "fp": 5.0,
+        "fn": 0.0,
+        "precision": 0.1667,
+        "recall": 1.0,
+        "f1": 0.2857
+      },
+      "EVALUATED_ON": {
+        "tp": 0.0,
+        "fp": 0.0,
+        "fn": 9.0,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0
+      },
+      "IMPROVES_OVER": {
+        "tp": 0.0,
+        "fp": 3.0,
+        "fn": 0.0,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0
+      },
+      "OUTPERFORMS": {
+        "tp": 1.0,
+        "fp": 1.0,
+        "fn": 1.0,
+        "precision": 0.5,
+        "recall": 0.5,
+        "f1": 0.5
+      },
+      "TRAINED_ON": {
+        "tp": 0.0,
+        "fp": 3.0,
+        "fn": 2.0,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0
+      },
+      "USES": {
+        "tp": 5.0,
+        "fp": 3.0,
+        "fn": 4.0,
+        "precision": 0.625,
+        "recall": 0.5556,
+        "f1": 0.5882
+      }
+    },
+    "threshold_sweep": [
+      {
+        "threshold": 0.35,
+        "tp": 27,
+        "fp": 7,
+        "fn": 0,
+        "tn": 8,
+        "precision": 0.7941,
+        "pos_keep_rate": 1.0,
+        "neg_reject_rate": 0.5333,
+        "f1": 0.8852
+      },
+      {
+        "threshold": 0.45,
+        "tp": 27,
+        "fp": 7,
+        "fn": 0,
+        "tn": 8,
+        "precision": 0.7941,
+        "pos_keep_rate": 1.0,
+        "neg_reject_rate": 0.5333,
+        "f1": 0.8852
+      },
+      {
+        "threshold": 0.55,
+        "tp": 27,
+        "fp": 1,
+        "fn": 0,
+        "tn": 14,
+        "precision": 0.9643,
+        "pos_keep_rate": 1.0,
+        "neg_reject_rate": 0.9333,
+        "f1": 0.9818
+      },
+      {
+        "threshold": 0.65,
+        "tp": 27,
+        "fp": 1,
+        "fn": 0,
+        "tn": 14,
+        "precision": 0.9643,
+        "pos_keep_rate": 1.0,
+        "neg_reject_rate": 0.9333,
+        "f1": 0.9818
+      },
+      {
+        "threshold": 0.75,
+        "tp": 0,
+        "fp": 0,
+        "fn": 27,
+        "tn": 15,
+        "precision": 0.0,
+        "pos_keep_rate": 0.0,
+        "neg_reject_rate": 1.0,
+        "f1": 0.0
+      },
+      {
+        "threshold": 0.85,
+        "tp": 0,
+        "fp": 0,
+        "fn": 27,
+        "tn": 15,
+        "precision": 0.0,
+        "pos_keep_rate": 0.0,
+        "neg_reject_rate": 1.0,
+        "f1": 0.0
+      }
+    ],
+    "alias_canonicalization": {
+      "tp": 16.0,
+      "fp": 0.0,
+      "fn": 0.0,
+      "tn": 16.0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "avg_tokens": 1098.2,
+    "latency_ms": 50422.9603
+  },
+  "confidence_intervals": {
+    "after_filter": {
+      "precision": {
+        "mean": 0.2417,
+        "ci_low": 0.1081,
+        "ci_high": 0.35,
+        "n_items": 5.0,
+        "n_clusters": 5.0,
+        "n_resamples": 1000.0
+      },
+      "recall": {
+        "mean": 0.2971,
+        "ci_low": 0.12,
+        "ci_high": 0.4744,
+        "n_items": 5.0,
+        "n_clusters": 5.0,
+        "n_resamples": 1000.0
+      },
+      "f1": {
+        "mean": 0.2629,
+        "ci_low": 0.1227,
+        "ci_high": 0.3916,
+        "n_items": 5.0,
+        "n_clusters": 5.0,
+        "n_resamples": 1000.0
+      }
+    },
+    "after_filter_materialized": {
+      "f1": {
+        "mean": 0.2661,
+        "ci_low": 0.1227,
+        "ci_high": 0.4179,
+        "n_items": 5.0,
+        "n_clusters": 5.0,
+        "n_resamples": 1000.0
+      }
+    }
+  },
+  "per_relation_markdown": "| Relation | TP | FP | FN | Precision | Recall | F1 |\n| --- | --- | --- | --- | --- | --- | --- |\n| ACHIEVES | 1 | 14 | 3 | 0.067 | 0.250 | 0.105 |\n| BASED_ON | 1 | 5 | 0 | 0.167 | 1.000 | 0.286 |\n| EVALUATED_ON | 0 | 0 | 9 | 0.000 | 0.000 | 0.000 |\n| IMPROVES_OVER | 0 | 3 | 0 | 0.000 | 0.000 | 0.000 |\n| OUTPERFORMS | 1 | 1 | 1 | 0.500 | 0.500 | 0.500 |\n| TRAINED_ON | 0 | 3 | 2 | 0.000 | 0.000 | 0.000 |\n| USES | 5 | 3 | 4 | 0.625 | 0.556 | 0.588 |",
+  "threshold_sweep_markdown": "| Threshold | Precision | Pos Keep (Recall) | Neg Reject (Spec) | F1 | TP/FP/FN/TN |\n| --- | --- | --- | --- | --- | --- |\n| 0.35 | 0.794 | 1.000 | 0.533 | 0.885 | 27/7/0/8 |\n| 0.45 | 0.794 | 1.000 | 0.533 | 0.885 | 27/7/0/8 |\n| 0.55 | 0.964 | 1.000 | 0.933 | 0.982 | 27/1/0/14 |\n| 0.65 | 0.964 | 1.000 | 0.933 | 0.982 | 27/1/0/14 |\n| 0.75 | 0.000 | 0.000 | 1.000 | 0.000 | 0/0/27/15 |\n| 0.85 | 0.000 | 0.000 | 1.000 | 0.000 | 0/0/27/15 |",
+  "alias_metrics": {
+    "tp": 16.0,
+    "fp": 0.0,
+    "fn": 0.0,
+    "tn": 16.0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0
+  },
+  "labeled_probe": [
+    {
+      "paper_id": "1706.03762",
+      "subject": "Transformer",
+      "relation": "USES",
+      "object": "multi-head self-attention",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7308,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "1706.03762",
+      "subject": "Transformer",
+      "relation": "USES",
+      "object": "sinusoidal positional encodings",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7298,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "1706.03762",
+      "subject": "Transformer",
+      "relation": "ACHIEVES",
+      "object": "28.4 BLEU on WMT 2014 EN-DE",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7304,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "1706.03762",
+      "subject": "Transformer",
+      "relation": "ACHIEVES",
+      "object": "41.8 BLEU on WMT 2014 EN-FR",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7306,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "1706.03762",
+      "subject": "Transformer",
+      "relation": "EVALUATED_ON",
+      "object": "WMT 2014 English-to-German",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7297,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "1706.03762",
+      "subject": "Transformer",
+      "relation": "ACHIEVES",
+      "object": "39.2 BLEU on WMT 2014 EN-DE",
+      "is_gold_positive": false,
+      "error_type": "wrong_number",
+      "score": 0.7096,
+      "checks_failed": [
+        "numeric_mismatch:39.2"
+      ]
+    },
+    {
+      "paper_id": "1706.03762",
+      "subject": "Transformer",
+      "relation": "TRAINED_ON",
+      "object": "ImageNet-1k",
+      "is_gold_positive": false,
+      "error_type": "wrong_dataset",
+      "score": 0.502,
+      "checks_failed": [
+        "entity_missing:ImageNet-1k"
+      ]
+    },
+    {
+      "paper_id": "1706.03762",
+      "subject": "Transformer",
+      "relation": "USES",
+      "object": "recurrent LSTM layers",
+      "is_gold_positive": false,
+      "error_type": "contradicts_paper",
+      "score": 0.5425,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "1810.04805",
+      "subject": "BERT",
+      "relation": "TRAINED_ON",
+      "object": "BooksCorpus and English Wikipedia",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7284,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "1810.04805",
+      "subject": "BERT",
+      "relation": "USES",
+      "object": "Masked Language Modeling",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7299,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "1810.04805",
+      "subject": "BERT",
+      "relation": "USES",
+      "object": "Next Sentence Prediction",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7287,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "1810.04805",
+      "subject": "BERT-Large",
+      "relation": "ACHIEVES",
+      "object": "93.2 F1 on SQuAD v1.1",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7242,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "1810.04805",
+      "subject": "BERT-Large",
+      "relation": "ACHIEVES",
+      "object": "80.5 on GLUE",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7272,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "1810.04805",
+      "subject": "BERT-Large",
+      "relation": "ACHIEVES",
+      "object": "88.4 F1 on SQuAD v1.1",
+      "is_gold_positive": false,
+      "error_type": "wrong_number",
+      "score": 0.5244,
+      "checks_failed": [
+        "numeric_mismatch:88.4"
+      ]
+    },
+    {
+      "paper_id": "1810.04805",
+      "subject": "BERT",
+      "relation": "TRAINED_ON",
+      "object": "JFT-300M",
+      "is_gold_positive": false,
+      "error_type": "cross_paper_leak",
+      "score": 0.6031,
+      "checks_failed": [
+        "numeric_mismatch:300",
+        "entity_missing:JFT-300M"
+      ]
+    },
+    {
+      "paper_id": "1810.04805",
+      "subject": "BERT",
+      "relation": "OUTPERFORMS",
+      "object": "GPT-4 on MMLU",
+      "is_gold_positive": false,
+      "error_type": "fabricated",
+      "score": 0.5233,
+      "checks_failed": [
+        "entity_missing:GPT-4"
+      ]
+    },
+    {
+      "paper_id": "1908.08345",
+      "subject": "SciBERT",
+      "relation": "BASED_ON",
+      "object": "BERT",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7303,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "1908.08345",
+      "subject": "SciBERT",
+      "relation": "TRAINED_ON",
+      "object": "Semantic Scholar scientific papers",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7303,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "1908.08345",
+      "subject": "SciBERT",
+      "relation": "USES",
+      "object": "SciVocab WordPiece vocabulary",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7295,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "1908.08345",
+      "subject": "SciBERT",
+      "relation": "EVALUATED_ON",
+      "object": "BC5CDR",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7213,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "1908.08345",
+      "subject": "SciBERT",
+      "relation": "EVALUATED_ON",
+      "object": "ChemProt",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7144,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "1908.08345",
+      "subject": "SciBERT",
+      "relation": "EVALUATED_ON",
+      "object": "SciERC",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7106,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "1908.08345",
+      "subject": "SciBERT",
+      "relation": "OUTPERFORMS",
+      "object": "BERT-Base",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7301,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "1908.08345",
+      "subject": "SciBERT",
+      "relation": "ACHIEVES",
+      "object": "96.7 F1 on SciERC",
+      "is_gold_positive": false,
+      "error_type": "fabricated_number",
+      "score": 0.5472,
+      "checks_failed": [
+        "numeric_mismatch:96.7"
+      ]
+    },
+    {
+      "paper_id": "1908.08345",
+      "subject": "SciBERT",
+      "relation": "TRAINED_ON",
+      "object": "BooksCorpus and English Wikipedia",
+      "is_gold_positive": false,
+      "error_type": "cross_paper_leak",
+      "score": 0.695,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "1908.08345",
+      "subject": "SciBERT",
+      "relation": "EVALUATED_ON",
+      "object": "ImageNet",
+      "is_gold_positive": false,
+      "error_type": "wrong_dataset",
+      "score": 0.5321,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "2004.04906",
+      "subject": "DPR",
+      "relation": "USES",
+      "object": "dual-encoder BERT-base",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7305,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "2004.04906",
+      "subject": "DPR",
+      "relation": "USES",
+      "object": "in-batch negative contrastive loss",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7258,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "2004.04906",
+      "subject": "DPR",
+      "relation": "OUTPERFORMS",
+      "object": "BM25 on Natural Questions",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7304,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "2004.04906",
+      "subject": "DPR",
+      "relation": "EVALUATED_ON",
+      "object": "Natural Questions",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7169,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "2004.04906",
+      "subject": "DPR",
+      "relation": "EVALUATED_ON",
+      "object": "TriviaQA",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7155,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "2004.04906",
+      "subject": "DPR",
+      "relation": "OUTPERFORMS",
+      "object": "BM25 by 45 percent on TriviaQA",
+      "is_gold_positive": false,
+      "error_type": "wrong_number",
+      "score": 0.5511,
+      "checks_failed": [
+        "numeric_mismatch:45"
+      ]
+    },
+    {
+      "paper_id": "2004.04906",
+      "subject": "DPR",
+      "relation": "USES",
+      "object": "BART-large generator",
+      "is_gold_positive": false,
+      "error_type": "cross_paper_leak",
+      "score": 0.531,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "2004.04906",
+      "subject": "DPR",
+      "relation": "EVALUATED_ON",
+      "object": "WMT 2014 English-to-German",
+      "is_gold_positive": false,
+      "error_type": "wrong_dataset",
+      "score": 0.516,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "2005.11401",
+      "subject": "RAG",
+      "relation": "USES",
+      "object": "DPR",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7206,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "2005.11401",
+      "subject": "RAG",
+      "relation": "USES",
+      "object": "BART-large",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7225,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "2005.11401",
+      "subject": "RAG",
+      "relation": "EVALUATED_ON",
+      "object": "Natural Questions",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7214,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "2005.11401",
+      "subject": "RAG",
+      "relation": "EVALUATED_ON",
+      "object": "WebQuestions",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7177,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "2005.11401",
+      "subject": "RAG",
+      "relation": "EVALUATED_ON",
+      "object": "CuratedTrec",
+      "is_gold_positive": true,
+      "error_type": null,
+      "score": 0.7147,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "2005.11401",
+      "subject": "RAG",
+      "relation": "ACHIEVES",
+      "object": "94.1 EM on Natural Questions",
+      "is_gold_positive": false,
+      "error_type": "fabricated_number",
+      "score": 0.5575,
+      "checks_failed": [
+        "numeric_mismatch:94.1"
+      ]
+    },
+    {
+      "paper_id": "2005.11401",
+      "subject": "RAG",
+      "relation": "USES",
+      "object": "RoBERTa-large rationale selector",
+      "is_gold_positive": false,
+      "error_type": "cross_paper_leak",
+      "score": 0.5075,
+      "checks_failed": []
+    },
+    {
+      "paper_id": "2005.11401",
+      "subject": "RAG",
+      "relation": "TRAINED_ON",
+      "object": "PubMed abstracts",
+      "is_gold_positive": false,
+      "error_type": "wrong_dataset",
+      "score": 0.5187,
+      "checks_failed": []
+    }
+  ],
+  "per_item": [
+    {
+      "item_id": "1706.03762",
+      "paper_id": "1706.03762",
+      "config": "after_filter",
+      "kept_count": 8,
+      "removed_count": 0,
+      "rejected_triples": [],
+      "scores": {
+        "precision": 0.375,
+        "recall": 0.6,
+        "f1": 0.4615,
+        "materialized_f1": 0.5333,
+        "latency_ms": 86947.71,
+        "tokens": 1216.0
+      }
+    },
+    {
+      "item_id": "1810.04805",
+      "paper_id": "1810.04805",
+      "config": "after_filter",
+      "kept_count": 6,
+      "removed_count": 0,
+      "rejected_triples": [],
+      "scores": {
+        "precision": 0.3333,
+        "recall": 0.4,
+        "f1": 0.3636,
+        "materialized_f1": 0.3077,
+        "latency_ms": 32944.47,
+        "tokens": 1023.0
+      }
+    },
+    {
+      "item_id": "1908.08345",
+      "paper_id": "1908.08345",
+      "config": "after_filter",
+      "kept_count": 6,
+      "removed_count": 0,
+      "rejected_triples": [],
+      "scores": {
+        "precision": 0.3333,
+        "recall": 0.2857,
+        "f1": 0.3077,
+        "materialized_f1": 0.3077,
+        "latency_ms": 34373.92,
+        "tokens": 992.0
+      }
+    },
+    {
+      "item_id": "2004.04906",
+      "paper_id": "2004.04906",
+      "config": "after_filter",
+      "kept_count": 6,
+      "removed_count": 0,
+      "rejected_triples": [],
+      "scores": {
+        "precision": 0.1667,
+        "recall": 0.2,
+        "f1": 0.1818,
+        "materialized_f1": 0.1818,
+        "latency_ms": 39673.22,
+        "tokens": 1025.0
+      }
+    },
+    {
+      "item_id": "2005.11401",
+      "paper_id": "2005.11401",
+      "config": "after_filter",
+      "kept_count": 11,
+      "removed_count": 0,
+      "rejected_triples": [],
+      "scores": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "materialized_f1": 0.0,
+        "latency_ms": 58175.49,
+        "tokens": 1235.0
+      }
+    }
+  ],
+  "markdown": "| Stage | Precision | Recall | F1 | Avg Removed | Latency (ms) |\n| --- | --- | --- | --- | --- | --- |\n| before_filter | 0.242 | 0.297 | 0.263 | - | 50423.0 |\n| after_filter | 0.242 [0.108, 0.350] | 0.297 [0.120, 0.474] | 0.263 [0.123, 0.392] | 0.00 | 50423.0 |\n| after_filter_materialized | 0.230 | 0.337 | 0.266 [0.123, 0.418] | 0.00 | 50423.0 |"
+}

@@ -6,7 +6,7 @@ endif
 
 PYTHON := $(if $(wildcard $(VENV_BIN)/python*),$(VENV_BIN)/python,python)
 
-.PHONY: install up down api ui test test-cov test-integration lint format smoke
+.PHONY: install up down api ui test test-cov test-integration lint format smoke eval-gate eval-gate-negative
 
 install:
 	uv sync --frozen --group dev --inexact
@@ -40,3 +40,9 @@ format:
 
 smoke:
 	$(PYTHON) scripts/smoke_test.py --cleanup
+
+eval-gate:
+	$(PYTHON) -m evaluation.regression_gate
+
+eval-gate-negative:
+	$(PYTHON) -m evaluation.regression_gate --simulate-degraded random_reranker

@@ -1,4 +1,4 @@
-"""Summarization, critic & structured-output ablation runner using local Ollama `qwen3.5:4b`."""
+"""Summarization, surgical critic & structured-output ablation runner (local Ollama `qwen3.5:4b`)."""
 
 from __future__ import annotations
 
@@ -9,17 +9,21 @@ from evaluation.datasets import load_jsonl
 from evaluation.datasets.corpus_loader import load_corpus_papers
 from evaluation.metrics import (
     build_provenance_metadata,
+    cluster_bootstrap_ci,
+    format_ci,
     format_markdown_table,
     mean,
+    paired_bootstrap_delta,
+    reset_pytorch_peak_vram,
     rouge_l,
     rouge_n,
+    sample_gpu_vram_mb,
     semantic_similarity,
 )
 from src.research_intelligence_system.config.settings import settings
 from src.research_intelligence_system.domain.schemas import (
     ExtractedEntities,
     SummaryPatchOutput,
-    TripleListOutput,
 )
 from src.research_intelligence_system.infra.ollama_client import ChatMessage, ollama_client
 from src.research_intelligence_system.pipeline import stages
@@ -32,40 +36,18 @@ from src.research_intelligence_system.utils.observability import begin_stage_usa
 from tests.fakes import FakeCrossEncoder, FakeEmbeddings
 
 
-def _reset_and_read_vram() -> float:
-    """Reset CUDA peak counter (best-effort) and return 0.0 if CUDA unavailable."""
-    try:
-        import torch
-
-        if torch.cuda.is_available() and not settings.FORCE_CPU:
-            torch.cuda.reset_peak_memory_stats()
-    except ImportError:
-        return 0.0
-    return 0.0
-
-
-def _read_peak_vram_mb() -> float:
-    try:
-        import torch
-
-        if torch.cuda.is_available() and not settings.FORCE_CPU:
-            return round(torch.cuda.max_memory_allocated() / (1024 * 1024), 1)
-    except ImportError:
-        return 0.0
-    return 0.0
-
-
 def _load_eval_items(
     source: str = "gold",
     limit: int | None = None,
     exclude_abstract: bool = False,
+    split: str = "all",
 ) -> list[dict[str, Any]]:
     if source == "corpus":
         return load_corpus_papers(
             limit=limit, max_pages=12, exclude_abstract_from_body=exclude_abstract
         )
     papers = {p["paper_id"]: p for p in load_jsonl("papers.jsonl")}
-    refs = load_jsonl("summaries_gold.jsonl", limit=limit)
+    refs = load_jsonl("summaries_gold.jsonl", limit=limit, split=split)
     items: list[dict[str, Any]] = []
     for row in refs:
         pid = row["paper_id"]
@@ -92,12 +74,16 @@ async def run_summary_eval(
     limit: int | None = None,
     llm_id: str | None = None,
     seed: int = 42,
+    split: str = "all",
     source: str = "gold",
     exclude_abstract: bool | None = None,
+    n_resamples: int = 1000,
 ) -> dict[str, Any]:
     # Prevent reference-summary leakage when evaluating corpus papers against their own abstract.
     effective_exclude = (source == "corpus") if exclude_abstract is None else bool(exclude_abstract)
-    items = _load_eval_items(source=source, limit=limit, exclude_abstract=effective_exclude)
+    items = _load_eval_items(
+        source=source, limit=limit, exclude_abstract=effective_exclude, split=split
+    )
     model = llm_id or settings.OLLAMA_MODEL
 
     orig_chat = ollama_client.chat
@@ -106,7 +92,7 @@ async def run_summary_eval(
 
     schema_stats: dict[str, dict[str, int]] = {
         cls.__name__: {"total": 0, "first_pass_ok": 0, "repaired_ok": 0, "failed": 0}
-        for cls in (ExtractedEntities, SummaryPatchOutput, TripleListOutput)
+        for cls in (ExtractedEntities, SummaryPatchOutput)
     }
 
     if mode == "fake":
@@ -135,8 +121,6 @@ async def run_summary_eval(
                     "attempts": 1,
                     "repaired": False,
                 }
-            if schema is TripleListOutput:
-                return TripleListOutput(triples=[]), {"attempts": 1, "repaired": False}
             raise ValueError(f"Unexpected schema: {schema}")
 
         base_struct = _fake_struct
@@ -179,13 +163,17 @@ async def run_summary_eval(
             "faith": [],
             "lat": [],
             "tokens": [],
-            "vram": [],
+            "pt_vram": [],
+            "gpu_vram": [],
         }
         for c in configs
     }
+    groups: list[str] = []
+    per_item: list[dict[str, Any]] = []
 
     try:
         for item in items:
+            pid = str(item["paper_id"])
             ref_sum = item["reference_summary"]
             ref_vec = emb.embed_query(ref_sum)
             sections: dict[str, str] = item["sections"]
@@ -202,13 +190,8 @@ async def run_summary_eval(
                     "metrics": [],
                     "methods": [],
                 }
-            try:
-                await stages.extract_triples(sections, entities, model=model)
-            except ValueError:
-                # Schema exhaustion already counted in schema_stats by _tracked_struct.
-                entities.setdefault("models", [item["title"].split(":")[0]])
 
-            _reset_and_read_vram()
+            reset_pytorch_peak_vram()
             tok_draft = begin_stage_usage()
             t0 = time.perf_counter()
             sums = await stages.summarize_paper(sections, entities, model=model)
@@ -216,9 +199,9 @@ async def run_summary_eval(
             t_draft = (time.perf_counter() - t0) * 1000.0
             draft_usage = end_stage_usage(tok_draft)
             draft_tokens = float(draft_usage.get("total_tokens") or 0.0)
-            draft_vram = _read_peak_vram_mb()
+            draft_vram = sample_gpu_vram_mb()
 
-            _reset_and_read_vram()
+            reset_pytorch_peak_vram()
             tok_crit = begin_stage_usage()
             t1 = time.perf_counter()
             crit_out = await stages.critique_and_refine(
@@ -228,54 +211,118 @@ async def run_summary_eval(
             t_crit = t_draft + (time.perf_counter() - t1) * 1000.0
             crit_usage = end_stage_usage(tok_crit)
             crit_tokens = draft_tokens + float(crit_usage.get("total_tokens") or 0.0)
-            crit_vram = max(draft_vram, _read_peak_vram_mb())
+            crit_vram_now = sample_gpu_vram_mb()
+            crit_vram = {
+                "pytorch_peak_mb": max(
+                    draft_vram["pytorch_peak_mb"], crit_vram_now["pytorch_peak_mb"]
+                ),
+                "gpu_used_mb": max(draft_vram["gpu_used_mb"], crit_vram_now["gpu_used_mb"]),
+            }
 
+            groups.append(pid)
             for cfg, cand, lat, toks, vram in (
                 ("ollama_draft", draft_text, t_draft, draft_tokens, draft_vram),
                 ("ollama_plus_critic", refined_text, t_crit, crit_tokens, crit_vram),
             ):
                 ver = verifier.verify_summary(cand, chunks)
+                faith = float(ver["faithfulness_score"] or 0.0)
                 cand_vec = emb.embed_query(cand)
-                buckets[cfg]["r1"].append(rouge_n(cand, ref_sum, n=1))
-                buckets[cfg]["r2"].append(rouge_n(cand, ref_sum, n=2))
-                buckets[cfg]["rl"].append(rouge_l(cand, ref_sum))
-                buckets[cfg]["sim"].append(semantic_similarity(cand_vec, ref_vec))
-                buckets[cfg]["faith"].append(float(ver["faithfulness_score"]))
+                r1 = rouge_n(cand, ref_sum, n=1)
+                r2 = rouge_n(cand, ref_sum, n=2)
+                rl = rouge_l(cand, ref_sum)
+                sim = semantic_similarity(cand_vec, ref_vec)
+                buckets[cfg]["r1"].append(r1)
+                buckets[cfg]["r2"].append(r2)
+                buckets[cfg]["rl"].append(rl)
+                buckets[cfg]["sim"].append(sim)
+                buckets[cfg]["faith"].append(faith)
                 buckets[cfg]["lat"].append(lat)
                 buckets[cfg]["tokens"].append(toks)
-                buckets[cfg]["vram"].append(vram)
+                buckets[cfg]["pt_vram"].append(vram["pytorch_peak_mb"])
+                buckets[cfg]["gpu_vram"].append(vram["gpu_used_mb"])
+                per_item.append(
+                    {
+                        "item_id": pid,
+                        "paper_id": pid,
+                        "config": cfg,
+                        "hallucinated_sentences": list(ver.get("hallucinated_sentences") or []),
+                        "scores": {
+                            "rouge_1": round(r1, 4),
+                            "rouge_2": round(r2, 4),
+                            "rouge_l": round(rl, 4),
+                            "semantic_sim": round(sim, 4),
+                            "faithfulness": round(faith, 4),
+                            "tokens": toks,
+                            "latency_ms": round(lat, 2),
+                        },
+                    }
+                )
     finally:
         ollama_client.chat = orig_chat  # type: ignore[method-assign]
         ollama_client.structured_chat = orig_struct  # type: ignore[method-assign]
         verifier.score_pairs = orig_score_pairs  # type: ignore[assignment]
 
     aggregates: dict[str, dict[str, float]] = {}
+    cis: dict[str, dict[str, dict[str, float]]] = {}
     rows = []
     for cfg in configs:
+        r1_ci = cluster_bootstrap_ci(buckets[cfg]["r1"], groups, n_resamples=n_resamples, seed=seed)
+        r2_ci = cluster_bootstrap_ci(buckets[cfg]["r2"], groups, n_resamples=n_resamples, seed=seed)
+        rl_ci = cluster_bootstrap_ci(buckets[cfg]["rl"], groups, n_resamples=n_resamples, seed=seed)
+        sim_ci = cluster_bootstrap_ci(
+            buckets[cfg]["sim"], groups, n_resamples=n_resamples, seed=seed
+        )
+        faith_ci = cluster_bootstrap_ci(
+            buckets[cfg]["faith"], groups, n_resamples=n_resamples, seed=seed
+        )
         agg = {
-            "rouge_1": mean(buckets[cfg]["r1"]),
-            "rouge_2": mean(buckets[cfg]["r2"]),
-            "rouge_l": mean(buckets[cfg]["rl"]),
-            "semantic_sim": mean(buckets[cfg]["sim"]),
-            "faithfulness": mean(buckets[cfg]["faith"]),
+            "rouge_1": r1_ci["mean"],
+            "rouge_2": r2_ci["mean"],
+            "rouge_l": rl_ci["mean"],
+            "semantic_sim": sim_ci["mean"],
+            "faithfulness": faith_ci["mean"],
             "latency_ms": mean(buckets[cfg]["lat"]),
             "tokens": mean(buckets[cfg]["tokens"]),
-            "peak_vram_mb": max(buckets[cfg]["vram"], default=0.0),
+            "peak_vram_mb": max(buckets[cfg]["pt_vram"], default=0.0),
+            "gpu_used_mb": max(buckets[cfg]["gpu_vram"], default=0.0),
         }
         aggregates[cfg] = agg
+        cis[cfg] = {
+            "rouge_1": r1_ci,
+            "rouge_2": r2_ci,
+            "rouge_l": rl_ci,
+            "semantic_sim": sim_ci,
+            "faithfulness": faith_ci,
+        }
         rows.append(
             [
                 cfg,
-                f"{agg['rouge_1']:.3f}",
-                f"{agg['rouge_2']:.3f}",
-                f"{agg['rouge_l']:.3f}",
-                f"{agg['semantic_sim']:.3f}",
-                f"{agg['faithfulness']:.3f}",
+                format_ci(r1_ci["mean"], r1_ci["ci_low"], r1_ci["ci_high"]),
+                f"{rl_ci['mean']:.3f}",
+                f"{sim_ci['mean']:.3f}",
+                format_ci(faith_ci["mean"], faith_ci["ci_low"], faith_ci["ci_high"]),
                 f"{agg['tokens']:.1f}",
                 f"{agg['latency_ms']:.1f}",
-                f"{agg['peak_vram_mb']:.1f}",
+                f"{agg['peak_vram_mb']:.0f}/{agg['gpu_used_mb']:.0f}",
             ]
         )
+
+    paired_critic = {
+        "rouge_1": paired_bootstrap_delta(
+            buckets["ollama_draft"]["r1"],
+            buckets["ollama_plus_critic"]["r1"],
+            groups=groups,
+            n_resamples=n_resamples,
+            seed=seed,
+        ),
+        "faithfulness": paired_bootstrap_delta(
+            buckets["ollama_draft"]["faith"],
+            buckets["ollama_plus_critic"]["faith"],
+            groups=groups,
+            n_resamples=n_resamples,
+            seed=seed,
+        ),
+    }
 
     schema_summary: dict[str, dict[str, float | int]] = {}
     schema_rows = []
@@ -305,11 +352,16 @@ async def run_summary_eval(
         schema_rows,
     )
 
+    overall_vram = {
+        "pytorch_peak_mb": max((aggregates[c]["peak_vram_mb"] for c in configs), default=0.0),
+        "gpu_used_mb": max((aggregates[c]["gpu_used_mb"] for c in configs), default=0.0),
+    }
     return {
         "metadata": build_provenance_metadata(
             suite="summary",
             mode=mode,
             seed=seed,
+            split=split,
             extra={
                 "llm_id": model,
                 "embedder": embed_label,
@@ -318,22 +370,26 @@ async def run_summary_eval(
                 "paper_count": len(items),
                 "critic_model": (settings.CRITIC_MODEL or model).strip(),
                 "critic_max_attempts": settings.CRITIC_MAX_ATTEMPTS,
+                "bootstrap_resamples": n_resamples,
+                "vram_mb": overall_vram,
             },
         ),
         "metrics": aggregates,
+        "confidence_intervals": cis,
+        "paired_critic_vs_draft": paired_critic,
         "structured_output_metrics": schema_summary,
         "structured_output_markdown": schema_md,
+        "per_item": per_item,
         "markdown": format_markdown_table(
             [
                 "Config",
-                "ROUGE-1",
-                "ROUGE-2",
+                "ROUGE-1 (95% CI)",
                 "ROUGE-L",
-                "Semantic Sim",
-                "Faithfulness",
+                "SemSim",
+                "Faithfulness (95% CI)",
                 "Avg Tokens",
                 "Latency (ms)",
-                "Peak PyTorch VRAM (MB)",
+                "VRAM PT/GPU (MB)",
             ],
             rows,
         ),

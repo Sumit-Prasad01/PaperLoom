@@ -1,0 +1,1076 @@
+{
+  "metadata": {
+    "suite": "answer",
+    "mode": "live",
+    "split": "test",
+    "seed": 42,
+    "git_commit": "97befd2",
+    "git_dirty": true,
+    "python": "3.12.9",
+    "timestamp_utc": "2026-12-30T18:17:16.279560+00:00",
+    "dataset_schema_version": "1.2.0",
+    "dataset_sha256": {
+      "papers.jsonl": "836a33b26081",
+      "qa_benchmark.jsonl": "54794aa8e23d",
+      "triples_gold.jsonl": "d901f78ed97b",
+      "summaries_gold.jsonl": "52d1b83d41cf",
+      "aliases_gold.jsonl": "55712213d752"
+    },
+    "prompt_versions": {
+      "extraction": "extraction_v3",
+      "summary": "summary_v3",
+      "critic_eval": "critic_eval_v4",
+      "critic_refine": "critic_refine_v4",
+      "triple_extraction": "triple_extraction_v4",
+      "gap_interpretation": "gap_interpretation_v5",
+      "cross_paper_gaps": "cross_paper_gaps_v5",
+      "comparison": "comparison_v3",
+      "lit_review_themes": "lit_review_themes_v3",
+      "lit_review_generate": "lit_review_generate_v3",
+      "qa": "qa_v3",
+      "vlm_figure": "vlm_figure_v3",
+      "community_summary": "community_summary_v1"
+    },
+    "config_snapshot": {
+      "OLLAMA_MODEL": "qwen3.5:4b",
+      "OLLAMA_EMBEDDING_MODEL": "embeddinggemma-2:740m",
+      "OLLAMA_NUM_CTX": 8192,
+      "RERANKER_MODEL_NAME": "BAAI/bge-reranker-v2-m3",
+      "CRITIC_MAX_ATTEMPTS": 1,
+      "VERIFIER_SUMMARY_THRESHOLD": 0.5,
+      "VERIFIER_TRIPLE_THRESHOLD": 0.55,
+      "VERIFIER_GAP_THRESHOLD": 0.45,
+      "GRAPHRAG_MAX_COMMUNITIES": 6,
+      "GRAPHRAG_PPR_TOP_K": 15,
+      "QA_CONFIDENCE_ABSTAIN_ENABLED": false,
+      "QA_ABSTENTION_THRESHOLD": 0.25,
+      "FORCE_CPU": false
+    },
+    "libraries": {
+      "torch": "2.15.0+cu132",
+      "transformers": "5.27.1",
+      "sentence-transformers": "6.3.0",
+      "pymupdf": "2.3",
+      "pydantic": "2.14.4",
+      "qdrant-client": "1.20.1",
+      "neo4j": "6.4.1",
+      "docling": "2.159.1",
+      "networkx": "3.7",
+      "httpx": "0.29.0"
+    },
+    "answer_model": "qwen3.5:4b",
+    "judge_model": "qwen3.5:4b",
+    "judge_unvalidated": true,
+    "judge_prompt_version": "qa-judge-v3",
+    "context_mode": "retrieved",
+    "temperature": 0.0,
+    "query_count": 8,
+    "unanswerable_count": 0,
+    "paper_count": 7,
+    "bootstrap_resamples": 1000,
+    "vram_mb": {
+      "pytorch_peak_mb": 1132.4,
+      "gpu_used_mb": 2498.9,
+      "gpu_total_mb": 4095.5
+    }
+  },
+  "metrics": {
+    "rag_only": {
+      "faithfulness": 0.925,
+      "answer_relevance": 0.975,
+      "context_precision": 0.9625,
+      "context_recall": 0.9375,
+      "token_f1": 0.3123,
+      "abstention_rate_unanswerable": 0.0,
+      "over_abstention_rate": 0.0,
+      "judge_parse_errors": 0.0,
+      "avg_tokens": 517.625,
+      "latency_ms": 14863.7132
+    },
+    "rag_plus_paper_context": {
+      "faithfulness": 0.9,
+      "answer_relevance": 1.0,
+      "context_precision": 0.8875,
+      "context_recall": 0.825,
+      "token_f1": 0.2894,
+      "abstention_rate_unanswerable": 0.0,
+      "over_abstention_rate": 0.0,
+      "judge_parse_errors": 0.0,
+      "avg_tokens": 579.375,
+      "latency_ms": 16152.4745
+    },
+    "graphrag_budgeted": {
+      "faithfulness": 0.975,
+      "answer_relevance": 1.0,
+      "context_precision": 0.9875,
+      "context_recall": 0.9375,
+      "token_f1": 0.3172,
+      "abstention_rate_unanswerable": 0.0,
+      "over_abstention_rate": 0.0,
+      "judge_parse_errors": 0.0,
+      "avg_tokens": 599.875,
+      "latency_ms": 14953.9381
+    }
+  },
+  "confidence_intervals": {
+    "rag_only": {
+      "faithfulness": {
+        "mean": 0.925,
+        "ci_low": 0.7857,
+        "ci_high": 1.0,
+        "n_items": 8.0,
+        "n_clusters": 7.0,
+        "n_resamples": 1000.0
+      },
+      "answer_relevance": {
+        "mean": 0.975,
+        "ci_low": 0.9143,
+        "ci_high": 1.0,
+        "n_items": 8.0,
+        "n_clusters": 7.0,
+        "n_resamples": 1000.0
+      },
+      "context_precision": {
+        "mean": 0.9625,
+        "ci_low": 0.9,
+        "ci_high": 1.0,
+        "n_items": 8.0,
+        "n_clusters": 7.0,
+        "n_resamples": 1000.0
+      },
+      "context_recall": {
+        "mean": 0.9375,
+        "ci_low": 0.7857,
+        "ci_high": 1.0,
+        "n_items": 8.0,
+        "n_clusters": 7.0,
+        "n_resamples": 1000.0
+      },
+      "token_f1": {
+        "mean": 0.3123,
+        "ci_low": 0.1944,
+        "ci_high": 0.4527,
+        "n_items": 8.0,
+        "n_clusters": 7.0,
+        "n_resamples": 1000.0
+      }
+    },
+    "rag_plus_paper_context": {
+      "faithfulness": {
+        "mean": 0.9,
+        "ci_low": 0.7571,
+        "ci_high": 0.9889,
+        "n_items": 8.0,
+        "n_clusters": 7.0,
+        "n_resamples": 1000.0
+      },
+      "answer_relevance": {
+        "mean": 1.0,
+        "ci_low": 1.0,
+        "ci_high": 1.0,
+        "n_items": 8.0,
+        "n_clusters": 7.0,
+        "n_resamples": 1000.0
+      },
+      "context_precision": {
+        "mean": 0.8875,
+        "ci_low": 0.7571,
+        "ci_high": 0.9778,
+        "n_items": 8.0,
+        "n_clusters": 7.0,
+        "n_resamples": 1000.0
+      },
+      "context_recall": {
+        "mean": 0.825,
+        "ci_low": 0.6429,
+        "ci_high": 0.9667,
+        "n_items": 8.0,
+        "n_clusters": 7.0,
+        "n_resamples": 1000.0
+      },
+      "token_f1": {
+        "mean": 0.2894,
+        "ci_low": 0.1615,
+        "ci_high": 0.4177,
+        "n_items": 8.0,
+        "n_clusters": 7.0,
+        "n_resamples": 1000.0
+      }
+    },
+    "graphrag_budgeted": {
+      "faithfulness": {
+        "mean": 0.975,
+        "ci_low": 0.9143,
+        "ci_high": 1.0,
+        "n_items": 8.0,
+        "n_clusters": 7.0,
+        "n_resamples": 1000.0
+      },
+      "answer_relevance": {
+        "mean": 1.0,
+        "ci_low": 1.0,
+        "ci_high": 1.0,
+        "n_items": 8.0,
+        "n_clusters": 7.0,
+        "n_resamples": 1000.0
+      },
+      "context_precision": {
+        "mean": 0.9875,
+        "ci_low": 0.9571,
+        "ci_high": 1.0,
+        "n_items": 8.0,
+        "n_clusters": 7.0,
+        "n_resamples": 1000.0
+      },
+      "context_recall": {
+        "mean": 0.9375,
+        "ci_low": 0.7857,
+        "ci_high": 1.0,
+        "n_items": 8.0,
+        "n_clusters": 7.0,
+        "n_resamples": 1000.0
+      },
+      "token_f1": {
+        "mean": 0.3172,
+        "ci_low": 0.1905,
+        "ci_high": 0.4317,
+        "n_items": 8.0,
+        "n_clusters": 7.0,
+        "n_resamples": 1000.0
+      }
+    }
+  },
+  "paired_vs_rag_only": {
+    "rag_plus_paper_context": {
+      "token_f1": {
+        "delta": -0.023,
+        "ci_low": -0.0449,
+        "ci_high": 0.01,
+        "n_items": 8,
+        "n_clusters": 7,
+        "n_resamples": 1000,
+        "within_noise": true,
+        "significant": false
+      },
+      "faithfulness": {
+        "delta": -0.025,
+        "ci_low": -0.1571,
+        "ci_high": 0.1125,
+        "n_items": 8,
+        "n_clusters": 7,
+        "n_resamples": 1000,
+        "within_noise": true,
+        "significant": false
+      }
+    },
+    "graphrag_budgeted": {
+      "token_f1": {
+        "delta": 0.0048,
+        "ci_low": -0.0408,
+        "ci_high": 0.0838,
+        "n_items": 8,
+        "n_clusters": 7,
+        "n_resamples": 1000,
+        "within_noise": true,
+        "significant": false
+      },
+      "faithfulness": {
+        "delta": 0.05,
+        "ci_low": 0.0,
+        "ci_high": 0.1286,
+        "n_items": 8,
+        "n_clusters": 7,
+        "n_resamples": 1000,
+        "within_noise": true,
+        "significant": false
+      }
+    }
+  },
+  "by_query_type_f1": {
+    "factual": {
+      "rag_only": 0.3123,
+      "rag_plus_paper_context": 0.2894,
+      "graphrag_budgeted": 0.3172
+    }
+  },
+  "per_item": [
+    {
+      "item_id": "q-1810.04805-1",
+      "question_id": "q-1810.04805-1",
+      "paper_id": "1810.04805",
+      "config": "rag_only",
+      "question": "Which two pre-training objectives and corpora does BERT use?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1810.04805:p4:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1810.04805:p4:c0",
+        "1810.04805:p1:c0",
+        "2005.11401:p1:c0",
+        "2004.04906:p3:c0",
+        "1908.08345:p1:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the retrieved documents, BERT uses the following pre-training objectives and corpora:\n\n1.  **Corpora**: BooksCorpus and English Wikipedia [1].\n2.  **Pre-training Objectives**: Masked Language Modeling (MLM) and Next Sentence Predic",
+      "scores": {
+        "faithfulness": 1.0,
+        "answer_relevance": 1.0,
+        "context_precision": 1.0,
+        "context_recall": 1.0,
+        "token_f1": 0.6038,
+        "latency_ms": 7852.09,
+        "tokens": 465.0
+      }
+    },
+    {
+      "item_id": "q-1810.04805-2",
+      "question_id": "q-1810.04805-2",
+      "paper_id": "1810.04805",
+      "config": "rag_only",
+      "question": "What score did BERT-Large achieve on GLUE and SQuAD v1.1?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1810.04805:p7:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1810.04805:p7:c0",
+        "2104.08663:p5:c0",
+        "2004.12832:p5:c0",
+        "1909.06146:p5:c0",
+        "1706.03762:p8:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the retrieved documents, here are the scores achieved by BERT-Large:\n\n1.  **GLUE Score**: 80.5 percent [1].\n2.  **SQuAD v1.1 F1 Score**: 93.2 [1].",
+      "scores": {
+        "faithfulness": 1.0,
+        "answer_relevance": 1.0,
+        "context_precision": 1.0,
+        "context_recall": 1.0,
+        "token_f1": 0.6222,
+        "latency_ms": 7907.57,
+        "tokens": 498.0
+      }
+    },
+    {
+      "item_id": "q-2005.11401-1",
+      "question_id": "q-2005.11401-1",
+      "paper_id": "2005.11401",
+      "config": "rag_only",
+      "question": "Which retriever and generator models does RAG combine?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2005.11401:p1:c0",
+        "2005.11401:p3:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2005.11401:p1:c0",
+        "2005.11401:p3:c0",
+        "2005.11401:p6:c0",
+        "2310.11511:p1:c0",
+        "2404.16130:p1:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the provided documents, **RAG** (specifically the version described in chunks [1] and [2]) combines the following components:\n\n*   **Retriever:** A non-parametric dense vector index of Wikipedia accessed via **DPR** (Document Retri",
+      "scores": {
+        "faithfulness": 1.0,
+        "answer_relevance": 1.0,
+        "context_precision": 1.0,
+        "context_recall": 1.0,
+        "token_f1": 0.2857,
+        "latency_ms": 16141.29,
+        "tokens": 523.0
+      }
+    },
+    {
+      "item_id": "q-2004.14974-1",
+      "question_id": "q-2004.14974-1",
+      "paper_id": "2004.14974",
+      "config": "rag_only",
+      "question": "What labels and baseline system are introduced in SciFact?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.14974:p1:c0",
+        "2004.14974:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.14974:p1:c0",
+        "1810.04805:p1:c0",
+        "1909.06146:p1:c0",
+        "2004.12832:p1:c0",
+        "1908.08345:p6:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the retrieved documents:\n\n1.  **Labels**: The dataset includes abstracts annotated with **SUPPORTS** and **REFUTES** labels [1].\n2.  **Baseline System**: The provided text does not explicitly state which specific baseline system wa",
+      "scores": {
+        "faithfulness": 0.5,
+        "answer_relevance": 0.8,
+        "context_precision": 0.9,
+        "context_recall": 1.0,
+        "token_f1": 0.1579,
+        "latency_ms": 12095.24,
+        "tokens": 484.0
+      }
+    },
+    {
+      "item_id": "q-2010.11929-1",
+      "question_id": "q-2010.11929-1",
+      "paper_id": "2010.11929",
+      "config": "rag_only",
+      "question": "What top-1 ImageNet accuracy did ViT-Huge achieve after JFT-300M pre-training?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2010.11929:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2010.11929:p5:c0",
+        "2010.11929:p1:c0",
+        "1909.06146:p5:c0",
+        "1810.04805:p7:c0",
+        "2004.04906:p6:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the retrieved documents, here are the findings regarding ViT-Huge's performance:\n\n1.  **Top-1 Accuracy**: After being pre-trained on JFT-300M, ViT-Huge achieved **88.55 percent** top-1 accuracy on the ImageNet benchmark [1].\n2.  **",
+      "scores": {
+        "faithfulness": 1.0,
+        "answer_relevance": 1.0,
+        "context_precision": 1.0,
+        "context_recall": 1.0,
+        "token_f1": 0.1964,
+        "latency_ms": 19911.68,
+        "tokens": 567.0
+      }
+    },
+    {
+      "item_id": "q-2201.11903-1",
+      "question_id": "q-2201.11903-1",
+      "paper_id": "2201.11903",
+      "config": "rag_only",
+      "question": "How does Contriever train dense retrieval without labeled pairs?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2201.11903:p1:c0",
+        "2201.11903:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2201.11903:p1:c0",
+        "2004.04906:p1:c0",
+        "2201.11903:p6:c0",
+        "1810.04805:p1:c0",
+        "2212.10496:p1:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the provided documents, Contriever trains dense retrievers without supervised query-document pairs using the following methods:\n\n1.  **Independent Random Cropping**: The model applies independent random cropping to text segments du",
+      "scores": {
+        "faithfulness": 0.9,
+        "answer_relevance": 1.0,
+        "context_precision": 0.8,
+        "context_recall": 0.5,
+        "token_f1": 0.2051,
+        "latency_ms": 17881.9,
+        "tokens": 531.0
+      }
+    },
+    {
+      "item_id": "q-2212.10496-1",
+      "question_id": "q-2212.10496-1",
+      "paper_id": "2212.10496",
+      "config": "rag_only",
+      "question": "How does HyDE perform zero-shot dense retrieval?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2212.10496:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2212.10496:p1:c0",
+        "2201.11903:p1:c0",
+        "2201.11903:p6:c0",
+        "2004.04906:p1:c0",
+        "2005.11401:p1:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the provided documents, here is how Hypothetical Document Embeddings (HyDE) performs zero-shot dense retrieval:\n\n1.  **Generates a Hypothetical Answer**: HyDE prompts an instruction-following Large Language Model (LLM) to generate ",
+      "scores": {
+        "faithfulness": 1.0,
+        "answer_relevance": 1.0,
+        "context_precision": 1.0,
+        "context_recall": 1.0,
+        "token_f1": 0.2187,
+        "latency_ms": 19860.47,
+        "tokens": 547.0
+      }
+    },
+    {
+      "item_id": "q-2310.11511-1",
+      "question_id": "q-2310.11511-1",
+      "paper_id": "2310.11511",
+      "config": "rag_only",
+      "question": "How does Self-RAG critique retrieved passages and generations?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2310.11511:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2310.11511:p1:c0",
+        "2005.11401:p3:c0",
+        "2005.11401:p1:c0",
+        "2004.04906:p1:c0",
+        "2004.04906:p6:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the provided documents, here is how Self-RAG critiques retrieved passages and generations:\n\n1.  **Adaptive Retrieval and Reflection**: Self-RAG trains a single language model (LM) to adaptively retrieve passages on demand [1].\n2.  ",
+      "scores": {
+        "faithfulness": 1.0,
+        "answer_relevance": 1.0,
+        "context_precision": 1.0,
+        "context_recall": 1.0,
+        "token_f1": 0.2087,
+        "latency_ms": 17259.46,
+        "tokens": 526.0
+      }
+    },
+    {
+      "item_id": "q-1810.04805-1",
+      "question_id": "q-1810.04805-1",
+      "paper_id": "1810.04805",
+      "config": "rag_plus_paper_context",
+      "question": "Which two pre-training objectives and corpora does BERT use?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1810.04805:p4:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1810.04805:p4:c0",
+        "1810.04805:p1:c0",
+        "2005.11401:p1:c0",
+        "2004.04906:p3:c0",
+        "1908.08345:p1:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the provided documents, here are the details regarding BERT's pre-training objectives and corpora:\n\n1.  **Pre-training Objectives**: BERT uses two specific objectives: Masked Language Modeling (MLM) and Next Sentence Prediction (NS",
+      "scores": {
+        "faithfulness": 1.0,
+        "answer_relevance": 1.0,
+        "context_precision": 1.0,
+        "context_recall": 1.0,
+        "token_f1": 0.4706,
+        "latency_ms": 10419.65,
+        "tokens": 550.0
+      }
+    },
+    {
+      "item_id": "q-1810.04805-2",
+      "question_id": "q-1810.04805-2",
+      "paper_id": "1810.04805",
+      "config": "rag_plus_paper_context",
+      "question": "What score did BERT-Large achieve on GLUE and SQuAD v1.1?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1810.04805:p7:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1810.04805:p7:c0",
+        "2104.08663:p5:c0",
+        "2004.12832:p5:c0",
+        "1909.06146:p5:c0",
+        "1706.03762:p8:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the retrieved documents, here are the scores achieved by BERT-Large:\n\n*   **GLUE Score**: 80.5 percent [1].\n*   **SQuAD v1.1 F1 Score**: 93.2 [1].",
+      "scores": {
+        "faithfulness": 1.0,
+        "answer_relevance": 1.0,
+        "context_precision": 1.0,
+        "context_recall": 1.0,
+        "token_f1": 0.6512,
+        "latency_ms": 7184.14,
+        "tokens": 564.0
+      }
+    },
+    {
+      "item_id": "q-2005.11401-1",
+      "question_id": "q-2005.11401-1",
+      "paper_id": "2005.11401",
+      "config": "rag_plus_paper_context",
+      "question": "Which retriever and generator models does RAG combine?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2005.11401:p1:c0",
+        "2005.11401:p3:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2005.11401:p1:c0",
+        "2005.11401:p3:c0",
+        "2005.11401:p6:c0",
+        "2310.11511:p1:c0",
+        "2404.16130:p1:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the provided documents, the **RAG** method (specifically the version described in chunks [1] and [2]) combines the following models:\n\n*   **Retriever:** A non-parametric dense vector index of Wikipedia accessed via **DPR** (Documen",
+      "scores": {
+        "faithfulness": 1.0,
+        "answer_relevance": 1.0,
+        "context_precision": 1.0,
+        "context_recall": 1.0,
+        "token_f1": 0.3529,
+        "latency_ms": 14222.55,
+        "tokens": 554.0
+      }
+    },
+    {
+      "item_id": "q-2004.14974-1",
+      "question_id": "q-2004.14974-1",
+      "paper_id": "2004.14974",
+      "config": "rag_plus_paper_context",
+      "question": "What labels and baseline system are introduced in SciFact?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.14974:p1:c0",
+        "2004.14974:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.14974:p1:c0",
+        "1810.04805:p1:c0",
+        "1909.06146:p1:c0",
+        "2004.12832:p1:c0",
+        "1908.08345:p6:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the provided documents, here are the details regarding the **SciFact** dataset:\n\n*   **Labels:** The dataset contains abstracts annotated with **SUPPORTS** and **REFUTES** labels [1].\n*   **Baseline System:** The retrieved text doe",
+      "scores": {
+        "faithfulness": 0.8,
+        "answer_relevance": 1.0,
+        "context_precision": 0.5,
+        "context_recall": 0.3,
+        "token_f1": 0.1207,
+        "latency_ms": 18524.93,
+        "tokens": 579.0
+      }
+    },
+    {
+      "item_id": "q-2010.11929-1",
+      "question_id": "q-2010.11929-1",
+      "paper_id": "2010.11929",
+      "config": "rag_plus_paper_context",
+      "question": "What top-1 ImageNet accuracy did ViT-Huge achieve after JFT-300M pre-training?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2010.11929:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2010.11929:p5:c0",
+        "2010.11929:p1:c0",
+        "1909.06146:p5:c0",
+        "1810.04805:p7:c0",
+        "2004.04906:p6:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the provided documents, here are the details regarding ViT-Huge's performance:\n\n1.  **Accuracy**: ViT-Huge achieved **88.55%** top-1 accuracy on the ImageNet benchmark [1].\n2.  **Pre-training Data**: This result was obtained after ",
+      "scores": {
+        "faithfulness": 1.0,
+        "answer_relevance": 1.0,
+        "context_precision": 1.0,
+        "context_recall": 1.0,
+        "token_f1": 0.1942,
+        "latency_ms": 18789.4,
+        "tokens": 615.0
+      }
+    },
+    {
+      "item_id": "q-2201.11903-1",
+      "question_id": "q-2201.11903-1",
+      "paper_id": "2201.11903",
+      "config": "rag_plus_paper_context",
+      "question": "How does Contriever train dense retrieval without labeled pairs?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2201.11903:p1:c0",
+        "2201.11903:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2201.11903:p1:c0",
+        "2004.04906:p1:c0",
+        "2201.11903:p6:c0",
+        "1810.04805:p1:c0",
+        "2212.10496:p1:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the provided documents, Contriever trains dense retrievers without supervised query-document pairs using the following methods:\n\n1.  **Contrastive Learning**: It applies MoCo-style contrastive learning to learn representations [1].",
+      "scores": {
+        "faithfulness": 0.5,
+        "answer_relevance": 1.0,
+        "context_precision": 0.8,
+        "context_recall": 0.6,
+        "token_f1": 0.1579,
+        "latency_ms": 18225.9,
+        "tokens": 577.0
+      }
+    },
+    {
+      "item_id": "q-2212.10496-1",
+      "question_id": "q-2212.10496-1",
+      "paper_id": "2212.10496",
+      "config": "rag_plus_paper_context",
+      "question": "How does HyDE perform zero-shot dense retrieval?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2212.10496:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2212.10496:p1:c0",
+        "2201.11903:p1:c0",
+        "2201.11903:p6:c0",
+        "2004.04906:p1:c0",
+        "2005.11401:p1:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the provided documents, here is how Hypothetical Document Embeddings (HyDE) performs zero-shot dense retrieval:\n\n1.  **Hypothetical Answer Generation**: HyDE prompts an instruction-following Large Language Model (LLM) to generate a",
+      "scores": {
+        "faithfulness": 1.0,
+        "answer_relevance": 1.0,
+        "context_precision": 1.0,
+        "context_recall": 1.0,
+        "token_f1": 0.169,
+        "latency_ms": 23239.35,
+        "tokens": 622.0
+      }
+    },
+    {
+      "item_id": "q-2310.11511-1",
+      "question_id": "q-2310.11511-1",
+      "paper_id": "2310.11511",
+      "config": "rag_plus_paper_context",
+      "question": "How does Self-RAG critique retrieved passages and generations?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2310.11511:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2310.11511:p1:c0",
+        "2005.11401:p3:c0",
+        "2005.11401:p1:c0",
+        "2004.04906:p1:c0",
+        "2004.04906:p6:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the provided documents, here is how Self-RAG critiques retrieved passages and generations:\n\n1.  **Generation of Reflection Tokens**: Self-RAG trains a single large language model (LM) to generate special \"reflection tokens\" specifi",
+      "scores": {
+        "faithfulness": 0.9,
+        "answer_relevance": 1.0,
+        "context_precision": 0.8,
+        "context_recall": 0.7,
+        "token_f1": 0.1983,
+        "latency_ms": 18613.87,
+        "tokens": 574.0
+      }
+    },
+    {
+      "item_id": "q-1810.04805-1",
+      "question_id": "q-1810.04805-1",
+      "paper_id": "1810.04805",
+      "config": "graphrag_budgeted",
+      "question": "Which two pre-training objectives and corpora does BERT use?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1810.04805:p4:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1810.04805:p4:c0",
+        "1810.04805:p1:c0",
+        "2005.11401:p1:c0",
+        "2004.04906:p3:c0",
+        "1908.08345:p1:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the provided documents, here are the details regarding BERT's pre-training objectives and corpora:\n\n1.  **Pre-training Objectives**: BERT uses two specific objectives: Masked Language Modeling (MLM) and Next Sentence Prediction (NS",
+      "scores": {
+        "faithfulness": 1.0,
+        "answer_relevance": 1.0,
+        "context_precision": 1.0,
+        "context_recall": 1.0,
+        "token_f1": 0.4638,
+        "latency_ms": 10835.25,
+        "tokens": 603.0
+      }
+    },
+    {
+      "item_id": "q-1810.04805-2",
+      "question_id": "q-1810.04805-2",
+      "paper_id": "1810.04805",
+      "config": "graphrag_budgeted",
+      "question": "What score did BERT-Large achieve on GLUE and SQuAD v1.1?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "1810.04805:p7:c0"
+      ],
+      "top_k_chunk_ids": [
+        "1810.04805:p7:c0",
+        "2104.08663:p5:c0",
+        "2004.12832:p5:c0",
+        "1909.06146:p5:c0",
+        "1706.03762:p8:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the provided documents, here are the scores achieved by BERT-Large:\n\n*   **GLUE Score**: 80.5 percent [1].\n*   **SQuAD v1.1 F1 Score**: 93.2 [1].",
+      "scores": {
+        "faithfulness": 1.0,
+        "answer_relevance": 1.0,
+        "context_precision": 1.0,
+        "context_recall": 1.0,
+        "token_f1": 0.6512,
+        "latency_ms": 7585.45,
+        "tokens": 614.0
+      }
+    },
+    {
+      "item_id": "q-2005.11401-1",
+      "question_id": "q-2005.11401-1",
+      "paper_id": "2005.11401",
+      "config": "graphrag_budgeted",
+      "question": "Which retriever and generator models does RAG combine?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2005.11401:p1:c0",
+        "2005.11401:p3:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2005.11401:p1:c0",
+        "2005.11401:p3:c0",
+        "2005.11401:p6:c0",
+        "2310.11511:p1:c0",
+        "2404.16130:p1:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the provided documents, the RAG system combines the following models:\n\n1.  **Retriever**: It uses **DPR** (Dense Passage Retrieval) to create a non-parametric dense vector index of Wikipedia [1].\n2.  **Generator**: It utilizes **BA",
+      "scores": {
+        "faithfulness": 1.0,
+        "answer_relevance": 1.0,
+        "context_precision": 1.0,
+        "context_recall": 1.0,
+        "token_f1": 0.2947,
+        "latency_ms": 14676.87,
+        "tokens": 589.0
+      }
+    },
+    {
+      "item_id": "q-2004.14974-1",
+      "question_id": "q-2004.14974-1",
+      "paper_id": "2004.14974",
+      "config": "graphrag_budgeted",
+      "question": "What labels and baseline system are introduced in SciFact?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2004.14974:p1:c0",
+        "2004.14974:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2004.14974:p1:c0",
+        "1810.04805:p1:c0",
+        "1909.06146:p1:c0",
+        "2004.12832:p1:c0",
+        "1908.08345:p6:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the retrieved documents, here are the details regarding the **SciFact** dataset:\n\n*   **Labels:** The dataset contains abstracts annotated with **SUPPORTS** and **REFUTES** labels [1].\n*   **Baseline System:** The provided text doe",
+      "scores": {
+        "faithfulness": 0.8,
+        "answer_relevance": 1.0,
+        "context_precision": 0.9,
+        "context_recall": 0.5,
+        "token_f1": 0.1111,
+        "latency_ms": 20015.27,
+        "tokens": 619.0
+      }
+    },
+    {
+      "item_id": "q-2010.11929-1",
+      "question_id": "q-2010.11929-1",
+      "paper_id": "2010.11929",
+      "config": "graphrag_budgeted",
+      "question": "What top-1 ImageNet accuracy did ViT-Huge achieve after JFT-300M pre-training?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2010.11929:p5:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2010.11929:p5:c0",
+        "2010.11929:p1:c0",
+        "1909.06146:p5:c0",
+        "1810.04805:p7:c0",
+        "2004.04906:p6:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the retrieved documents, ViT-Huge achieved **88.55% top-1 accuracy** on the ImageNet benchmark after being pre-trained on JFT-300M [1]. This performance was attained while requiring fewer training FLOPs than ResNet baselines [1].",
+      "scores": {
+        "faithfulness": 1.0,
+        "answer_relevance": 1.0,
+        "context_precision": 1.0,
+        "context_recall": 1.0,
+        "token_f1": 0.4082,
+        "latency_ms": 7851.74,
+        "tokens": 558.0
+      }
+    },
+    {
+      "item_id": "q-2201.11903-1",
+      "question_id": "q-2201.11903-1",
+      "paper_id": "2201.11903",
+      "config": "graphrag_budgeted",
+      "question": "How does Contriever train dense retrieval without labeled pairs?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2201.11903:p1:c0",
+        "2201.11903:p6:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2201.11903:p1:c0",
+        "2004.04906:p1:c0",
+        "2201.11903:p6:c0",
+        "1810.04805:p1:c0",
+        "2212.10496:p1:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the provided documents, Contriever trains dense retrievers without supervised query-document pairs using the following methods:\n\n1.  **Contrastive Learning**: It applies MoCo-style contrastive learning to learn representations [1].",
+      "scores": {
+        "faithfulness": 1.0,
+        "answer_relevance": 1.0,
+        "context_precision": 1.0,
+        "context_recall": 1.0,
+        "token_f1": 0.1579,
+        "latency_ms": 23410.2,
+        "tokens": 646.0
+      }
+    },
+    {
+      "item_id": "q-2212.10496-1",
+      "question_id": "q-2212.10496-1",
+      "paper_id": "2212.10496",
+      "config": "graphrag_budgeted",
+      "question": "How does HyDE perform zero-shot dense retrieval?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2212.10496:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2212.10496:p1:c0",
+        "2201.11903:p1:c0",
+        "2201.11903:p6:c0",
+        "2004.04906:p1:c0",
+        "2005.11401:p1:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the provided documents, here is how Hypothetical Document Embeddings (HyDE) performs zero-shot dense retrieval:\n\n1.  **Hypothetical Answer Generation**: HyDE prompts an instruction-following Large Language Model (LLM) to generate a",
+      "scores": {
+        "faithfulness": 1.0,
+        "answer_relevance": 1.0,
+        "context_precision": 1.0,
+        "context_recall": 1.0,
+        "token_f1": 0.2553,
+        "latency_ms": 15432.76,
+        "tokens": 570.0
+      }
+    },
+    {
+      "item_id": "q-2310.11511-1",
+      "question_id": "q-2310.11511-1",
+      "paper_id": "2310.11511",
+      "config": "graphrag_budgeted",
+      "question": "How does Self-RAG critique retrieved passages and generations?",
+      "unanswerable": false,
+      "abstained": false,
+      "gold_query_type": "factual",
+      "predicted_query_type": "factual",
+      "relevant_chunk_ids": [
+        "2310.11511:p1:c0"
+      ],
+      "top_k_chunk_ids": [
+        "2310.11511:p1:c0",
+        "2005.11401:p3:c0",
+        "2005.11401:p1:c0",
+        "2004.04906:p1:c0",
+        "2004.04906:p6:c0"
+      ],
+      "judge_parse_ok": true,
+      "answer_excerpt": "Based on the provided documents, here is how Self-RAG critiques retrieved passages and generations:\n\n1.  **Use of Reflection Tokens**: Self-RAG trains a single language model to generate special \"reflection tokens\" specifically designed to ",
+      "scores": {
+        "faithfulness": 1.0,
+        "answer_relevance": 1.0,
+        "context_precision": 1.0,
+        "context_recall": 1.0,
+        "token_f1": 0.1951,
+        "latency_ms": 19823.96,
+        "tokens": 600.0
+      }
+    }
+  ],
+  "markdown": "| Config | Faithfulness (95% CI) | Relevance | Token F1 (95% CI) | Abstain/OverAbst | Avg Tokens | Latency (ms) |\n| --- | --- | --- | --- | --- | --- | --- |\n| rag_only | 0.925 [0.786, 1.000] | 0.975 | 0.312 [0.194, 0.453] | 0.00/0.00 | 517.6 | 14863.7 |\n| rag_plus_paper_context | 0.900 [0.757, 0.989] | 1.000 | 0.289 [0.162, 0.418] | 0.00/0.00 | 579.4 | 16152.5 |\n| graphrag_budgeted | 0.975 [0.914, 1.000] | 1.000 | 0.317 [0.191, 0.432] | 0.00/0.00 | 599.9 | 14953.9 |"
+}

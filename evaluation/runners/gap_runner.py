@@ -7,10 +7,9 @@ Uses `artifacts/corpus/manifest.csv` (85 downloaded KG/GNN PDFs spanning 2018-20
     and no edge in G_T.
   - Ground-truth future fills = pairs appearing in the same sentence (outside References)
     of papers published in `year == T + 1`.
-- Compares `random`, `naive_missing`, `preferential_attachment`, `adamic_adar`, and
-  `hybrid_plausibility` on Precision@5, Precision@10, Hits@10, and MRR.
-- In `--mode live`, also verifies predicted T+1 hit snippets via `BAAI/bge-reranker-v2-m3`
-  and benchmarks offline novelty via `ollama:embeddinggemma-2:740m`.
+- Compares `random`, `naive_missing`, `preferential_attachment`, `adamic_adar`,
+  `hybrid_low_pa`, and `hybrid_plausibility` with fold-level bootstrap CIs.
+- Fails fast in `--mode live` when `manifest.csv` is missing instead of substituting fake data.
 """
 
 from __future__ import annotations
@@ -24,7 +23,13 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from evaluation.metrics import build_provenance_metadata
+from evaluation.metrics import (
+    build_provenance_metadata,
+    cluster_bootstrap_ci,
+    format_ci,
+    reset_pytorch_peak_vram,
+    sample_gpu_vram_mb,
+)
 from src.research_intelligence_system.knowledge_graph.gap_scoring import (
     build_adjacency,
     is_domain_compatible,
@@ -236,7 +241,14 @@ def _rank_metrics(
 def _evaluate_folds(
     edges_by_year: dict[int, set[tuple[str, str]]],
     seed: int = 42,
-) -> tuple[dict[str, dict[str, float]], list[dict[str, Any]], list[tuple[int, str, str]]]:
+    n_resamples: int = 1000,
+) -> tuple[
+    dict[str, dict[str, float]],
+    dict[str, dict[str, dict[str, float]]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[tuple[int, str, str]],
+]:
     years = sorted(edges_by_year.keys())
     methods = (
         "random",
@@ -247,7 +259,9 @@ def _evaluate_folds(
         "hybrid_plausibility",
     )
     accum: dict[str, list[dict[str, float]]] = {m: [] for m in methods}
+    fold_groups: list[str] = []
     fold_rows: list[dict[str, Any]] = []
+    per_item: list[dict[str, Any]] = []
     verified_hits_pool: list[tuple[int, str, str]] = []
     rng = random.Random(seed)
 
@@ -276,22 +290,36 @@ def _evaluate_folds(
             continue
 
         adj = build_adjacency([{"source": m, "target": t} for m, t in hist_edges])
+        fold_groups.append(str(next_year))
 
-        # 1. Random baseline (50 seeded permutations averaged)
         rand_runs = []
         for _ in range(50):
             perm = list(candidates)
             rng.shuffle(perm)
             rand_runs.append(_rank_metrics(perm, future_new))
-        accum["random"].append(
-            {k: sum(r[k] for r in rand_runs) / float(len(rand_runs)) for k in rand_runs[0]}
+        rand_avg = {k: sum(r[k] for r in rand_runs) / float(len(rand_runs)) for k in rand_runs[0]}
+        accum["random"].append(rand_avg)
+        per_item.append(
+            {
+                "item_id": f"fold-{next_year}",
+                "paper_id": f"fold-{next_year}",
+                "config": "random",
+                "scores": {k: round(v, 4) for k, v in rand_avg.items()},
+            }
         )
 
-        # 2. Naive unranked alphabetical baseline (matches old detect_paper_gaps [:15])
         naive = sorted(candidates)
-        accum["naive_missing"].append(_rank_metrics(naive, future_new))
+        naive_res = _rank_metrics(naive, future_new)
+        accum["naive_missing"].append(naive_res)
+        per_item.append(
+            {
+                "item_id": f"fold-{next_year}",
+                "paper_id": f"fold-{next_year}",
+                "config": "naive_missing",
+                "scores": {k: round(v, 4) for k, v in naive_res.items()},
+            }
+        )
 
-        # 3-6. Zero-training graph heuristic rankers (incl. PA-weight ablation)
         for method_key, scorer_name in (
             ("preferential_attachment", "preferential_attachment"),
             ("adamic_adar", "adamic_adar"),
@@ -305,6 +333,14 @@ def _evaluate_folds(
             ranked_pairs = [(m, t) for _, m, t in scored]
             m_res = _rank_metrics(ranked_pairs, future_new)
             accum[method_key].append(m_res)
+            per_item.append(
+                {
+                    "item_id": f"fold-{next_year}",
+                    "paper_id": f"fold-{next_year}",
+                    "config": method_key,
+                    "scores": {k: round(v, 4) for k, v in m_res.items()},
+                }
+            )
             if method_key == "hybrid_plausibility":
                 for m, t in ranked_pairs[:10]:
                     if (m, t) in future_new:
@@ -323,22 +359,32 @@ def _evaluate_folds(
         )
 
     summary: dict[str, dict[str, float]] = {}
+    cis: dict[str, dict[str, dict[str, float]]] = {}
     for m in methods:
         rows = accum[m]
         if not rows:
             summary[m] = {"p@5": 0.0, "p@10": 0.0, "hits@10": 0.0, "mrr": 0.0}
+            cis[m] = {}
         else:
-            summary[m] = {
-                k: round(sum(r[k] for r in rows) / float(len(rows)), 4)
-                for k in ("p@5", "p@10", "hits@10", "mrr")
-            }
-    return summary, fold_rows, verified_hits_pool
+            summary[m] = {}
+            cis[m] = {}
+            for k in ("p@5", "p@10", "hits@10", "mrr"):
+                c = cluster_bootstrap_ci(
+                    [r[k] for r in rows], fold_groups, n_resamples=n_resamples, seed=seed
+                )
+                summary[m][k] = c["mean"]
+                cis[m][k] = c
+    return summary, cis, fold_rows, per_item, verified_hits_pool
 
 
 def _load_or_fake(
     mode: str, manifest_path: Path, limit: int | None
 ) -> tuple[dict[int, set[tuple[str, str]]], dict[tuple[int, str, str], str], int]:
-    if mode == "live" and manifest_path.exists():
+    if mode == "live":
+        if not manifest_path.exists():
+            raise FileNotFoundError(
+                f"Live gap eval requires corpus manifest at {manifest_path}; refusing fake fallback."
+            )
         return _load_temporal_corpus_graph(manifest_path, limit=limit)
     return _build_fake_temporal_graph()
 
@@ -348,14 +394,18 @@ async def run_gap_eval(
     limit: int | None = None,
     seed: int = 42,
     manifest_path: Path = DEFAULT_MANIFEST_PATH,
+    n_resamples: int = 1000,
 ) -> dict[str, Any]:
     """Run chronological historical gap-validation across local corpus papers."""
+    reset_pytorch_peak_vram()
     t0 = time.perf_counter()
     edges_by_year, snippets, paper_count = await asyncio.to_thread(
         _load_or_fake, mode, manifest_path, limit
     )
 
-    summary, folds, hits_pool = _evaluate_folds(edges_by_year, seed=seed)
+    summary, cis, folds, per_item, hits_pool = _evaluate_folds(
+        edges_by_year, seed=seed, n_resamples=n_resamples
+    )
 
     verifier_check: dict[str, Any] = {"checked": 0, "verified": 0, "rate": None}
 
@@ -384,15 +434,29 @@ async def run_gap_eval(
             verifier_check["rate"] = round(verified_count / float(verifier_check["checked"]), 4)
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    vram_mb = sample_gpu_vram_mb()
     md_lines = [
-        "| Method | Precision@5 | Precision@10 | Hits@10 | MRR |",
+        "| Method | Precision@5 (95% CI) | Precision@10 (95% CI) | Hits@10 | MRR (95% CI) |",
         "| --- | ---: | ---: | ---: | ---: |",
     ]
     for m_key, m_vals in summary.items():
-        md_lines.append(
-            f"| {m_key} | {m_vals['p@5']:.3f} | {m_vals['p@10']:.3f} | "
-            f"{m_vals['hits@10']:.3f} | {m_vals['mrr']:.3f} |"
+        c = cis.get(m_key) or {}
+        p5_s = (
+            format_ci(c["p@5"]["mean"], c["p@5"]["ci_low"], c["p@5"]["ci_high"])
+            if "p@5" in c
+            else f"{m_vals['p@5']:.3f}"
         )
+        p10_s = (
+            format_ci(c["p@10"]["mean"], c["p@10"]["ci_low"], c["p@10"]["ci_high"])
+            if "p@10" in c
+            else f"{m_vals['p@10']:.3f}"
+        )
+        mrr_s = (
+            format_ci(c["mrr"]["mean"], c["mrr"]["ci_low"], c["mrr"]["ci_high"])
+            if "mrr" in c
+            else f"{m_vals['mrr']:.3f}"
+        )
+        md_lines.append(f"| {m_key} | {p5_s} | {p10_s} | {m_vals['hits@10']:.3f} | {mrr_s} |")
 
     fold_md_lines = [
         "| Train ≤ | Test Year | Train Edges | Candidates | Future New Edges | Random P@10 | Hybrid P@10 |",
@@ -406,18 +470,28 @@ async def run_gap_eval(
         )
 
     return {
-        "metadata": {
-            **build_provenance_metadata(suite="gaps", mode=mode, seed=seed),
-            "paper_count": paper_count,
-            "fold_count": len(folds),
-            "years": sorted(edges_by_year.keys()),
-        },
+        "metadata": build_provenance_metadata(
+            suite="gaps",
+            mode=mode,
+            seed=seed,
+            split="temporal",
+            extra={
+                "paper_count": paper_count,
+                "fold_count": len(folds),
+                "years": sorted(edges_by_year.keys()),
+                "bootstrap_resamples": n_resamples,
+                "vram_mb": vram_mb,
+                "extractor_note": "sentence_cooccurrence_no_negation_guard",
+            },
+        ),
         "metrics": {
             "methods": summary,
             "folds": folds,
             "verifier_confirmation": verifier_check,
             "latency_ms": elapsed_ms,
         },
+        "confidence_intervals": cis,
+        "per_item": per_item,
         "folds_markdown": "\n".join(fold_md_lines),
         "markdown": "\n".join(md_lines),
     }
