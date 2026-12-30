@@ -407,13 +407,18 @@ def render_export_button(analysis: dict[str, Any]) -> None:
                         use_container_width=True,
                     )
                 with r2:
-                    st.download_button(
-                        "⬇ Review (.docx)",
-                        data=build_lit_review_docx(lit),
-                        file_name=f"literature_review_{name}.docx",
-                        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                        use_container_width=True,
-                    )
+                    try:
+                        docx_bytes = build_lit_review_docx(lit)
+                        st.download_button(
+                            "⬇ Review (.docx)",
+                            data=docx_bytes,
+                            file_name=f"literature_review_{name}.docx",
+                            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                            use_container_width=True,
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("DOCX download skipped: %s", exc)
+                        st.warning(f"DOCX export unavailable: {exc}")
                 with r3:
                     st.download_button(
                         "⬇ Review (.tex)",

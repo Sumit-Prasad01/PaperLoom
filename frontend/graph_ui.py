@@ -62,11 +62,23 @@ def filter_graph_elements(
     paper_id: str | None = None,
     min_confidence: float = 0.0,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    def _node_matches_paper(n: dict[str, Any]) -> bool:
+        if not paper_id:
+            return True
+        pid = str(paper_id)
+        pids = n.get("paper_ids")
+        if isinstance(pids, (list, tuple, set)) and pids:
+            return pid in {str(x) for x in pids}
+        npid = str(n.get("paper_id") or "")
+        if npid:
+            return npid == pid
+        # Keep shared entities that omit paper provenance unless it's a :Paper node
+        return n.get("type") != "Paper"
+
     kept_nodes = [
         n
         for n in nodes
-        if (not node_types or n.get("type", "Entity") in node_types)
-        and (not paper_id or str(n.get("paper_id") or "") == str(paper_id))
+        if (node_types is None or n.get("type", "Entity") in node_types) and _node_matches_paper(n)
     ]
     kept_ids = {str(n["id"]) for n in kept_nodes}
     kept_edges = [
@@ -74,7 +86,7 @@ def filter_graph_elements(
         for e in edges
         if str(e.get("source")) in kept_ids
         and str(e.get("target")) in kept_ids
-        and (not relations or e.get("relation") in relations)
+        and (relations is None or e.get("relation") in relations)
         and float(e.get("confidence") if e.get("confidence") is not None else 1.0)
         >= float(min_confidence)
         and (not paper_id or not e.get("paper_id") or str(e.get("paper_id")) == str(paper_id))
@@ -199,6 +211,7 @@ def build_interactive_graph_html(
         bgcolor="#0a0a0f",
         font_color="#f0f0f8",
         directed=True,
+        cdn_resources="in_line",
     )
     net.barnes_hut(gravity=-8000, central_gravity=0.3, spring_length=135)
     highlight_set = set(highlight_tuple)
@@ -216,7 +229,7 @@ def build_interactive_graph_html(
         size = 24 if ntype == "Paper" else (22 if (dim_mode and nid in highlight_set) else 17)
         net.add_node(
             nid,
-            label=safe_name[:40],
+            label=html.escape(name[:40]),
             color=color,
             size=size,
             title=title,
@@ -328,8 +341,8 @@ def render_knowledge_graph_tab(
     nodes, edges = filter_graph_elements(
         raw_nodes,
         raw_edges,
-        node_types=set(selected_types) if selected_types else None,
-        relations=set(selected_rels) if selected_rels else None,
+        node_types=set(selected_types),
+        relations=set(selected_rels),
         paper_id=selected_paper_id or None,
         min_confidence=min_conf,
     )

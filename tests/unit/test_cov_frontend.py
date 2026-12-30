@@ -1067,7 +1067,7 @@ def test_analysis_ui_helpers_and_fallback_graph(
     fake_st: FakeStreamlit,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert analysis_ui._normalize_ranking(["A", "", "B"]) == "1. A, 3. B"
+    assert analysis_ui._normalize_ranking(["A", "", "B"]) == "1. A, 2. B"
     assert analysis_ui._normalize_ranking("  top  ") == "top"
     assert analysis_ui._normalize_ranking(123) == ""
 
@@ -1533,15 +1533,18 @@ def test_export_ui_zip_builders_cache_docx_fallback_and_zotero(
     assert len(fake_st.session_state["bib_seeded_c1"]) == 1
     assert any("Imported 1 reference(s) from refs.csv" in s for s in fake_st.success_calls)
 
-    # DOCX failure inside render_export_button download button is caught & reported via st.error
+    # DOCX failure inside render_export_button degrades gracefully with warning & keeps .tex button
     fake_st.inputs.clear()
+    fake_st.warning_calls.clear()
+    downloads_before = len(fake_st.download_calls)
     monkeypatch.setattr(
         export_ui,
         "build_lit_review_docx",
         lambda _lit: (_ for _ in ()).throw(RuntimeError("docx render fail")),
     )
     export_ui.render_export_button(analysis)
-    assert any("Export failed: docx render fail" in e for e in fake_st.error_calls)
+    assert any("DOCX export unavailable: docx render fail" in w for w in fake_st.warning_calls)
+    assert len(fake_st.download_calls) > downloads_before
 
 
 # ══════════════════════════════════════════════════════════════════════════════

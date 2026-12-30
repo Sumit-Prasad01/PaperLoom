@@ -41,6 +41,22 @@ async def test_all_eval_suites_run_in_fake_mode(tmp_path: Path):
     assert "hybrid_rerank" in parsed["suites"]["retrieval"]["metrics"]
     assert "rag_plus_paper_context" in parsed["suites"]["answer"]["metrics"]
     assert "ollama_plus_critic" in parsed["suites"]["summary"]["metrics"]
+    sum_suite = parsed["suites"]["summary"]
+    assert "structured_output_metrics" in sum_suite
+    assert sum_suite["structured_output_metrics"]["ExtractedEntities"]["total"] >= 1
+    assert sum_suite["structured_output_metrics"]["CriticEvaluation"]["total"] >= 1
+    assert sum_suite["structured_output_metrics"]["TripleListOutput"]["total"] >= 1
+    assert sum_suite["metadata"]["exclude_abstract"] is False
+
+    # Corpus mode defaults exclude_abstract=True to prevent reference-summary leakage
+    from evaluation.runners import summary_runner
+
+    corpus_res = await summary_runner.run_summary_eval(
+        mode="fake",
+        limit=1,
+        source="corpus",
+    )
+    assert corpus_res["metadata"]["exclude_abstract"] is True
 
 
 def test_corpus_loader_frontmatter_default():

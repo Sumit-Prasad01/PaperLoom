@@ -89,8 +89,20 @@ def clear_auth(expired: bool = False) -> None:
     st.session_state[SessionKeys.CHAT_SEARCH] = ""
     st.session_state[SessionKeys.EXPORT_ZIP_CACHE] = None
     # Clear per-chat dynamic UI keys so logout leaves zero residual user data
+    st.session_state.pop("sidebar_chat_filter", None)
+    prefixes = (
+        "zotero_seeded_",
+        "_show_page_",
+        "_kg_limit_",
+        "bib_seeded_",
+        f"{SessionKeys.CHAT_SEARCH}_",
+        "up_",
+        "kg_",
+        "pg_min_",
+        "bib_up_",
+    )
     for k in list(st.session_state.keys()):
-        if str(k).startswith(("zotero_seeded_", "_show_page_", "_kg_limit_", "bib_seeded_")):
+        if str(k).startswith(prefixes):
             st.session_state.pop(k, None)
 
 

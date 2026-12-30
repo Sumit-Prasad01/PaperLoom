@@ -57,7 +57,8 @@ def _render_knowledge_graph(papers: list[dict[str, Any]]) -> None:
 
 def _normalize_ranking(ranking: Any) -> str:
     if isinstance(ranking, list):
-        return ", ".join(f"{i + 1}. {r}" for i, r in enumerate(ranking) if str(r).strip())
+        items = [str(r).strip() for r in ranking if str(r).strip()]
+        return ", ".join(f"{i + 1}. {r}" for i, r in enumerate(items))
     if isinstance(ranking, str):
         return ranking.strip()
     return ""

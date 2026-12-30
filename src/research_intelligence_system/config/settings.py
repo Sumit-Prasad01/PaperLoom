@@ -46,7 +46,9 @@ class Settings(BaseSettings):
     OLLAMA_KEEP_ALIVE: str = "5m"
     OLLAMA_TIMEOUT_SECONDS: int = 180
     CRITIC_MODEL: str = ""
-    CRITIC_MAX_ATTEMPTS: int = 1
+    CRITIC_MAX_ATTEMPTS: int = (
+        0  # Disabled by default per Phase 17 non-leaked eval (opt-in: 1 or 2)
+    )
 
     # Vector store & retrieval
     EMBEDDING_MODEL_NAME: str = "embeddinggemma-2:740m"

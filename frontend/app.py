@@ -82,9 +82,12 @@ def _sync_chat_status(cid: str, chat: dict[str, Any]) -> None:
         if status == "complete":
             chat["ready"] = chat["analyzed"] = True
             return
-        if status == "running":
+        if status in ("queued", "running"):
             chat["ready"] = True
             state.set_poll_analysis_chat_id(cid)
+            return
+        if status == "cancelled":
+            chat["ready"] = True
             return
         if status == "failed":
             chat["ready"] = True
@@ -149,7 +152,9 @@ def _new_chat() -> None:
 
 
 def _delete_chat(cid: str) -> None:
-    _api("delete", f"/chats/{cid}")
+    r = _api("delete", f"/chats/{cid}")
+    if r is None or r.status_code not in (200, 204):
+        return
     state.get_chats().pop(cid, None)
     state.invalidate_chat_analysis(cid)
     if state.get_current_chat_id() == cid:
@@ -292,6 +297,12 @@ def _analysis_status_fragment(cid: str) -> None:
 
     done_n = sum(1 for stg in stages if stg.get("status") in ("succeeded", "complete", "skipped"))
     total_n = max(len(stages), 1)
+    if status == "queued":
+        st.progress(0, text="🤖 Analysis queued — waiting for worker …")
+        if st.button("🛑 Cancel Analysis", key=f"cancel_btn_{cid}"):
+            _cancel_analysis(cid)
+        return
+
     if status == "running":
         st.progress(
             min(int(done_n / total_n * 100), 95),
@@ -413,6 +424,8 @@ def _stream_answer(cid: str, message: str, llm_id: str) -> tuple[str, list[dict[
         with _open_stream() as resp:
             if resp.status_code == 401 and refresh_access_token(BACKEND):
                 with _open_stream() as retried:
+                    if retried.status_code != 200:
+                        raise RuntimeError(f"Stream HTTP {retried.status_code}")
                     full, sources = _read_sse_stream(retried, placeholder)
             elif resp.status_code == 200:
                 full, sources = _read_sse_stream(resp, placeholder)

@@ -178,12 +178,17 @@ async def critique_and_refine(
 
     ev = await _eval_once(summary)
     refined = summary
-    max_attempts = max(1, min(2, int(settings.CRITIC_MAX_ATTEMPTS or 1)))
+    raw_max = settings.CRITIC_MAX_ATTEMPTS
+    max_attempts = max(0, min(2, 0 if raw_max is None else int(raw_max)))
     re_scored = True
+    attempts_used = 0
 
-    if ev.quality_score < 7.0 and max_attempts >= 1:
+    for _ in range(max_attempts):
+        if ev.quality_score >= 7.0:
+            break
+        attempts_used += 1
         ev_block = (
-            f"Current summary:\n{summary[:4000]}\n\n"
+            f"Current summary:\n{refined[:4000]}\n\n"
             f"Feedback: {ev.feedback}\n"
             f"Missing entities: {', '.join(ev.missing_entities[:15])}\n"
             f"Source excerpt:\n{' '.join(str(c.get('text') or '') for c in chunks[:4])[:2500]}"
@@ -205,6 +210,7 @@ async def critique_and_refine(
             re_scored = True
         else:
             re_scored = False
+            break
 
     known = [
         str(e)
@@ -224,7 +230,9 @@ async def critique_and_refine(
         "sentence_details": ver["sentence_details"],
         "verifier_available": ver["verifier_available"],
         "critic_model": critic_model,
+        "critic_attempts": attempts_used,
         "prompt_version": PROMPT_VERSIONS["critic_eval"],
+        "refine_prompt_version": PROMPT_VERSIONS["critic_refine"] if attempts_used else None,
     }
 
 
@@ -289,7 +297,15 @@ async def extract_triples(
         if key in seen:
             continue
         seen.add(key)
-        unique.append({"subject": s, "relation": r, "object": o, "confidence": t.confidence})
+        unique.append(
+            {
+                "subject": s,
+                "relation": r,
+                "object": o,
+                "confidence": t.confidence,
+                "prompt_version": PROMPT_VERSIONS["triple_extraction"],
+            }
+        )
 
     unique.sort(key=lambda x: (0 if x["relation"] == "ACHIEVES" else 1, -x["confidence"]))
     return unique[:25]
@@ -314,9 +330,15 @@ async def detect_paper_gaps(
     if neo4j is not None:
         for rel in ("EVALUATED_ON", "TRAINED_ON"):
             for edge in neo4j.get_edges_by_type(chat_id, rel, strict=False):
-                existing_eval.add((str(edge["source"]).lower(), str(edge["target"]).lower()))
+                src = edge.get("subject") or edge.get("source") or ""
+                dst = edge.get("object") or edge.get("target") or ""
+                if src and dst:
+                    existing_eval.add((str(src).lower(), str(dst).lower()))
         for edge in neo4j.get_edges_by_type(chat_id, "APPLIED_TO", strict=False):
-            existing_task.add((str(edge["source"]).lower(), str(edge["target"]).lower()))
+            src = edge.get("subject") or edge.get("source") or ""
+            dst = edge.get("object") or edge.get("target") or ""
+            if src and dst:
+                existing_task.add((str(src).lower(), str(dst).lower()))
 
     missing_edges: list[dict[str, str]] = []
     for m in models[:8]:
@@ -351,6 +373,7 @@ async def detect_paper_gaps(
         "research_gaps": [g.model_dump() for g in parsed.research_gaps],
         "future_directions": parsed.future_directions,
         "novelty_score": parsed.overall_novelty_score,
+        "prompt_version": PROMPT_VERSIONS["gap_interpretation"],
     }
 
 
@@ -438,6 +461,7 @@ async def detect_cross_paper_gaps(
         "cross_paper_gaps": [g.model_dump() for g in parsed.cross_paper_gaps],
         "field_level_insight": parsed.field_level_insight,
         "overall_novelty_score": parsed.overall_novelty_score,
+        "prompt_version": PROMPT_VERSIONS["cross_paper_gaps"],
     }
 
 
@@ -487,7 +511,9 @@ async def compare_papers(
         max_repairs=1,
         priority=Priority.ANALYSIS,
     )
-    return parsed.model_dump()
+    out = parsed.model_dump()
+    out["prompt_version"] = PROMPT_VERSIONS["comparison"]
+    return out
 
 
 async def generate_literature_review(
@@ -570,4 +596,6 @@ async def generate_literature_review(
         "future_directions": rev_obj.future_directions,
         "overall_quality": rev_obj.overall_quality,
         "bibliography": list(bibliography or []),
+        "themes_prompt_version": PROMPT_VERSIONS["lit_review_themes"],
+        "prompt_version": PROMPT_VERSIONS["lit_review_generate"],
     }

@@ -44,7 +44,29 @@ def render_evaluation_doc(report: dict[str, Any]) -> str:
     ):
         if key in suites:
             s = suites[key]
-            lines.extend([title, "", s["markdown"], ""])
+            sm = s.get("metadata") or {}
+            extra_note = ""
+            if key == "summary":
+                extra_note = (
+                    f"*source=`{sm.get('source', 'gold')}`, "
+                    f"paper_count={sm.get('paper_count', '?')}, "
+                    f"exclude_abstract={sm.get('exclude_abstract', False)}, "
+                    f"critic_model=`{sm.get('critic_model', '')}`, "
+                    f"critic_max_attempts={sm.get('critic_max_attempts', 1)}*"
+                )
+            lines.extend([title, ""])
+            if extra_note:
+                lines.extend([extra_note, ""])
+            lines.extend([s["markdown"], ""])
+            if key == "summary" and s.get("structured_output_markdown"):
+                lines.extend(
+                    [
+                        "### Structured Output Schema Validation (JSON Schema + Bounded Repair)",
+                        "",
+                        s["structured_output_markdown"],
+                        "",
+                    ]
+                )
 
     lines.extend(
         [
@@ -68,6 +90,7 @@ async def execute_suite(
     update_docs: bool = False,
     doc_path: Path = DEFAULT_DOC_PATH,
     source: str = "gold",
+    exclude_abstract: bool | None = None,
 ) -> dict[str, Any]:
     random.seed(seed)
     if mode == "fake":
@@ -96,7 +119,11 @@ async def execute_suite(
             suites_out[name] = await run_triple_eval(mode=mode, limit=limit, seed=seed)
         elif name == "summary":
             suites_out[name] = await run_summary_eval(
-                mode=mode, limit=limit, seed=seed, source=source
+                mode=mode,
+                limit=limit,
+                seed=seed,
+                source=source,
+                exclude_abstract=exclude_abstract,
             )
         elif name == "cost":
             suites_out[name] = await run_cost_eval(mode=mode, limit=limit or 2, seed=seed)
@@ -150,6 +177,21 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_RESULTS_DIR)
     parser.add_argument("--source", default="gold", choices=["gold", "corpus"])
+    abs_group = parser.add_mutually_exclusive_group()
+    abs_group.add_argument(
+        "--exclude-abstract",
+        dest="exclude_abstract",
+        action="store_true",
+        default=None,
+        help="Exclude abstract from input sections (default True when --source corpus).",
+    )
+    abs_group.add_argument(
+        "--include-abstract",
+        dest="exclude_abstract",
+        action="store_false",
+        default=None,
+        help="Include abstract inside input sections.",
+    )
     parser.add_argument("--update-docs", action="store_true")
     args = parser.parse_args()
 
@@ -162,6 +204,7 @@ def main() -> None:
             out_dir=args.out_dir,
             update_docs=args.update_docs,
             source=args.source,
+            exclude_abstract=args.exclude_abstract,
         )
     )
     print(f"Wrote {res['json_path']} and {res['md_path']}")

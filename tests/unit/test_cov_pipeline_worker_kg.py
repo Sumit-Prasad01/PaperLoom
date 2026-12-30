@@ -562,6 +562,37 @@ async def test_stages_critique_refine_rescore_and_empty_refine(
     with pytest.raises(RuntimeError, match="critic down"):
         await stages.critique_and_refine("Draft", {}, [])
 
+    # CRITIC_MAX_ATTEMPTS=0 skips refinement completely
+    chat_calls = 0
+
+    async def _count_chat(_prompt: str, **_kw: Any) -> ChatMessage:
+        nonlocal chat_calls
+        chat_calls += 1
+        return ChatMessage(content=f"Refined v{chat_calls}")
+
+    async def _always_low(_prompt: str, _schema: Any, **_kw: Any) -> tuple[Any, dict[str, Any]]:
+        return (
+            CriticEvaluation(quality_score=4.0, feedback="Add metrics"),
+            {"attempts": 1, "repaired": False},
+        )
+
+    monkeypatch.setattr(settings, "CRITIC_MAX_ATTEMPTS", 0)
+    monkeypatch.setattr(stages.ollama_client, "structured_chat", _always_low)
+    monkeypatch.setattr(stages.ollama_client, "chat", _count_chat)
+    res_zero = await stages.critique_and_refine("Draft", {}, [])
+    assert chat_calls == 0
+    assert res_zero["critic_attempts"] == 0
+    assert res_zero["refine_prompt_version"] is None
+    assert res_zero["refined_summary"] == "Draft"
+
+    # CRITIC_MAX_ATTEMPTS=2 runs up to 2 refine iterations when score stays < 7.0
+    monkeypatch.setattr(settings, "CRITIC_MAX_ATTEMPTS", 2)
+    res_two = await stages.critique_and_refine("Draft", {}, [])
+    assert chat_calls == 2
+    assert res_two["critic_attempts"] == 2
+    assert res_two["refined_summary"] == "Refined v2"
+    assert res_two["refine_prompt_version"] is not None
+
 
 @pytest.mark.asyncio
 async def test_stages_summarize_triples_gaps_compare_and_lit_review(
@@ -663,7 +694,7 @@ async def test_stages_summarize_triples_gaps_compare_and_lit_review(
 
     fake_neo = SimpleNamespace(
         get_edges_by_type=lambda _cid, rel, strict=False: (
-            [{"source": "bert", "target": "glue"}] if rel == "EVALUATED_ON" else []
+            [{"subject": "bert", "object": "glue"}] if rel == "EVALUATED_ON" else []
         )
     )
     gaps = await stages.detect_paper_gaps(

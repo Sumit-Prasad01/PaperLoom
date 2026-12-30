@@ -111,13 +111,14 @@ def api_request(
                 time.sleep(0.25 * (attempt + 1))
                 continue
 
-            if show_error and resp.status_code >= 500:
+            if show_error and resp.status_code >= 400 and resp.status_code != 401:
                 detail = ""
                 try:
                     detail = str(resp.json().get("detail") or "")
                 except ValueError:
                     detail = ""
-                _notify_error(detail or f"Server error ({resp.status_code}) on {path}")
+                label = "Server error" if resp.status_code >= 500 else "Request error"
+                _notify_error(detail or f"{label} ({resp.status_code}) on {path}")
             return resp
         except Exception as exc:  # noqa: BLE001
             last_exc = exc
@@ -131,6 +132,39 @@ def api_request(
     return None
 
 
+def _cached_get_json(backend_url: str, path: str, token: str) -> Any | None:
+    """GET JSON helper with bounded retries and 401 refresh for cached UI reads."""
+    sess = get_http_session()
+    cur_token = token
+    refreshed = False
+    for attempt in range(_GET_RETRIES + 1):
+        try:
+            r = sess.get(
+                f"{backend_url}{path}",
+                headers={"Authorization": f"Bearer {cur_token}"},
+                timeout=_DEFAULT_GET_TIMEOUT,
+            )
+            if r.status_code == 401 and not refreshed:
+                refreshed = True
+                if refresh_access_token(backend_url, session=sess):
+                    cur_token = state.get_token() or cur_token
+                    continue
+                return None
+            if r.status_code in _RETRYABLE_STATUS and attempt < _GET_RETRIES:
+                time.sleep(0.25 * (attempt + 1))
+                continue
+            if r.status_code == 200:
+                return r.json()
+            logger.warning("cached GET %s HTTP %s", path, r.status_code)
+            return None
+        except Exception as exc:  # noqa: BLE001
+            if attempt < _GET_RETRIES:
+                time.sleep(0.25 * (attempt + 1))
+                continue
+            logger.warning("cached GET %s error: %s", path, exc)
+    return None
+
+
 @st.cache_data(ttl=30, max_entries=16, show_spinner=False)
 def fetch_chats_cached(
     backend_url: str,
@@ -138,19 +172,7 @@ def fetch_chats_cached(
     _token: str,
 ) -> list[dict[str, Any]] | None:
     _ = user_scope
-    sess = get_http_session()
-    try:
-        r = sess.get(
-            f"{backend_url}/chats",
-            headers={"Authorization": f"Bearer {_token}"},
-            timeout=_DEFAULT_GET_TIMEOUT,
-        )
-        if r.status_code == 200:
-            return r.json()
-        logger.warning("fetch_chats_cached HTTP %s", r.status_code)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("fetch_chats_cached error: %s", exc)
-    return None
+    return _cached_get_json(backend_url, "/chats", _token)
 
 
 @st.cache_data(ttl=60, max_entries=32, show_spinner=False)
@@ -161,19 +183,7 @@ def fetch_analysis_cached(
     chat_id: str,
 ) -> dict[str, Any] | None:
     _ = user_scope
-    sess = get_http_session()
-    try:
-        r = sess.get(
-            f"{backend_url}/chats/{chat_id}/analysis",
-            headers={"Authorization": f"Bearer {_token}"},
-            timeout=_DEFAULT_GET_TIMEOUT,
-        )
-        if r.status_code == 200:
-            return r.json()
-        logger.warning("fetch_analysis_cached HTTP %s", r.status_code)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("fetch_analysis_cached error: %s", exc)
-    return None
+    return _cached_get_json(backend_url, f"/chats/{chat_id}/analysis", _token)
 
 
 def invalidate_data_caches() -> None:

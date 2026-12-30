@@ -1880,25 +1880,21 @@ class TestEvaluation:
             "Client",
             _client_factory(lambda _r: httpx.Response(200, content=b"%PDF-1.4\nbody")),
         )
-        saved = download_papers.download_all(limit=2, delay_s=0.0, out_dir=out_dir)
+        saved = download_papers.download_all(
+            limit=2, delay_s=0.0, out_dir=out_dir, papers_file=records_file
+        )
         assert [p.name for p in saved] == ["2401.00001.pdf", "cs_0101001.pdf"]
 
         # Invalid arXiv ID rejected
         bad_file = tmp_path / "bad.jsonl"
         bad_file.write_text('{"arxiv_id": "../evil"}\n', encoding="utf-8")
-        monkeypatch.setattr(
-            download_papers, "load_paper_records", lambda path=bad_file: real_load(path)
-        )
         with pytest.raises(ValueError, match="Invalid arXiv identifier"):
-            download_papers.download_all(out_dir=tmp_path / "pdfs2")
+            download_papers.download_all(out_dir=tmp_path / "pdfs2", papers_file=bad_file)
 
         # Streaming size cap exceeded
-        monkeypatch.setattr(
-            download_papers, "load_paper_records", lambda path=records_file: real_load(path)
-        )
         monkeypatch.setattr(download_papers, "_MAX_PDF_BYTES", 10)
         with pytest.raises(ValueError, match="exceeds 10 bytes"):
-            download_papers.download_all(out_dir=tmp_path / "pdfs3")
+            download_papers.download_all(out_dir=tmp_path / "pdfs3", papers_file=records_file)
 
         # Non-PDF payload rejected
         monkeypatch.setattr(download_papers, "_MAX_PDF_BYTES", 1024)
@@ -1908,7 +1904,7 @@ class TestEvaluation:
             _client_factory(lambda _r: httpx.Response(200, content=b"<html>not pdf</html>")),
         )
         with pytest.raises(ValueError, match="non-PDF payload"):
-            download_papers.download_all(out_dir=tmp_path / "pdfs4")
+            download_papers.download_all(out_dir=tmp_path / "pdfs4", papers_file=records_file)
 
         # Polite sleep triggered when delay_s > 0 and multiple downloads occur
         slept: list[float] = []
@@ -1919,7 +1915,9 @@ class TestEvaluation:
             "Client",
             _client_factory(lambda _r: httpx.Response(200, content=b"%PDF-1.4\nbody")),
         )
-        download_papers.download_all(limit=2, delay_s=0.25, out_dir=out_dir)
+        download_papers.download_all(
+            limit=2, delay_s=0.25, out_dir=out_dir, papers_file=records_file
+        )
         assert slept == [0.25]
 
         # CLI main

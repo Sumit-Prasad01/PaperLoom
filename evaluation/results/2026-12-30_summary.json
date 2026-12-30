@@ -1,0 +1,150 @@
+{
+  "metadata": {
+    "suite": "summary",
+    "mode": "live",
+    "seed": 42,
+    "git_commit": "64bb9a7",
+    "python": "3.12.9",
+    "timestamp_utc": "2026-12-30T11:51:14.118455+00:00",
+    "libraries": {
+      "torch": "2.15.0+cu132",
+      "transformers": "5.27.1",
+      "sentence-transformers": "6.3.0",
+      "pymupdf": "2.3",
+      "pydantic": "2.14.4"
+    },
+    "llm_id": "qwen3.5:4b",
+    "embedder": "embeddinggemma-2:740m",
+    "source": "corpus",
+    "exclude_abstract": true,
+    "paper_count": 3,
+    "critic_model": "qwen3.5:4b",
+    "critic_max_attempts": 1
+  },
+  "metrics": {
+    "ollama_draft": {
+      "rouge_1": 0.2253,
+      "rouge_2": 0.0509,
+      "rouge_l": 0.1133,
+      "semantic_sim": 0.8736,
+      "faithfulness": 0.9649,
+      "latency_ms": 108146.7688,
+      "tokens": 2833.6667,
+      "peak_vram_mb": 1083.0
+    },
+    "ollama_plus_critic": {
+      "rouge_1": 0.2236,
+      "rouge_2": 0.0521,
+      "rouge_l": 0.1116,
+      "semantic_sim": 0.8767,
+      "faithfulness": 0.9504,
+      "latency_ms": 187775.8974,
+      "tokens": 5023.0,
+      "peak_vram_mb": 1172.3
+    }
+  },
+  "structured_output_metrics": {
+    "ExtractedEntities": {
+      "total": 3,
+      "first_pass_ok": 3,
+      "repaired_ok": 0,
+      "failed": 0,
+      "first_pass_fail_rate": 0.0,
+      "final_fail_rate": 0.0
+    },
+    "CriticEvaluation": {
+      "total": 4,
+      "first_pass_ok": 4,
+      "repaired_ok": 0,
+      "failed": 0,
+      "first_pass_fail_rate": 0.0,
+      "final_fail_rate": 0.0
+    },
+    "TripleListOutput": {
+      "total": 3,
+      "first_pass_ok": 3,
+      "repaired_ok": 0,
+      "failed": 0,
+      "first_pass_fail_rate": 0.0,
+      "final_fail_rate": 0.0
+    }
+  },
+  "structured_output_markdown": "| Schema | Total | 1st-Pass OK | Repaired OK | Failed | 1st-Pass Fail | Final Fail |\n| --- | --- | --- | --- | --- | --- | --- |\n| ExtractedEntities | 3 | 3 | 0 | 0 | 0.0% | 0.0% |\n| CriticEvaluation | 4 | 4 | 0 | 0 | 0.0% | 0.0% |\n| TripleListOutput | 3 | 3 | 0 | 0 | 0.0% | 0.0% |",
+  "markdown": "| Config | ROUGE-1 | ROUGE-2 | ROUGE-L | Semantic Sim | Faithfulness | Avg Tokens | Latency (ms) | Peak PyTorch VRAM (MB) |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| ollama_draft | 0.225 | 0.051 | 0.113 | 0.874 | 0.965 | 2833.7 | 108146.8 | 1083.0 |\n| ollama_plus_critic | 0.224 | 0.052 | 0.112 | 0.877 | 0.950 | 5023.0 | 187775.9 | 1172.3 |",
+  "suites": {
+    "summary": {
+      "metadata": {
+        "suite": "summary",
+        "mode": "live",
+        "seed": 42,
+        "git_commit": "64bb9a7",
+        "python": "3.12.9",
+        "timestamp_utc": "2026-12-30T11:51:14.118455+00:00",
+        "libraries": {
+          "torch": "2.15.0+cu132",
+          "transformers": "5.27.1",
+          "sentence-transformers": "6.3.0",
+          "pymupdf": "2.3",
+          "pydantic": "2.14.4"
+        },
+        "llm_id": "qwen3.5:4b",
+        "embedder": "embeddinggemma-2:740m",
+        "source": "corpus",
+        "exclude_abstract": true,
+        "paper_count": 3,
+        "critic_model": "qwen3.5:4b",
+        "critic_max_attempts": 1
+      },
+      "metrics": {
+        "ollama_draft": {
+          "rouge_1": 0.2253,
+          "rouge_2": 0.0509,
+          "rouge_l": 0.1133,
+          "semantic_sim": 0.8736,
+          "faithfulness": 0.9649,
+          "latency_ms": 108146.7688,
+          "tokens": 2833.6667,
+          "peak_vram_mb": 1083.0
+        },
+        "ollama_plus_critic": {
+          "rouge_1": 0.2236,
+          "rouge_2": 0.0521,
+          "rouge_l": 0.1116,
+          "semantic_sim": 0.8767,
+          "faithfulness": 0.9504,
+          "latency_ms": 187775.8974,
+          "tokens": 5023.0,
+          "peak_vram_mb": 1172.3
+        }
+      },
+      "structured_output_metrics": {
+        "ExtractedEntities": {
+          "total": 3,
+          "first_pass_ok": 3,
+          "repaired_ok": 0,
+          "failed": 0,
+          "first_pass_fail_rate": 0.0,
+          "final_fail_rate": 0.0
+        },
+        "CriticEvaluation": {
+          "total": 4,
+          "first_pass_ok": 4,
+          "repaired_ok": 0,
+          "failed": 0,
+          "first_pass_fail_rate": 0.0,
+          "final_fail_rate": 0.0
+        },
+        "TripleListOutput": {
+          "total": 3,
+          "first_pass_ok": 3,
+          "repaired_ok": 0,
+          "failed": 0,
+          "first_pass_fail_rate": 0.0,
+          "final_fail_rate": 0.0
+        }
+      },
+      "structured_output_markdown": "| Schema | Total | 1st-Pass OK | Repaired OK | Failed | 1st-Pass Fail | Final Fail |\n| --- | --- | --- | --- | --- | --- | --- |\n| ExtractedEntities | 3 | 3 | 0 | 0 | 0.0% | 0.0% |\n| CriticEvaluation | 4 | 4 | 0 | 0 | 0.0% | 0.0% |\n| TripleListOutput | 3 | 3 | 0 | 0 | 0.0% | 0.0% |",
+      "markdown": "| Config | ROUGE-1 | ROUGE-2 | ROUGE-L | Semantic Sim | Faithfulness | Avg Tokens | Latency (ms) | Peak PyTorch VRAM (MB) |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| ollama_draft | 0.225 | 0.051 | 0.113 | 0.874 | 0.965 | 2833.7 | 108146.8 | 1083.0 |\n| ollama_plus_critic | 0.224 | 0.052 | 0.112 | 0.877 | 0.950 | 5023.0 | 187775.9 | 1172.3 |"
+    }
+  }
+}

@@ -100,14 +100,17 @@ def score_pairs(
     def _run(target_model: Any, active_device: str) -> list[float]:
         import torch
 
+        dev_state = {"device": active_device}
+
         def _predict(batch: list[tuple[str, str]], dev: str) -> list[float]:
-            if dev == "cpu" and active_device != "cpu":
+            if dev == "cpu" and dev_state["device"] != "cpu":
                 inner = getattr(target_model, "model", None)
                 if inner is not None and hasattr(inner, "to"):
                     inner.to("cpu").float()
                 if hasattr(target_model, "_target_device"):
                     target_model._target_device = "cpu"
                 coordinator.set_device(_MODEL_KEY, "cpu")
+                dev_state["device"] = "cpu"
             with torch.inference_mode():
                 raw = target_model.predict(batch)
             return [float(s) for s in raw]

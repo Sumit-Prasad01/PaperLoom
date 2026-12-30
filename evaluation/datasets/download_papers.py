@@ -28,10 +28,13 @@ def load_paper_records(path: Path = PAPERS_FILE) -> list[dict]:
 
 
 def download_all(
-    limit: int | None = None, delay_s: float = 3.0, out_dir: Path = PDF_DIR
+    limit: int | None = None,
+    delay_s: float = 3.0,
+    out_dir: Path = PDF_DIR,
+    papers_file: Path = PAPERS_FILE,
 ) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
-    records = load_paper_records()
+    records = load_paper_records(path=papers_file)
     if limit is not None:
         records = records[:limit]
 

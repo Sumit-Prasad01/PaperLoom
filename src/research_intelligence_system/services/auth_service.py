@@ -262,7 +262,7 @@ async def create_session(
     data: dict[str, Any] = {
         "token": token,
         "user": user,
-        "ua_hash": hash_user_agent(user_agent),
+        "ua_hash": hash_user_agent(user_agent) if user_agent else "",
     }
     if refresh_token:
         data["refresh_token"] = refresh_token
@@ -279,8 +279,8 @@ async def restore_session(
     if not data:
         return None
     expected_ua = data.get("ua_hash")
-    if expected_ua and user_agent and expected_ua != hash_user_agent(user_agent):
-        logger.warning("[AUTH] session restore blocked due to User-Agent mismatch")
+    if expected_ua and (not user_agent or expected_ua != hash_user_agent(user_agent)):
+        logger.warning("[AUTH] session restore blocked due to missing or mismatched User-Agent")
         return None
     return data
 
