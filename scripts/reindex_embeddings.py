@@ -100,7 +100,7 @@ def main() -> None:
             ]
             vecs = embedder.embed_documents(texts)
             upserts = []
-            for p, v in zip(chunk, vecs):
+            for p, v in zip(chunk, vecs, strict=True):
                 payload = dict(p.payload or {})
                 meta = dict(payload.get("metadata") or {})
                 meta["embedding_model"] = embedder.model_name

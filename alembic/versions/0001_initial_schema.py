@@ -7,16 +7,17 @@ Create Date: 2026-12-29
 
 from __future__ import annotations
 
-from typing import Sequence, Union
+from collections.abc import Sequence
 
 import sqlalchemy as sa
-from alembic import op
 from sqlalchemy.dialects import postgresql
 
+from alembic import op
+
 revision: str = "0001_initial_schema"
-down_revision: Union[str, None] = None
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+down_revision: str | None = None
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
@@ -309,7 +310,9 @@ def upgrade() -> None:
         sa.Column("error", sa.Text(), nullable=True),
         sa.Column("attempts", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("max_attempts", sa.Integer(), nullable=False, server_default="3"),
-        sa.Column("cancel_requested", sa.Boolean(), nullable=False, server_default=sa.text("false")),
+        sa.Column(
+            "cancel_requested", sa.Boolean(), nullable=False, server_default=sa.text("false")
+        ),
         sa.Column("worker_id", sa.String(100), nullable=True),
         sa.Column("duration_ms", sa.Integer(), nullable=True),
         sa.Column("heartbeat_at", sa.DateTime(timezone=True), nullable=True),
@@ -360,7 +363,9 @@ def upgrade() -> None:
         sa.Column("output_pointer", sa.String(255), nullable=True),
         sa.Column("error", sa.Text(), nullable=True),
     )
-    op.create_index("ix_job_stages_chat_stage_status", "job_stages", ["chat_id", "stage_name", "status"])
+    op.create_index(
+        "ix_job_stages_chat_stage_status", "job_stages", ["chat_id", "stage_name", "status"]
+    )
     op.create_index("ix_job_stages_job_id", "job_stages", ["job_id"])
 
 

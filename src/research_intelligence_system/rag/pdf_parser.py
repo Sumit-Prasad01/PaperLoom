@@ -6,7 +6,7 @@ import asyncio
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -50,7 +50,7 @@ def _clean_preserve_breaks(text: str) -> str:
     return _MULTI_NL_RE.sub("\n\n", joined).strip()
 
 
-def _persist_figure_images(figures: List[ParsedFigure], figures_dir: Optional[str]) -> None:
+def _persist_figure_images(figures: list[ParsedFigure], figures_dir: str | None) -> None:
     if not figures_dir:
         return
     os.makedirs(figures_dir, exist_ok=True)
@@ -67,11 +67,11 @@ def _persist_figure_images(figures: List[ParsedFigure], figures_dir: Optional[st
 
 
 def _chunk_documents_sync(
-    documents: List[Document],
-    chat_id: Optional[str] = None,
-    paper_id: Optional[str] = None,
-    source_filename: Optional[str] = None,
-) -> List[Document]:
+    documents: list[Document],
+    chat_id: str | None = None,
+    paper_id: str | None = None,
+    source_filename: str | None = None,
+) -> list[Document]:
     valid_docs = [
         d for d in documents if d.page_content and len(d.page_content.strip()) >= MIN_CHARS
     ]
@@ -86,8 +86,8 @@ def _chunk_documents_sync(
     )
     raw_chunks = splitter.split_documents(valid_docs)
 
-    chunks: List[Document] = []
-    page_counts: Dict[int, int] = {}
+    chunks: list[Document] = []
+    page_counts: dict[int, int] = {}
     pid_prefix = str(paper_id) if paper_id else "paper"
 
     for c in raw_chunks:
@@ -100,7 +100,7 @@ def _chunk_documents_sync(
             if existing_section and existing_section != "body"
             else classify_section(text)
         )
-        meta: Dict[str, Any] = {
+        meta: dict[str, Any] = {
             **dict(c.metadata or {}),
             "section": section,
             "char_count": len(text),
@@ -132,11 +132,11 @@ def _chunk_documents_sync(
 
 
 async def create_text_chunks(
-    documents: List[Document],
-    chat_id: Optional[str] = None,
-    paper_id: Optional[str] = None,
-    source_filename: Optional[str] = None,
-) -> List[Document]:
+    documents: list[Document],
+    chat_id: str | None = None,
+    paper_id: str | None = None,
+    source_filename: str | None = None,
+) -> list[Document]:
     if not documents:
         raise CustomException("No documents provided for chunking.")
     loop = asyncio.get_running_loop()
@@ -149,14 +149,14 @@ async def create_text_chunks(
 
 async def parse_pdf_document(
     pdf_path: str,
-    chat_id: Optional[str] = None,
-    paper_id: Optional[str] = None,
-    source_filename: Optional[str] = None,
-    backend: Optional[str] = None,
-    figures_dir: Optional[str] = None,
-) -> Tuple[List[Document], ParsedDocument]:
+    chat_id: str | None = None,
+    paper_id: str | None = None,
+    source_filename: str | None = None,
+    backend: str | None = None,
+    figures_dir: str | None = None,
+) -> tuple[list[Document], ParsedDocument]:
     """Parse PDF into chunks (text + table + figure captions) and full ParsedDocument."""
-    if not os.path.exists(pdf_path):
+    if not await asyncio.to_thread(os.path.exists, pdf_path):
         raise CustomException(f"File not found: {pdf_path}")
 
     loop = asyncio.get_running_loop()
@@ -180,21 +180,21 @@ async def parse_pdf_document(
     if figures_dir and parsed_doc.figures:
         await loop.run_in_executor(_POOL, _persist_figure_images, parsed_doc.figures, figures_dir)
 
-    text_docs: List[Document] = []
-    table_chunks: List[Document] = []
-    figure_chunks: List[Document] = []
+    text_docs: list[Document] = []
+    table_chunks: list[Document] = []
+    figure_chunks: list[Document] = []
     pid_prefix = str(paper_id) if paper_id else "paper"
 
     for p in parsed_doc.pages:
-        section_buffers: Dict[str, List[str]] = {}
-        section_raw_buffers: Dict[str, List[str]] = {}
+        section_buffers: dict[str, list[str]] = {}
+        section_raw_buffers: dict[str, list[str]] = {}
         for blk in p.blocks:
             if blk.block_type == "reference":
                 continue
             if blk.block_type == "table":
                 table_idx = len(table_chunks)
                 page_num = int(p.page) + 1
-                meta: Dict[str, Any] = {
+                meta: dict[str, Any] = {
                     "type": "table",
                     "section": blk.section or "results",
                     "caption": blk.caption,
@@ -247,7 +247,7 @@ async def parse_pdf_document(
         if not fig_text:
             continue
         page_num = int(fig.page) + 1
-        fmeta: Dict[str, Any] = {
+        fmeta: dict[str, Any] = {
             "type": "figure",
             "figure_index": f_idx,
             "section": "body",
@@ -293,11 +293,11 @@ async def parse_pdf_document(
 
 async def parse_pdf_structured(
     pdf_path: str,
-    chat_id: Optional[str] = None,
-    paper_id: Optional[str] = None,
-    source_filename: Optional[str] = None,
-    backend: Optional[str] = None,
-) -> Tuple[List[Document], List[ParsedTable], str]:
+    chat_id: str | None = None,
+    paper_id: str | None = None,
+    source_filename: str | None = None,
+    backend: str | None = None,
+) -> tuple[list[Document], list[ParsedTable], str]:
     """Convenience wrapper returning `(chunks, tables, references_raw)`."""
     chunks, parsed_doc = await parse_pdf_document(
         pdf_path,
@@ -311,10 +311,10 @@ async def parse_pdf_structured(
 
 async def parse_pdf(
     pdf_path: str,
-    chat_id: Optional[str] = None,
-    paper_id: Optional[str] = None,
-    source_filename: Optional[str] = None,
-) -> List[Document]:
+    chat_id: str | None = None,
+    paper_id: str | None = None,
+    source_filename: str | None = None,
+) -> list[Document]:
     chunks, _ = await parse_pdf_document(
         pdf_path,
         chat_id=chat_id,

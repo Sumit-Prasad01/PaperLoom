@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
+from collections.abc import Sequence
+from typing import Any
 
 from src.research_intelligence_system.config.settings import settings
 from src.research_intelligence_system.domain.schemas import RELATION_TEMPLATES
@@ -42,7 +43,7 @@ def _sigmoid(x: float) -> float:
     return z / (1.0 + z)
 
 
-def split_sentences(text: str) -> List[str]:
+def split_sentences(text: str) -> list[str]:
     """Abbreviation-aware sentence splitter without dropping late summary sentences."""
     raw = (text or "").strip()
     if not raw:
@@ -62,8 +63,8 @@ def verbalize_triple(subject: str, relation: str, obj: str) -> str:
     return f"{s} {rel.replace('_', ' ').lower()} {o}."
 
 
-def _expand_numeric_forms(num_str: str, pct: str) -> Set[str]:
-    forms: Set[str] = set()
+def _expand_numeric_forms(num_str: str, pct: str) -> set[str]:
+    forms: set[str] = set()
     try:
         val = float(num_str)
     except ValueError:
@@ -80,8 +81,8 @@ def _expand_numeric_forms(num_str: str, pct: str) -> Set[str]:
     return forms
 
 
-def extract_numbers(text: str) -> List[Tuple[str, Set[str]]]:
-    found: List[Tuple[str, Set[str]]] = []
+def extract_numbers(text: str) -> list[tuple[str, set[str]]]:
+    found: list[tuple[str, set[str]]] = []
     for num_str, pct in _NUMBER_RE.findall(text or ""):
         if not pct and num_str in _IGNORE_NUMS:
             continue
@@ -96,13 +97,13 @@ def extract_numbers(text: str) -> List[Tuple[str, Set[str]]]:
 def run_deterministic_checks(
     claim: str,
     evidence_text: str,
-    known_entities: Optional[Sequence[str]] = None,
-) -> List[str]:
+    known_entities: Sequence[str] | None = None,
+) -> list[str]:
     """Fast deterministic numeric & entity grounding checks against full evidence text."""
-    failed: List[str] = []
+    failed: list[str] = []
     claim_nums = extract_numbers(claim)
     if claim_nums:
-        ev_forms: Set[str] = set()
+        ev_forms: set[str] = set()
         for num_str, pct in _NUMBER_RE.findall(evidence_text or ""):
             ev_forms.update(_expand_numeric_forms(num_str, pct))
         for raw, forms in claim_nums:
@@ -114,17 +115,21 @@ def run_deterministic_checks(
         known_lower = {str(e).strip().lower() for e in known_entities if str(e).strip()}
         for tok in _ENTITY_CODE_RE.findall(claim or ""):
             tl = tok.lower()
-            if len(tok) >= 3 and tl not in ev_lower and tl not in known_lower:
-                if any(c.isdigit() for c in tok) or tok in known_entities:
-                    failed.append(f"entity_missing:{tok}")
+            if (
+                len(tok) >= 3
+                and tl not in ev_lower
+                and tl not in known_lower
+                and (any(c.isdigit() for c in tok) or tok in known_entities)
+            ):
+                failed.append(f"entity_missing:{tok}")
     return failed
 
 
 def _normalize_chunks(
-    chunks: Sequence[Union[str, Dict[str, Any]]],
+    chunks: Sequence[str | dict[str, Any]],
     max_chunks: int = 24,
-) -> List[Dict[str, Any]]:
-    norm: List[Dict[str, Any]] = []
+) -> list[dict[str, Any]]:
+    norm: list[dict[str, Any]] = []
     for idx, item in enumerate(chunks[:max_chunks]):
         if isinstance(item, dict):
             txt = str(item.get("text") or item.get("page_content") or "").strip()
@@ -147,15 +152,15 @@ def _normalize_chunks(
 
 
 def verify_claims(
-    claims: List[str],
-    chunks: Sequence[Union[str, Dict[str, Any]]],
+    claims: list[str],
+    chunks: Sequence[str | dict[str, Any]],
     *,
     threshold: float,
-    known_entities: Optional[Sequence[str]] = None,
-    model: Optional[Any] = None,
+    known_entities: Sequence[str] | None = None,
+    model: Any | None = None,
     max_chunks: int = 24,
     priority: Priority = Priority.ANALYSIS,
-) -> Tuple[List[Dict[str, Any]], bool]:
+) -> tuple[list[dict[str, Any]], bool]:
     """Score each claim against all candidate chunks via one batched reranker pass.
 
     Returns `(results, verifier_available)`.
@@ -165,19 +170,19 @@ def verify_claims(
         return [], bool(norm_chunks)
 
     # Pair every claim with each chunk window (full chunk checked for numbers!)
-    pairs: List[Tuple[str, str]] = []
+    pairs: list[tuple[str, str]] = []
     for claim in claims:
         for ch in norm_chunks:
             pairs.append((claim, ch["text"][:1024]))
 
     try:
         flat_scores = score_pairs(pairs, priority=priority, model=model)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning(f"[VERIFIER] reranker unavailable: {exc}")
         return [], False
 
     n_chunks = len(norm_chunks)
-    results: List[Dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
     for c_idx, claim in enumerate(claims):
         slice_scores = flat_scores[c_idx * n_chunks : (c_idx + 1) * n_chunks]
         best_j = max(range(n_chunks), key=lambda j: slice_scores[j])
@@ -206,11 +211,11 @@ def verify_claims(
 
 def verify_summary(
     summary: str,
-    chunks: Sequence[Union[str, Dict[str, Any]]],
+    chunks: Sequence[str | dict[str, Any]],
     *,
-    known_entities: Optional[Sequence[str]] = None,
-    model: Optional[Any] = None,
-) -> Dict[str, Any]:
+    known_entities: Sequence[str] | None = None,
+    model: Any | None = None,
+) -> dict[str, Any]:
     sents = split_sentences(summary)
     if not sents or not chunks:
         return {
@@ -248,12 +253,12 @@ def verify_summary(
 
 
 def filter_triples(
-    triples: List[Dict[str, Any]],
-    chunks: Sequence[Union[str, Dict[str, Any]]],
+    triples: list[dict[str, Any]],
+    chunks: Sequence[str | dict[str, Any]],
     *,
-    known_entities: Optional[Sequence[str]] = None,
-    model: Optional[Any] = None,
-) -> List[Dict[str, Any]]:
+    known_entities: Sequence[str] | None = None,
+    model: Any | None = None,
+) -> list[dict[str, Any]]:
     """Annotate every triple with `is_supported`, `faithfulness_score`, and `rejected_reason`."""
     if not triples:
         return []
@@ -279,8 +284,8 @@ def filter_triples(
             for t in triples
         ]
 
-    annotated: List[Dict[str, Any]] = []
-    for t, r in zip(triples, rows):
+    annotated: list[dict[str, Any]] = []
+    for t, r in zip(triples, rows, strict=True):
         reason = None
         if not r["is_supported"]:
             if r["checks_failed"]:
@@ -299,11 +304,11 @@ def filter_triples(
 
 
 def score_gaps(
-    gaps: List[Dict[str, Any]],
-    chunks: Sequence[Union[str, Dict[str, Any]]],
+    gaps: list[dict[str, Any]],
+    chunks: Sequence[str | dict[str, Any]],
     *,
-    model: Optional[Any] = None,
-) -> List[Dict[str, Any]]:
+    model: Any | None = None,
+) -> list[dict[str, Any]]:
     """Score gap evidence on a consistent `[0, 1]` sigmoid probability scale."""
     if not gaps:
         return []
@@ -316,4 +321,4 @@ def score_gaps(
     )
     if not ok:
         return [{**g, "evidence_score": None} for g in gaps]
-    return [{**g, "evidence_score": r["score"]} for g, r in zip(gaps, rows)]
+    return [{**g, "evidence_score": r["score"]} for g, r in zip(gaps, rows, strict=True)]

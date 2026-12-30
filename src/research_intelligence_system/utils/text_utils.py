@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict
+from typing import Any
 
 _HYPHEN_SPLIT_RE = re.compile(r"(\w+)-\s+(\w+)")
 _MULTI_SPACE_RE = re.compile(r"[ \t]{2,}")
@@ -56,7 +56,7 @@ def strip_markdown_fences(raw: str) -> str:
     return _OUTER_FENCE_RE.sub("", (raw or "").strip()).strip()
 
 
-def parse_llm_json(raw: str) -> Dict[str, Any]:
+def parse_llm_json(raw: str) -> dict[str, Any]:
     """Extract and parse the first valid JSON object from an LLM response using raw_decode."""
     cleaned = strip_control_chars(strip_markdown_fences(raw))
     if not cleaned:

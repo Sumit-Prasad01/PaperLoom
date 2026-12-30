@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
 
 import bcrypt
 import jwt
@@ -81,7 +81,7 @@ def hash_user_agent(user_agent: str) -> str:
 
 def _create_token(
     user_id: str, username: str, token_type: str, ttl_minutes: int
-) -> Tuple[str, str]:
+) -> tuple[str, str]:
     jti = str(uuid.uuid4())
     now = datetime.now(timezone.utc)
     payload = {
@@ -101,7 +101,7 @@ def _create_access_token(user_id: str, username: str) -> str:
     return token
 
 
-def _create_refresh_token(user_id: str, username: str) -> Tuple[str, str]:
+def _create_refresh_token(user_id: str, username: str) -> tuple[str, str]:
     return _create_token(user_id, username, "refresh", REFRESH_TTL)
 
 
@@ -151,7 +151,7 @@ async def register_user(db: AsyncSession, email: str, username: str, password: s
     return user
 
 
-async def login_user(db: AsyncSession, email: str, password: str) -> Dict[str, Any]:
+async def login_user(db: AsyncSession, email: str, password: str) -> dict[str, Any]:
     """Verify credentials (constant-time-style) and return tokens + user claims."""
     norm_email = (email or "").strip().lower()
     result = await db.execute(select(User).where(User.email == norm_email))
@@ -217,9 +217,9 @@ async def rotate_refresh_token(db: AsyncSession, refresh_token: str) -> dict:
     }
 
 
-async def logout_user(token: str, refresh_token: Optional[str] = None) -> None:
+async def logout_user(token: str, refresh_token: str | None = None) -> None:
     """Revoke access token (if unexpired) and refresh token (only if same `sub`)."""
-    access_sub: Optional[str] = None
+    access_sub: str | None = None
     try:
         payload = jwt.decode(
             token,
@@ -255,11 +255,11 @@ async def logout_user(token: str, refresh_token: Optional[str] = None) -> None:
 async def create_session(
     token: str,
     user: dict,
-    refresh_token: Optional[str] = None,
+    refresh_token: str | None = None,
     user_agent: str = "",
 ) -> str:
     sid = str(uuid.uuid4())
-    data: Dict[str, Any] = {
+    data: dict[str, Any] = {
         "token": token,
         "user": user,
         "ua_hash": hash_user_agent(user_agent),
@@ -274,7 +274,7 @@ async def restore_session(
     session_id: str,
     user_agent: str = "",
     consume: bool = True,
-) -> Optional[dict]:
+) -> dict | None:
     data = await get_session(session_id, consume=consume)
     if not data:
         return None

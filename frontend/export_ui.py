@@ -9,7 +9,7 @@ import json
 import logging
 import zipfile
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
 import streamlit as st
@@ -37,7 +37,7 @@ def _xml_escape(value: str) -> str:
     return xml_escape(value, {'"': "&quot;"})
 
 
-def _build_summary_txt(paper: Dict[str, Any]) -> str:
+def _build_summary_txt(paper: dict[str, Any]) -> str:
     name = clean_paper_name(str(paper.get("filename") or ""))
     quality = float(paper.get("quality_score") or 0.0)
     faith = (
@@ -69,7 +69,7 @@ def _build_summary_txt(paper: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _build_entities_csv(paper: Dict[str, Any]) -> str:
+def _build_entities_csv(paper: dict[str, Any]) -> str:
     entities = paper.get("entities") or {}
     buf = io.StringIO()
     writer = csv.writer(buf)
@@ -80,7 +80,7 @@ def _build_entities_csv(paper: Dict[str, Any]) -> str:
     return buf.getvalue()
 
 
-def _build_gaps_csv(paper: Dict[str, Any]) -> str:
+def _build_gaps_csv(paper: dict[str, Any]) -> str:
     gaps = paper.get("research_gaps") or []
     buf = io.StringIO()
     writer = csv.writer(buf)
@@ -101,7 +101,7 @@ def _build_gaps_csv(paper: Dict[str, Any]) -> str:
     return buf.getvalue()
 
 
-def _build_table_csv(table: Dict[str, Any]) -> str:
+def _build_table_csv(table: dict[str, Any]) -> str:
     buf = io.StringIO()
     writer = csv.writer(buf)
     for r in table.get("rows") or []:
@@ -110,7 +110,7 @@ def _build_table_csv(table: Dict[str, Any]) -> str:
     return buf.getvalue()
 
 
-def _build_comparison_csv(comp: Dict[str, Any]) -> str:
+def _build_comparison_csv(comp: dict[str, Any]) -> str:
     table = comp.get("comparison_table") or {}
     headers = table.get("headers") or []
     rows_ = table.get("rows") or []
@@ -124,7 +124,7 @@ def _build_comparison_csv(comp: Dict[str, Any]) -> str:
     return buf.getvalue()
 
 
-def _build_evolution_csv(curve: List[Dict[str, Any]]) -> str:
+def _build_evolution_csv(curve: list[dict[str, Any]]) -> str:
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(
@@ -163,7 +163,7 @@ def _build_evolution_csv(curve: List[Dict[str, Any]]) -> str:
     return buf.getvalue()
 
 
-def _build_lit_review_txt(lit: Dict[str, Any]) -> str:
+def _build_lit_review_txt(lit: dict[str, Any]) -> str:
     themes = lit.get("themes") or []
     themes_text = " · ".join(str(t if isinstance(t, str) else t.get("gap", t)) for t in themes)
     return "\n".join(
@@ -186,9 +186,9 @@ def _build_lit_review_txt(lit: Dict[str, Any]) -> str:
     )
 
 
-def _build_graph_json(papers: List[Dict[str, Any]]) -> Dict[str, Any]:
-    nodes_map: Dict[str, Dict[str, Any]] = {}
-    edges: List[Dict[str, Any]] = []
+def _build_graph_json(papers: list[dict[str, Any]]) -> dict[str, Any]:
+    nodes_map: dict[str, dict[str, Any]] = {}
+    edges: list[dict[str, Any]] = []
     for paper in papers:
         pid = str(paper.get("paper_id") or "")
         for t in paper.get("triples") or []:
@@ -207,7 +207,7 @@ def _build_graph_json(papers: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {"nodes": list(nodes_map.values()), "edges": edges}
 
 
-def _build_graphml(papers: List[Dict[str, Any]]) -> str:
+def _build_graphml(papers: list[dict[str, Any]]) -> str:
     graph = _build_graph_json(papers)
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -230,7 +230,7 @@ def _build_graphml(papers: List[Dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def _build_metadata_json(analysis: Dict[str, Any]) -> str:
+def _build_metadata_json(analysis: dict[str, Any]) -> str:
     papers = analysis.get("papers") or []
     meta = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -261,14 +261,14 @@ def _build_metadata_json(analysis: Dict[str, Any]) -> str:
 
 
 def build_export_zip(
-    analysis: Dict[str, Any],
-    extra_bib_entries: Optional[List[Dict[str, Any]]] = None,
+    analysis: dict[str, Any],
+    extra_bib_entries: list[dict[str, Any]] | None = None,
 ) -> bytes:
     papers = analysis.get("papers") or []
     comp = analysis.get("comparison") or {}
     lit = analysis.get("literature_review") or {}
     evolution_curve = (analysis.get("evolution") or {}).get("curve") or []
-    files_written: List[str] = []
+    files_written: list[str] = []
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -307,7 +307,7 @@ def build_export_zip(
             _write("literature_review.tex", build_lit_review_latex(lit, bib_stem="references"))
             try:
                 _write("literature_review.docx", build_lit_review_docx(lit))
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.warning("DOCX generation skipped during export: %s", exc)
         if any(p.get("triples") for p in papers):
             _write("knowledge_graph.graphml", _build_graphml(papers))
@@ -328,20 +328,20 @@ def build_export_zip(
     return buf.read()
 
 
-def _content_hash(analysis: Dict[str, Any], extra_entries: List[Dict[str, Any]]) -> str:
+def _content_hash(analysis: dict[str, Any], extra_entries: list[dict[str, Any]]) -> str:
     payload = json.dumps(
         {"analysis": analysis, "extra": extra_entries}, sort_keys=True, default=str
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
 
 
-def render_export_button(analysis: Dict[str, Any]) -> None:
+def render_export_button(analysis: dict[str, Any]) -> None:
     st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
     try:
         papers = analysis.get("papers") or []
         lit = analysis.get("literature_review") or {}
         bib_key = f"bib_seeded_{st.session_state.get('current_chat_id', 'default')}"
-        extra_entries: List[Dict[str, Any]] = st.session_state.get(bib_key, [])
+        extra_entries: list[dict[str, Any]] = st.session_state.get(bib_key, [])
 
         name = clean_paper_name(
             str(papers[0].get("filename") or "analysis") if papers else "analysis",

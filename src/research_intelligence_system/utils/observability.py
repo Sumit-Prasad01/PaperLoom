@@ -4,17 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+from collections.abc import Callable
 from contextvars import ContextVar, Token
-from typing import Any, Callable, Dict, Optional, TypeVar
+from typing import Any, TypeVar
 
 T = TypeVar("T")
 
-request_id_var: ContextVar[Optional[str]] = ContextVar("request_id", default=None)
-user_id_var: ContextVar[Optional[str]] = ContextVar("user_id", default=None)
-chat_id_var: ContextVar[Optional[str]] = ContextVar("chat_id", default=None)
-paper_id_var: ContextVar[Optional[str]] = ContextVar("paper_id", default=None)
+request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
+user_id_var: ContextVar[str | None] = ContextVar("user_id", default=None)
+chat_id_var: ContextVar[str | None] = ContextVar("chat_id", default=None)
+paper_id_var: ContextVar[str | None] = ContextVar("paper_id", default=None)
 
-_stage_usage_var: ContextVar[Optional[Dict[str, Any]]] = ContextVar("stage_usage", default=None)
+_stage_usage_var: ContextVar[dict[str, Any] | None] = ContextVar("stage_usage", default=None)
 
 
 def _safe_int(value: Any, default: int = 0) -> int:
@@ -24,9 +25,9 @@ def _safe_int(value: Any, default: int = 0) -> int:
         return default
 
 
-def get_log_context() -> Dict[str, str]:
+def get_log_context() -> dict[str, str]:
     """Return active non-empty correlation IDs (never PII/secrets)."""
-    ctx: Dict[str, str] = {}
+    ctx: dict[str, str] = {}
     for key, var in (
         ("request_id", request_id_var),
         ("user_id", user_id_var),
@@ -39,7 +40,7 @@ def get_log_context() -> Dict[str, str]:
     return ctx
 
 
-def begin_stage_usage() -> Token[Optional[Dict[str, Any]]]:
+def begin_stage_usage() -> Token[dict[str, Any] | None]:
     """Start accumulating LLM model + token usage for the current stage."""
     return _stage_usage_var.set(
         {
@@ -52,7 +53,7 @@ def begin_stage_usage() -> Token[Optional[Dict[str, Any]]]:
     )
 
 
-def end_stage_usage(token: Token[Optional[Dict[str, Any]]]) -> Dict[str, Any]:
+def end_stage_usage(token: Token[dict[str, Any] | None]) -> dict[str, Any]:
     """Read accumulated usage for the current stage and reset the contextvar safely."""
     data = _stage_usage_var.get() or {}
     try:

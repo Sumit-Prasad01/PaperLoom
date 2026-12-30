@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
-from typing import List
 
 from sqlalchemy import select
 
@@ -17,7 +16,7 @@ from src.research_intelligence_system.knowledge_graph.neo4j_service import (
 )
 
 
-async def find_orphan_chats(delete_orphans: bool = False) -> List[str]:
+async def find_orphan_chats(delete_orphans: bool = False) -> list[str]:
     try:
         neo4j = Neo4jService()
         graph_chats = set(neo4j.list_chat_ids())

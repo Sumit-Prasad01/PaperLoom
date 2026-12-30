@@ -14,19 +14,12 @@ import heapq
 import itertools
 import threading
 import time
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import (
     Any,
-    AsyncIterator,
-    Callable,
-    Dict,
-    Iterator,
-    List,
-    Optional,
-    Sequence,
-    Tuple,
     TypeVar,
 )
 
@@ -52,7 +45,7 @@ class PriorityGPUSemaphore:
         self._max = max(1, int(max_concurrent))
         self._active = 0
         self._cond = threading.Condition()
-        self._waiters: List[Tuple[int, int]] = []
+        self._waiters: list[tuple[int, int]] = []
         self._counter = itertools.count()
         self._local = threading.local()
 
@@ -101,7 +94,7 @@ def _torch_module() -> Any:
         import torch
 
         return torch
-    except Exception:
+    except ImportError:
         return None
 
 
@@ -118,7 +111,7 @@ def resolve_device(prefer_gpu: bool = True) -> str:
     return "cuda" if cuda_available() else "cpu"
 
 
-def get_gpu_memory_info() -> Dict[str, Any]:
+def get_gpu_memory_info() -> dict[str, Any]:
     """Return informational VRAM telemetry safe on CPU-only machines."""
     torch = _torch_module()
     force_cpu = bool(settings.FORCE_CPU)
@@ -149,7 +142,7 @@ def get_gpu_memory_info() -> Dict[str, Any]:
             "free_mb": round(free_b / (1024**2), 2),
             "total_mb": round(total_b / (1024**2), 2),
         }
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning(f"[GPU] mem_get_info failed: {exc}")
         return {
             "cuda_available": True,
@@ -170,7 +163,7 @@ def clear_cuda_cache() -> None:
     if torch is not None and torch.cuda.is_available():
         try:
             torch.cuda.empty_cache()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.debug(f"[GPU] empty_cache skipped: {exc}")
 
 
@@ -195,8 +188,8 @@ def _is_cuda_oom(exc: BaseException) -> bool:
 def sort_by_length_batches(
     items: Sequence[T],
     batch_size: int,
-    key: Optional[Callable[[T], int]] = None,
-) -> Tuple[List[int], List[List[T]]]:
+    key: Callable[[T], int] | None = None,
+) -> tuple[list[int], list[list[T]]]:
     if not items:
         return [], []
     bs = max(1, int(batch_size))
@@ -206,25 +199,25 @@ def sort_by_length_batches(
     return order, batches
 
 
-def restore_order(sorted_indices: Sequence[int], outputs: Sequence[R]) -> List[R]:
+def restore_order(sorted_indices: Sequence[int], outputs: Sequence[R]) -> list[R]:
     if len(sorted_indices) != len(outputs):
         raise ValueError(
             f"restore_order length mismatch: indices={len(sorted_indices)} outputs={len(outputs)}"
         )
-    restored: List[Any] = [None] * len(sorted_indices)
-    for orig_idx, val in zip(sorted_indices, outputs):
+    restored: list[Any] = [None] * len(sorted_indices)
+    for orig_idx, val in zip(sorted_indices, outputs, strict=True):
         restored[orig_idx] = val
     return restored
 
 
 def run_with_oom_retry(
-    fn: Callable[[List[T], str], List[R]],
+    fn: Callable[[list[T], str], list[R]],
     items: Sequence[T],
     batch_size: int,
-    device: Optional[str] = None,
+    device: str | None = None,
     min_batch_size: int = 1,
-    on_cpu_fallback: Optional[Callable[[], None]] = None,
-) -> List[R]:
+    on_cpu_fallback: Callable[[], None] | None = None,
+) -> list[R]:
     """Run batched GPU work; on CUDA OOM halve batch down to 1, then fall back to CPU."""
     if not items:
         return []
@@ -234,7 +227,7 @@ def run_with_oom_retry(
 
     while True:
         try:
-            outputs: List[R] = []
+            outputs: list[R] = []
             for start in range(0, len(item_list), current_bs):
                 outputs.extend(fn(item_list[start : start + current_bs], active_device))
             return outputs
@@ -263,7 +256,7 @@ class ModelSpec:
     loader: Callable[[str], Any]
     approx_gb: float = 0.6
     policy: str = "stage"  # resident | stage
-    unloader: Optional[Callable[[Any], None]] = None
+    unloader: Callable[[Any], None] | None = None
     dtype: str = "float16"
     instance: Any = None
     device: str = "cpu"
@@ -275,10 +268,10 @@ class ModelSpec:
 class ResourceCoordinator:
     """Single GPU/Ollama execution coordinator preventing 4 GB VRAM contention."""
 
-    def __init__(self, budget_gb: Optional[float] = None, max_concurrent: int = 1) -> None:
+    def __init__(self, budget_gb: float | None = None, max_concurrent: int = 1) -> None:
         self._budget_gb = float(budget_gb if budget_gb is not None else settings.GPU_BUDGET_GB)
         self._lock = threading.RLock()
-        self._specs: Dict[str, ModelSpec] = {}
+        self._specs: dict[str, ModelSpec] = {}
         self.semaphore = PriorityGPUSemaphore(max_concurrent=max_concurrent)
 
     def register(
@@ -287,7 +280,7 @@ class ResourceCoordinator:
         loader: Callable[[str], Any],
         approx_gb: float = 0.6,
         policy: str = "stage",
-        unloader: Optional[Callable[[Any], None]] = None,
+        unloader: Callable[[Any], None] | None = None,
         dtype: str = "float16",
     ) -> None:
         with self._lock:
@@ -320,7 +313,7 @@ class ResourceCoordinator:
             if spec is not None:
                 spec.device = device
 
-    def _free_vram_gb(self) -> Optional[float]:
+    def _free_vram_gb(self) -> float | None:
         info = get_gpu_memory_info()
         if not info.get("cuda_enabled") or info.get("total_mb", 0.0) <= 0:
             return None
@@ -335,7 +328,7 @@ class ResourceCoordinator:
                 spec.unloader(obj)
             elif hasattr(obj, "to"):
                 obj.to("cpu")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.debug(f"[RESOURCE] unloader warning for '{spec.name}': {exc}")
         spec.instance = None
         spec.device = "cpu"
@@ -400,7 +393,7 @@ class ResourceCoordinator:
         name: str,
         priority: Priority = Priority.ANALYSIS,
         prefer_gpu: bool = True,
-        release_on_exit: Optional[bool] = None,
+        release_on_exit: bool | None = None,
     ) -> Iterator[Any]:
         with self.semaphore.slot(priority=priority):
             model = self.get(name, prefer_gpu=prefer_gpu)
@@ -426,7 +419,7 @@ class ResourceCoordinator:
         async with self.semaphore.async_slot(priority=priority):
             yield
 
-    def status(self) -> Dict[str, Any]:
+    def status(self) -> dict[str, Any]:
         with self._lock:
             models = {
                 n: {

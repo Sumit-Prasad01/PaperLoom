@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Dict, List, Optional
 
 import redis.asyncio as aioredis
 
@@ -19,9 +18,9 @@ from src.research_intelligence_system.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-_redis: Optional[aioredis.Redis] = None
-_redis_lock: Optional[asyncio.Lock] = None
-_redis_lock_loop: Optional[asyncio.AbstractEventLoop] = None
+_redis: aioredis.Redis | None = None
+_redis_lock: asyncio.Lock | None = None
+_redis_lock_loop: asyncio.AbstractEventLoop | None = None
 
 # Atomic INCR + EXPIRE (prevents permanent lockout/rate-limit keys on dropped connection)
 _INCR_WITH_TTL_LUA = """
@@ -77,7 +76,7 @@ async def check_redis_health(timeout_s: float = 2.0) -> bool:
             return bool(await r.ping())
 
         return await asyncio.wait_for(_ping(), timeout=timeout_s)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning(f"Redis health check failed: {exc}")
         return False
 
@@ -88,7 +87,7 @@ async def get_chat_version(chat_id: str) -> int:
         r = await get_redis()
         val = await r.get(f"chat_version:{chat_id}")
         return int(val) if val is not None else 0
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.debug(f"[REDIS] get_chat_version failed for {chat_id}: {exc}")
         return 0
 
@@ -97,7 +96,7 @@ async def bump_chat_version(chat_id: str) -> int:
     try:
         r = await get_redis()
         return int(await r.incr(f"chat_version:{chat_id}"))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning(f"[REDIS] bump_chat_version failed for {chat_id}: {exc}")
         return 0
 
@@ -114,10 +113,10 @@ async def push_message(chat_id: str, role: str, content: str) -> None:
         await pipe.execute()
 
 
-async def get_memory(chat_id: str) -> List[Dict[str, str]]:
+async def get_memory(chat_id: str) -> list[dict[str, str]]:
     r = await get_redis()
     raw = await r.lrange(f"chat_memory:{chat_id}", 0, -1)
-    out: List[Dict[str, str]] = []
+    out: list[dict[str, str]] = []
     for item in raw:
         try:
             parsed = json.loads(item)
@@ -150,13 +149,13 @@ async def is_token_blocked(jti: str) -> bool:
 
 
 # ── Rotating single-use refresh tokens ────────────────────────────────────────
-async def store_refresh_token(jti: str, user_id: str, ttl_seconds: Optional[int] = None) -> None:
+async def store_refresh_token(jti: str, user_id: str, ttl_seconds: int | None = None) -> None:
     r = await get_redis()
     ttl = max(1, int(ttl_seconds if ttl_seconds is not None else REFRESH_TTL * 60))
     await r.setex(f"refresh:{jti}", ttl, user_id)
 
 
-async def consume_refresh_token(jti: str) -> Optional[str]:
+async def consume_refresh_token(jti: str) -> str | None:
     """Atomically read and delete a refresh token (single-use rotation)."""
     r = await get_redis()
     val = await r.getdel(f"refresh:{jti}")
@@ -178,8 +177,9 @@ async def _incr_with_ttl(key: str, window_seconds: int) -> int:
     window = max(1, int(window_seconds))
     try:
         return int(await r.eval(_INCR_WITH_TTL_LUA, 1, key, str(window)))
-    except Exception:
+    except Exception as exc:  # noqa: BLE001
         # FakeRedis / older test doubles without Lua `eval`
+        logger.debug(f"[REDIS] Lua eval fallback for {key}: {exc}")
         count = int(await r.incr(key))
         await r.expire(key, window)
         return count
@@ -197,7 +197,7 @@ async def check_rate_limit(
             ttl = await r.ttl(key)
             return False, max(1, int(ttl) if ttl and ttl > 0 else window_seconds)
         return True, 0
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning(f"[RATE LIMIT] Redis error for {scope} (failing open): {exc}")
         return True, 0
 
@@ -210,7 +210,7 @@ async def get_login_failures(key_suffix: str) -> tuple[int, int]:
         count = int(raw) if raw else 0
         ttl = await r.ttl(key) if count > 0 else 0
         return count, max(0, int(ttl))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning(f"[LOCKOUT] Redis read failed (failing open): {exc}")
         return 0, 0
 
@@ -218,7 +218,7 @@ async def get_login_failures(key_suffix: str) -> tuple[int, int]:
 async def record_login_failure(key_suffix: str, lockout_seconds: int) -> int:
     try:
         return await _incr_with_ttl(f"login_fail:{key_suffix}", lockout_seconds)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning(f"[LOCKOUT] Redis write failed: {exc}")
         return 0
 
@@ -227,7 +227,7 @@ async def clear_login_failures(key_suffix: str) -> None:
     try:
         r = await get_redis()
         await r.delete(f"login_fail:{key_suffix}")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.debug(f"[LOCKOUT] clear failed: {exc}")
 
 
@@ -237,7 +237,7 @@ async def save_session(session_id: str, data: dict) -> None:
     await r.setex(f"session:{session_id}", SESSION_TTL, json.dumps(data))
 
 
-async def get_session(session_id: str, consume: bool = False) -> Optional[dict]:
+async def get_session(session_id: str, consume: bool = False) -> dict | None:
     r = await get_redis()
     key = f"session:{session_id}"
     raw = await r.getdel(key) if consume else await r.get(key)

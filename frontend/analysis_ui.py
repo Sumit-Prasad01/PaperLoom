@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import html
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import pandas as pd
 import streamlit as st
@@ -19,10 +19,10 @@ from frontend.page_viewer import fetch_figure_png, render_view_page_button
 from src.research_intelligence_system.utils.text_utils import clean_paper_title
 
 
-def _render_knowledge_graph(papers: List[Dict[str, Any]]) -> None:
+def _render_knowledge_graph(papers: list[dict[str, Any]]) -> None:
     try:
-        nodes_map: Dict[str, Tuple[str, str, str, str]] = {}
-        edges: List[Tuple[str, str, str, float, Optional[float]]] = []
+        nodes_map: dict[str, tuple[str, str, str, str]] = {}
+        edges: list[tuple[str, str, str, float, float | None]] = []
         for paper in papers:
             for t in paper.get("triples", []):
                 s = str(t.get("subject", "")).strip()
@@ -51,7 +51,7 @@ def _render_knowledge_graph(papers: List[Dict[str, Any]]) -> None:
         st.caption(f"⬡ {len(nodes_map)} nodes · {len(edges)} edges · color-coded by relation type")
     except ImportError:
         st.warning("Install `pyvis` to enable graph visualization.")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         st.error(f"Graph render error: {exc}")
 
 
@@ -63,10 +63,10 @@ def _normalize_ranking(ranking: Any) -> str:
     return ""
 
 
-def _safe_dataframe(headers: List[Any], rows: List[Any]) -> pd.DataFrame:
+def _safe_dataframe(headers: list[Any], rows: list[Any]) -> pd.DataFrame:
     cols = [str(h) for h in headers]
     width = len(cols)
-    norm_rows: List[List[str]] = []
+    norm_rows: list[list[str]] = []
     for row in rows:
         if isinstance(row, list):
             vals = [str(c) for c in row[:width]]
@@ -77,9 +77,9 @@ def _safe_dataframe(headers: List[Any], rows: List[Any]) -> pd.DataFrame:
 
 
 def render_analysis(
-    analysis: Dict[str, Any],
+    analysis: dict[str, Any],
     backend_url: str = "",
-    headers: Optional[Dict[str, str]] = None,
+    headers: dict[str, str] | None = None,
     chat_id: str = "",
     on_remove_paper=None,
 ) -> None:
@@ -110,10 +110,10 @@ def render_analysis(
 
 
 def _render_overview_tab(
-    analysis: Dict[str, Any],
-    papers: List[Dict[str, Any]],
+    analysis: dict[str, Any],
+    papers: list[dict[str, Any]],
     backend_url: str,
-    headers: Optional[Dict[str, str]],
+    headers: dict[str, str] | None,
     chat_id: str,
     on_remove_paper=None,
 ) -> None:
@@ -174,13 +174,17 @@ def _render_overview_tab(
                 unsafe_allow_html=True,
             )
         with hdr_cols[1]:
-            if callable(on_remove_paper) and paper_id and chat_id:
-                if st.button(
+            if (
+                callable(on_remove_paper)
+                and paper_id
+                and chat_id
+                and st.button(
                     "🗑 Remove",
                     key=f"rm_paper_{chat_id}_{paper_id}",
                     help=f"Remove {clean_name} from this chat",
-                ):
-                    on_remove_paper(chat_id, paper_id)
+                )
+            ):
+                on_remove_paper(chat_id, paper_id)
 
         c1, c2, c3 = st.columns(3)
         c1.metric("Quality Score", f"{quality:.1f} / 10")
@@ -268,6 +272,7 @@ def _render_overview_tab(
             for col, (label, key) in zip(
                 cols,
                 [("🤖 Models", "models"), ("📊 Datasets", "datasets"), ("📏 Metrics", "metrics")],
+                strict=True,
             ):
                 with col:
                     st.markdown(
@@ -377,7 +382,7 @@ def _render_overview_tab(
                         if r.get("linked_paper_id")
                         else ""
                     )
-                    meta_parts: List[str] = []
+                    meta_parts: list[str] = []
                     if r.get("doi"):
                         meta_parts.append(f"DOI: {html.escape(str(r['doi']))}")
                     elif r.get("arxiv_id"):

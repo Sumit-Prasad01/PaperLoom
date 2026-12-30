@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from src.research_intelligence_system.knowledge_graph.neo4j_service import Neo4jService
 from src.research_intelligence_system.utils.logger import get_logger
@@ -15,7 +15,7 @@ _POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="graph_builder")
 
 
 class GraphBuilder:
-    def __init__(self, neo4j: Optional[Neo4jService] = None) -> None:
+    def __init__(self, neo4j: Neo4jService | None = None) -> None:
         self.neo4j = neo4j if neo4j is not None else Neo4jService()
 
     def build_sync(
@@ -23,8 +23,8 @@ class GraphBuilder:
         chat_id: str,
         paper_id: str,
         filename: str,
-        entities: Dict[str, Any],
-        triples: List[Dict[str, Any]],
+        entities: dict[str, Any],
+        triples: list[dict[str, Any]],
     ) -> None:
         """Build paper node, entity nodes, paper-entity links, and triples synchronously."""
         self.neo4j.create_paper_node(chat_id, paper_id, filename)
@@ -42,8 +42,8 @@ class GraphBuilder:
         self,
         chat_id: str,
         paper_id: str,
-        entities: Dict[str, Any],
-        triples: List[Dict[str, Any]],
+        entities: dict[str, Any],
+        triples: list[dict[str, Any]],
         filename: str = "",
     ) -> None:
         loop = asyncio.get_running_loop()
@@ -61,7 +61,7 @@ class GraphBuilder:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(_POOL, self.neo4j.delete_chat_graph, chat_id)
 
-    async def delete_paper_graph(self, paper_id: str, chat_id: Optional[str] = None) -> bool:
+    async def delete_paper_graph(self, paper_id: str, chat_id: str | None = None) -> bool:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(_POOL, self.neo4j.delete_paper_graph, paper_id, chat_id)
 
@@ -69,7 +69,7 @@ class GraphBuilder:
         self,
         chat_id: str,
         paper_id: str,
-        references: List[Dict[str, Any]],
+        references: list[dict[str, Any]],
     ) -> int:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(

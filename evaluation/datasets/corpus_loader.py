@@ -5,12 +5,12 @@ from __future__ import annotations
 import csv
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 DEFAULT_MANIFEST_PATH = Path("artifacts/corpus/manifest.csv")
 _SENT_BOUNDARY_RE = re.compile(r"(?<=[.!?])\s+")
 
-_SECTION_HEADERS: List[tuple[str, re.Pattern[str]]] = [
+_SECTION_HEADERS: list[tuple[str, re.Pattern[str]]] = [
     ("abstract", re.compile(r"^\s*(?:abstract)\s*:?\s*$", re.IGNORECASE)),
     (
         "introduction",
@@ -46,7 +46,7 @@ _SECTION_HEADERS: List[tuple[str, re.Pattern[str]]] = [
 ]
 
 
-def _classify_heading(line: str) -> Optional[str]:
+def _classify_heading(line: str) -> str | None:
     stripped = line.strip()
     if not stripped or len(stripped) > 65 or stripped.endswith("."):
         return None
@@ -56,10 +56,10 @@ def _classify_heading(line: str) -> Optional[str]:
     return None
 
 
-def _chunk_sentences(text: str, max_chars: int = 900) -> List[str]:
+def _chunk_sentences(text: str, max_chars: int = 900) -> list[str]:
     sents = [s.strip() for s in _SENT_BOUNDARY_RE.split((text or "").strip()) if s.strip()]
-    chunks: List[str] = []
-    buf: List[str] = []
+    chunks: list[str] = []
+    buf: list[str] = []
     cur_len = 0
     for sent in sents:
         slen = len(sent)
@@ -81,9 +81,9 @@ def _chunk_sentences(text: str, max_chars: int = 900) -> List[str]:
     return chunks
 
 
-def split_text_into_sections(text: str, fallback_abstract: str = "") -> Dict[str, str]:
+def split_text_into_sections(text: str, fallback_abstract: str = "") -> dict[str, str]:
     """Split extracted PDF text into canonical research-paper sections (`frontmatter` pre-heading)."""
-    buckets: Dict[str, List[str]] = {
+    buckets: dict[str, list[str]] = {
         "frontmatter": [],
         "abstract": [],
         "introduction": [],
@@ -118,7 +118,7 @@ def split_text_into_sections(text: str, fallback_abstract: str = "") -> Dict[str
 def extract_pdf_text_pymupdf(pdf_path: Path, max_pages: int = 16) -> str:
     import pymupdf
 
-    parts: List[str] = []
+    parts: list[str] = []
     with pymupdf.open(str(pdf_path)) as doc:
         for idx in range(min(len(doc), max_pages)):
             page_text = doc[idx].get_text("text") or ""
@@ -129,12 +129,12 @@ def extract_pdf_text_pymupdf(pdf_path: Path, max_pages: int = 16) -> str:
 
 def load_corpus_manifest(
     manifest_path: Path = DEFAULT_MANIFEST_PATH,
-    limit: Optional[int] = None,
+    limit: int | None = None,
     require_pdf: bool = True,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     if not manifest_path.exists():
         return []
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     with manifest_path.open("r", encoding="utf-8", newline="") as fh:
         reader = csv.DictReader(fh)
         for row in reader:
@@ -161,12 +161,12 @@ def load_corpus_manifest(
 
 def load_corpus_papers(
     manifest_path: Path = DEFAULT_MANIFEST_PATH,
-    limit: Optional[int] = None,
+    limit: int | None = None,
     max_pages: int = 16,
     exclude_abstract_from_body: bool = False,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     entries = load_corpus_manifest(manifest_path=manifest_path, limit=limit, require_pdf=True)
-    papers: List[Dict[str, Any]] = []
+    papers: list[dict[str, Any]] = []
     for entry in entries:
         pdf_path = Path(entry["pdf_path"])
         raw_text = extract_pdf_text_pymupdf(pdf_path, max_pages=max_pages)
@@ -176,7 +176,7 @@ def load_corpus_papers(
             body_sections = {"introduction": entry["abstract"]}
         active_sections = body_sections if exclude_abstract_from_body else sections
 
-        chunks: List[Dict[str, str]] = []
+        chunks: list[dict[str, str]] = []
         for sec, txt in active_sections.items():
             for piece in _chunk_sentences(txt, max_chars=900):
                 chunks.append({"section": sec, "text": piece})

@@ -13,8 +13,9 @@ import base64
 import hashlib
 import json
 import math
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Dict, List, Optional, Tuple, Type, TypeVar
+from typing import Any, TypeVar
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -54,20 +55,20 @@ _VLM_KEYWORDS = (
 )
 
 # Process-local SHA-256 VLM cache (avoids re-describing logos/re-uploads)
-_vlm_cache: Dict[str, str] = {}
+_vlm_cache: dict[str, str] = {}
 
 
 @dataclass
 class ChatMessage:
     content: str
-    usage_metadata: Optional[Dict[str, int]] = None
+    usage_metadata: dict[str, int] | None = None
 
 
 class OllamaClient:
     """Shared async client for all local Ollama endpoints."""
 
     def __init__(self) -> None:
-        self._client: Optional[httpx.AsyncClient] = None
+        self._client: httpx.AsyncClient | None = None
         self._lock = asyncio.Lock()
 
     def base_url(self) -> str:
@@ -90,10 +91,10 @@ class OllamaClient:
             await self._client.aclose()
         self._client = None
 
-    async def _post_with_retry(self, path: str, payload: Dict[str, Any]) -> httpx.Response:
+    async def _post_with_retry(self, path: str, payload: dict[str, Any]) -> httpx.Response:
         client = await self._get_client()
         url = f"{self.base_url()}{path}"
-        last_exc: Optional[Exception] = None
+        last_exc: Exception | None = None
         for attempt in range(_MAX_RETRIES + 1):
             try:
                 resp = await client.post(url, json=payload)
@@ -121,19 +122,19 @@ class OllamaClient:
 
     async def chat(
         self,
-        prompt: str | List[Dict[str, Any]],
+        prompt: str | list[dict[str, Any]],
         *,
-        model: Optional[str] = None,
+        model: str | None = None,
         temperature: float = 0.2,
         max_tokens: int = 2048,
-        json_schema: Optional[Dict[str, Any]] = None,
+        json_schema: dict[str, Any] | None = None,
         json_mode: bool = False,
         priority: Priority = Priority.ANALYSIS,
     ) -> ChatMessage:
         """Non-streaming Ollama `/api/chat` call serialized on `ResourceCoordinator`."""
         resolved_model = (model or settings.OLLAMA_MODEL or "qwen3.5:4b").strip()
         messages = prompt if isinstance(prompt, list) else [{"role": "user", "content": prompt}]
-        payload: Dict[str, Any] = {
+        payload: dict[str, Any] = {
             "model": resolved_model,
             "messages": messages,
             "stream": False,
@@ -165,9 +166,9 @@ class OllamaClient:
 
     async def stream_chat(
         self,
-        prompt: str | List[Dict[str, Any]],
+        prompt: str | list[dict[str, Any]],
         *,
-        model: Optional[str] = None,
+        model: str | None = None,
         temperature: float = 0.2,
         max_tokens: int = 2048,
         priority: Priority = Priority.QA,
@@ -175,7 +176,7 @@ class OllamaClient:
         """True incremental NDJSON streaming from Ollama `/api/chat` (fixes H-17)."""
         resolved_model = (model or settings.OLLAMA_MODEL or "qwen3.5:4b").strip()
         messages = prompt if isinstance(prompt, list) else [{"role": "user", "content": prompt}]
-        payload: Dict[str, Any] = {
+        payload: dict[str, Any] = {
             "model": resolved_model,
             "messages": messages,
             "stream": True,
@@ -189,51 +190,53 @@ class OllamaClient:
         }
         client = await self._get_client()
         url = f"{self.base_url()}/api/chat"
-        async with coordinator.ollama_slot(priority=priority):
-            async with client.stream("POST", url, json=payload) as resp:
-                if resp.status_code != 200:
-                    body = await resp.aread()
-                    raise RuntimeError(
-                        f"Ollama stream HTTP {resp.status_code}: {body.decode('utf-8', 'ignore')[:200]}"
+        async with (
+            coordinator.ollama_slot(priority=priority),
+            client.stream("POST", url, json=payload) as resp,
+        ):
+            if resp.status_code != 200:
+                body = await resp.aread()
+                raise RuntimeError(
+                    f"Ollama stream HTTP {resp.status_code}: {body.decode('utf-8', 'ignore')[:200]}"
+                )
+            async for line in resp.aiter_lines():
+                if not line:
+                    continue
+                try:
+                    chunk = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                delta = (chunk.get("message") or {}).get("content")
+                if delta:
+                    yield ChatMessage(content=str(delta))
+                if chunk.get("done"):
+                    inp = int(chunk.get("prompt_eval_count") or 0)
+                    out = int(chunk.get("eval_count") or 0)
+                    final_msg = ChatMessage(
+                        content="",
+                        usage_metadata={
+                            "input_tokens": inp,
+                            "output_tokens": out,
+                            "total_tokens": inp + out,
+                        },
                     )
-                async for line in resp.aiter_lines():
-                    if not line:
-                        continue
-                    try:
-                        chunk = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    delta = (chunk.get("message") or {}).get("content")
-                    if delta:
-                        yield ChatMessage(content=str(delta))
-                    if chunk.get("done"):
-                        inp = int(chunk.get("prompt_eval_count") or 0)
-                        out = int(chunk.get("eval_count") or 0)
-                        final_msg = ChatMessage(
-                            content="",
-                            usage_metadata={
-                                "input_tokens": inp,
-                                "output_tokens": out,
-                                "total_tokens": inp + out,
-                            },
-                        )
-                        record_llm_usage(resolved_model, final_msg)
-                        break
+                    record_llm_usage(resolved_model, final_msg)
+                    break
 
     async def structured_chat(
         self,
         prompt: str,
-        schema: Type[T],
+        schema: type[T],
         *,
-        model: Optional[str] = None,
+        model: str | None = None,
         max_tokens: int = 2048,
         max_repairs: int = 1,
         priority: Priority = Priority.ANALYSIS,
-    ) -> Tuple[T, Dict[str, Any]]:
+    ) -> tuple[T, dict[str, Any]]:
         """Call Ollama with native JSON Schema `format` + Pydantic validation + bounded repair."""
         json_schema = schema.model_json_schema()
         current_prompt = prompt
-        last_err: Optional[Exception] = None
+        last_err: Exception | None = None
         total = 1 + max(0, max_repairs)
 
         for attempt in range(total):
@@ -267,12 +270,12 @@ class OllamaClient:
 
     async def embed_batch(
         self,
-        texts: List[str],
+        texts: list[str],
         *,
-        model: Optional[str] = None,
+        model: str | None = None,
         batch_size: int = 16,
         priority: Priority = Priority.INGEST,
-    ) -> List[List[float]]:
+    ) -> list[list[float]]:
         """Sequential batched `/api/embed` (no GPU storm) with L2 norm and dim check."""
         if not texts:
             return []
@@ -280,7 +283,7 @@ class OllamaClient:
             model or settings.OLLAMA_EMBEDDING_MODEL or "embeddinggemma-2:740m"
         ).strip()
         target_dim = int(settings.EMBEDDING_DIM or 768)
-        out: List[List[float]] = []
+        out: list[list[float]] = []
 
         async with coordinator.ollama_slot(priority=priority):
             for start in range(0, len(texts), max(1, batch_size)):
@@ -340,8 +343,8 @@ class OllamaClient:
 
     async def describe_figures_sequential(
         self,
-        figures: List[Any],
-        max_figures: Optional[int] = None,
+        figures: list[Any],
+        max_figures: int | None = None,
     ) -> int:
         """Describe high-value PDF figures sequentially (concurrency=1 for 4 GB VRAM)."""
         if not figures or not settings.ENABLE_FIGURE_VLM:
@@ -365,7 +368,7 @@ class OllamaClient:
                 if text:
                     fig.ocr_text = text
                     described += 1
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.warning(f"[OLLAMA VLM] figure failed p={getattr(fig, 'page', '?')}: {exc}")
         return described
 
@@ -375,7 +378,7 @@ class OllamaClient:
             async with httpx.AsyncClient(timeout=timeout_s) as c:
                 resp = await c.get(url)
                 return resp.status_code == 200
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.debug(f"[OLLAMA] health check failed: {exc}")
             return False
 

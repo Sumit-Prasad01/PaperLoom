@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,7 +30,7 @@ def close_evolution_pool() -> None:
     _POOL.shutdown(wait=False)
 
 
-def _count_graph_sync(chat_id: str) -> Tuple[int, int]:
+def _count_graph_sync(chat_id: str) -> tuple[int, int]:
     """Count entity nodes and entity-entity edges, excluding `:Paper` and `:ExternalPaper`."""
     neo4j = Neo4jService()
     node_result = neo4j._run(
@@ -64,7 +64,7 @@ def _gap_key(gap: Any) -> str:
     return str(text).lower().strip()[:200]
 
 
-def _gap_keys(gaps: List[Any]) -> set[str]:
+def _gap_keys(gaps: list[Any]) -> set[str]:
     return {_gap_key(g) for g in gaps if g}
 
 
@@ -76,10 +76,10 @@ class GraphEvolutionTracker:
         db: AsyncSession,
         chat_id: str,
         paper_id: str,
-        paper_year: Optional[int] = None,
-        research_gaps: Optional[List[Any]] = None,
+        paper_year: int | None = None,
+        research_gaps: list[Any] | None = None,
         paper_label: str = "",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Record a snapshot after a paper has been built into Neo4j."""
         from src.research_intelligence_system.database.paper_repository import (
             get_chat_snapshots,
@@ -121,7 +121,7 @@ class GraphEvolutionTracker:
             velocity = 0.0
 
         seen_detail: set[str] = set()
-        gaps_detail: List[Dict[str, Any]] = []
+        gaps_detail: list[dict[str, Any]] = []
         for g in gaps:
             k = _gap_key(g)
             if not k or k in seen_detail:
@@ -183,8 +183,8 @@ class GraphEvolutionTracker:
         chat_id: str,
         paper_id: str,
         paper_year: int,
-        gaps: List[Any],
-    ) -> Dict[str, Any]:
+        gaps: list[Any],
+    ) -> dict[str, Any]:
         return await self.record_snapshot(
             db=db,
             chat_id=chat_id,
@@ -195,11 +195,11 @@ class GraphEvolutionTracker:
 
     @staticmethod
     def get_evolution_curve(
-        snapshots: List[Any],
-        paper_names: Optional[Dict[str, str]] = None,
-    ) -> List[Dict[str, Any]]:
+        snapshots: list[Any],
+        paper_names: dict[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
         names = paper_names or {}
-        curve: List[Dict[str, Any]] = []
+        curve: list[dict[str, Any]] = []
         for s in snapshots:
             pid = str(s.paper_id) if getattr(s, "paper_id", None) else None
             stored_label = str(getattr(s, "paper_label", None) or "")
@@ -227,16 +227,16 @@ class GraphEvolutionTracker:
 
     @staticmethod
     def get_persistent_gaps(
-        snapshots: List[Any],
+        snapshots: list[Any],
         min_appearances: int = 2,
-        paper_names: Optional[Dict[str, str]] = None,
-    ) -> List[Dict[str, Any]]:
+        paper_names: dict[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
         names = paper_names or {}
-        gap_appearance_count: Dict[str, int] = {}
-        gap_text_map: Dict[str, str] = {}
-        gap_evidence_scores: Dict[str, List[float]] = {}
-        gap_novelty_scores: Dict[str, List[float]] = {}
-        gap_papers: Dict[str, List[str]] = {}
+        gap_appearance_count: dict[str, int] = {}
+        gap_text_map: dict[str, str] = {}
+        gap_evidence_scores: dict[str, list[float]] = {}
+        gap_novelty_scores: dict[str, list[float]] = {}
+        gap_papers: dict[str, list[str]] = {}
 
         for snap in snapshots:
             snap_pid = str(snap.paper_id) if getattr(snap, "paper_id", None) else ""
@@ -264,7 +264,7 @@ class GraphEvolutionTracker:
                     if paper_label not in plist:
                         plist.append(paper_label)
 
-        persistent: List[Dict[str, Any]] = []
+        persistent: list[dict[str, Any]] = []
         for key, count in gap_appearance_count.items():
             if count < min_appearances:
                 continue
@@ -283,7 +283,7 @@ class GraphEvolutionTracker:
         return sorted(persistent, key=lambda x: x["appearances"], reverse=True)
 
     @staticmethod
-    def get_velocity_stats(snapshots: List[Any]) -> Dict[str, Any]:
+    def get_velocity_stats(snapshots: list[Any]) -> dict[str, Any]:
         if not snapshots:
             return {
                 "avg_velocity": 0.0,

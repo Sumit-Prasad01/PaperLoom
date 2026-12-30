@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -26,7 +26,7 @@ VALID_RELATIONS: frozenset[str] = frozenset(
     }
 )
 
-RELATION_TEMPLATES: Dict[str, str] = {
+RELATION_TEMPLATES: dict[str, str] = {
     "EVALUATED_ON": "{s} is evaluated on {o}.",
     "TRAINED_ON": "{s} is trained on {o}.",
     "ACHIEVES": "{s} achieves {o}.",
@@ -43,7 +43,7 @@ RELATION_TEMPLATES: Dict[str, str] = {
 }
 
 # ── Canonical paper-section classifier (single source of truth) ───────────────
-SECTION_PATTERNS: List[tuple[str, re.Pattern[str]]] = [
+SECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("abstract", re.compile(r"\babstract\b", re.I)),
     ("introduction", re.compile(r"\bintroduction\b", re.I)),
     ("methodology", re.compile(r"\b(method(ology|s)?|approach|architecture|framework)\b", re.I)),
@@ -63,7 +63,7 @@ def classify_section(text: str, current: str = "body") -> str:
     return current
 
 
-def _coerce_str_list(value: Any) -> List[str]:
+def _coerce_str_list(value: Any) -> list[str]:
     if value is None:
         return []
     if isinstance(value, str):
@@ -74,9 +74,9 @@ def _coerce_str_list(value: Any) -> List[str]:
     return [str(value).strip()] if str(value).strip() else []
 
 
-def _dedupe_ci(items: List[str]) -> List[str]:
+def _dedupe_ci(items: list[str]) -> list[str]:
     seen: set[str] = set()
-    out: List[str] = []
+    out: list[str] = []
     for item in items:
         key = item.lower()
         if key not in seen:
@@ -89,18 +89,18 @@ def _dedupe_ci(items: List[str]) -> List[str]:
 class ExtractedEntities(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    models: List[str] = Field(default_factory=list)
-    datasets: List[str] = Field(default_factory=list)
-    metrics: List[str] = Field(default_factory=list)
-    methods: List[str] = Field(default_factory=list)
-    tasks: List[str] = Field(default_factory=list)
-    hyperparameters: Dict[str, Any] = Field(default_factory=dict)
-    authors: List[str] = Field(default_factory=list)
+    models: list[str] = Field(default_factory=list)
+    datasets: list[str] = Field(default_factory=list)
+    metrics: list[str] = Field(default_factory=list)
+    methods: list[str] = Field(default_factory=list)
+    tasks: list[str] = Field(default_factory=list)
+    hyperparameters: dict[str, Any] = Field(default_factory=dict)
+    authors: list[str] = Field(default_factory=list)
     year: str = ""
 
     @field_validator("models", "datasets", "metrics", "methods", "tasks", "authors", mode="before")
     @classmethod
-    def _clean_list(cls, value: Any) -> List[str]:
+    def _clean_list(cls, value: Any) -> list[str]:
         return _dedupe_ci(_coerce_str_list(value))
 
     @field_validator("year", mode="before")
@@ -110,7 +110,7 @@ class ExtractedEntities(BaseModel):
 
     @field_validator("hyperparameters", mode="before")
     @classmethod
-    def _clean_hp(cls, value: Any) -> Dict[str, Any]:
+    def _clean_hp(cls, value: Any) -> dict[str, Any]:
         return dict(value) if isinstance(value, dict) else {}
 
 
@@ -119,8 +119,8 @@ class CriticEvaluation(BaseModel):
 
     quality_score: float = Field(ge=0.0, le=10.0)
     is_complete: bool = False
-    missing_entities: List[str] = Field(default_factory=list)
-    inconsistencies: List[str] = Field(default_factory=list)
+    missing_entities: list[str] = Field(default_factory=list)
+    inconsistencies: list[str] = Field(default_factory=list)
     feedback: str = ""
 
     @field_validator("quality_score", mode="before")
@@ -133,7 +133,7 @@ class CriticEvaluation(BaseModel):
 
     @field_validator("missing_entities", "inconsistencies", mode="before")
     @classmethod
-    def _clean_list(cls, value: Any) -> List[str]:
+    def _clean_list(cls, value: Any) -> list[str]:
         return _coerce_str_list(value)
 
     @field_validator("feedback", mode="before")
@@ -178,7 +178,7 @@ class TripleListOutput(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    triples: List[KnowledgeTriple]
+    triples: list[KnowledgeTriple]
 
 
 class ResearchGapItem(BaseModel):
@@ -201,13 +201,13 @@ class ResearchGapItem(BaseModel):
 class GapInterpretationOutput(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    research_gaps: List[ResearchGapItem] = Field(default_factory=list)
-    future_directions: List[str] = Field(default_factory=list)
+    research_gaps: list[ResearchGapItem] = Field(default_factory=list)
+    future_directions: list[str] = Field(default_factory=list)
     overall_novelty_score: float = Field(default=0.0, ge=0.0, le=10.0)
 
     @field_validator("future_directions", mode="before")
     @classmethod
-    def _clean_dirs(cls, value: Any) -> List[str]:
+    def _clean_dirs(cls, value: Any) -> list[str]:
         return _coerce_str_list(value)
 
     @field_validator("overall_novelty_score", mode="before")
@@ -241,7 +241,7 @@ class CrossPaperGapItem(BaseModel):
 class CrossPaperGapOutput(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    cross_paper_gaps: List[CrossPaperGapItem] = Field(default_factory=list)
+    cross_paper_gaps: list[CrossPaperGapItem] = Field(default_factory=list)
     field_level_insight: str = ""
     overall_novelty_score: float = Field(default=0.0, ge=0.0, le=10.0)
 
@@ -257,17 +257,17 @@ class CrossPaperGapOutput(BaseModel):
 class ComparisonTable(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    headers: List[str] = Field(default_factory=list)
-    rows: List[List[str]] = Field(default_factory=list)
+    headers: list[str] = Field(default_factory=list)
+    rows: list[list[str]] = Field(default_factory=list)
 
     @field_validator("headers", mode="before")
     @classmethod
-    def _clean_headers(cls, value: Any) -> List[str]:
+    def _clean_headers(cls, value: Any) -> list[str]:
         return _coerce_str_list(value)
 
     @field_validator("rows", mode="before")
     @classmethod
-    def _clean_rows(cls, value: Any) -> List[List[str]]:
+    def _clean_rows(cls, value: Any) -> list[list[str]]:
         if not isinstance(value, list):
             return []
         return [[str(c) for c in r] for r in value if isinstance(r, list)]
@@ -277,13 +277,13 @@ class ComparisonOutput(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     comparison_table: ComparisonTable = Field(default_factory=ComparisonTable)
-    ranking: List[str] = Field(default_factory=list)
+    ranking: list[str] = Field(default_factory=list)
     evolution_trends: str = ""
     positioning: str = ""
 
     @field_validator("ranking", mode="before")
     @classmethod
-    def _clean_ranking(cls, value: Any) -> List[str]:
+    def _clean_ranking(cls, value: Any) -> list[str]:
         if isinstance(value, list):
             return [str(x).strip() for x in value if str(x).strip()]
         if isinstance(value, str) and value.strip():
@@ -296,11 +296,11 @@ class ComparisonOutput(BaseModel):
 class ThemesOutput(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    themes: List[str] = Field(default_factory=list)
+    themes: list[str] = Field(default_factory=list)
 
     @field_validator("themes", mode="before")
     @classmethod
-    def _clean_themes(cls, value: Any) -> List[str]:
+    def _clean_themes(cls, value: Any) -> list[str]:
         return _coerce_str_list(value)
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from evaluation.datasets import load_jsonl
 from evaluation.metrics import build_provenance_metadata, format_markdown_table, mean, token_f1
@@ -26,7 +26,7 @@ Generated Answer: {answer}
 """
 
 
-def _parse_judge_json(raw: str) -> Dict[str, float]:
+def _parse_judge_json(raw: str) -> dict[str, float]:
     m = re.search(r"\{.*\}", raw, re.S)
     if not m:
         return {
@@ -44,11 +44,11 @@ def _parse_judge_json(raw: str) -> Dict[str, float]:
 
 async def run_answer_eval(
     mode: str = "fake",
-    limit: Optional[int] = None,
-    llm_id: Optional[str] = None,
-    judge_model: Optional[str] = None,
+    limit: int | None = None,
+    llm_id: str | None = None,
+    judge_model: str | None = None,
     seed: int = 42,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     papers = {p["paper_id"]: p for p in load_jsonl("papers.jsonl")}
     questions = load_jsonl("qa_benchmark.jsonl", limit=limit)
     model = llm_id or settings.OLLAMA_MODEL
@@ -89,16 +89,16 @@ async def run_answer_eval(
         ("rag_only", False),
         ("rag_plus_paper_context", True),
     )
-    results: Dict[str, Dict[str, float]] = {}
+    results: dict[str, dict[str, float]] = {}
     rows = []
 
     for label, with_paper_ctx in configs:
-        faiths: List[float] = []
-        rels: List[float] = []
-        precs: List[float] = []
-        recs: List[float] = []
-        f1s: List[float] = []
-        latencies: List[float] = []
+        faiths: list[float] = []
+        rels: list[float] = []
+        precs: list[float] = []
+        recs: list[float] = []
+        f1s: list[float] = []
+        latencies: list[float] = []
 
         for q in questions:
             paper = papers[q["paper_id"]]

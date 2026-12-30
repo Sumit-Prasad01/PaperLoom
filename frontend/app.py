@@ -7,7 +7,7 @@ import json
 import logging
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 _ROOT = str(Path(__file__).resolve().parent.parent)
 if _ROOT not in sys.path:
@@ -54,7 +54,7 @@ def _stage_badge(status: str) -> str:
     }.get(status, "○")
 
 
-def _apply_inline_statuses(cid: str, chat: Dict[str, Any], item: Dict[str, Any]) -> None:
+def _apply_inline_statuses(cid: str, chat: dict[str, Any], item: dict[str, Any]) -> None:
     """Apply bulk job statuses returned inline by `GET /chats` (eliminates 2N startup polls)."""
     ing = item.get("ingest_status")
     ana = item.get("analysis_status")
@@ -72,7 +72,7 @@ def _apply_inline_statuses(cid: str, chat: Dict[str, Any], item: Dict[str, Any])
         chat["ready"] = True
 
 
-def _sync_chat_status(cid: str, chat: Dict[str, Any]) -> None:
+def _sync_chat_status(cid: str, chat: dict[str, Any]) -> None:
     if chat.get("ready") and chat.get("analyzed"):
         return
     r2 = _api("get", f"/chats/{cid}/analysis-status", show_error=False)
@@ -198,7 +198,7 @@ def _remove_paper(cid: str, paper_id: str) -> None:
         st.rerun()
 
 
-def _upload(cid: str, file: Any) -> Tuple[str, str]:
+def _upload(cid: str, file: Any) -> tuple[str, str]:
     r = _api(
         "post",
         f"/chats/{cid}/upload",
@@ -246,7 +246,7 @@ def _cancel_analysis(cid: str) -> None:
         st.info("Cancellation requested — stopping after the current stage.")
 
 
-def _fetch_analysis(cid: str, force_refresh: bool = False) -> Optional[Dict[str, Any]]:
+def _fetch_analysis(cid: str, force_refresh: bool = False) -> dict[str, Any] | None:
     tok = state.get_token()
     if not tok:
         return None
@@ -342,9 +342,9 @@ def _analysis_status_fragment(cid: str) -> None:
 
 
 def parse_sse_lines(lines: Any) -> Any:
-    """Minimal RFC-compliant SSE parser yielding `(event_name, data_str)` tuples (replaces sseclient)."""
+    """Minimal RFC-compliant SSE parser yielding `(event_name, data_str)` tuples."""
     event_name = "message"
-    data_lines: List[str] = []
+    data_lines: list[str] = []
     for raw in lines:
         line = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
         line = line.rstrip("\r\n")
@@ -364,9 +364,9 @@ def parse_sse_lines(lines: Any) -> Any:
         yield event_name, "\n".join(data_lines)
 
 
-def _read_sse_stream(resp: Any, placeholder: Any) -> Tuple[str, List[Dict[str, Any]]]:
+def _read_sse_stream(resp: Any, placeholder: Any) -> tuple[str, list[dict[str, Any]]]:
     full = ""
-    sources: List[Dict[str, Any]] = []
+    sources: list[dict[str, Any]] = []
     final_answer = ""
     for event_name, data in parse_sse_lines(resp.iter_lines(decode_unicode=True)):
         if data == "[DONE]":
@@ -396,7 +396,7 @@ def _read_sse_stream(resp: Any, placeholder: Any) -> Tuple[str, List[Dict[str, A
     return final_answer or full, sources
 
 
-def _stream_answer(cid: str, message: str, llm_id: str) -> Tuple[str, List[Dict[str, Any]]]:
+def _stream_answer(cid: str, message: str, llm_id: str) -> tuple[str, list[dict[str, Any]]]:
     placeholder = st.empty()
     placeholder.markdown(THINKING_HTML, unsafe_allow_html=True)
     try:
@@ -420,7 +420,7 @@ def _stream_answer(cid: str, message: str, llm_id: str) -> Tuple[str, List[Dict[
                 raise RuntimeError(f"Stream HTTP {resp.status_code}")
         placeholder.markdown(full)
         return full, sources
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning("SSE stream failed, falling back to /message: %s", exc)
         r = _api("post", f"/chats/{cid}/message", json={"message": message, "llm_id": llm_id})
         if r is not None and r.status_code == 200:
@@ -434,7 +434,7 @@ def _stream_answer(cid: str, message: str, llm_id: str) -> Tuple[str, List[Dict[
         return answer, sources
 
 
-def _render_sources_expander(chat_id: str, sources: List[Dict[str, Any]], msg_idx: int) -> None:
+def _render_sources_expander(chat_id: str, sources: list[dict[str, Any]], msg_idx: int) -> None:
     if not sources:
         return
     with st.expander(f"📚 Sources ({len(sources)})"):
@@ -570,16 +570,19 @@ def _render_page() -> None:
             st.warning(f"Previous run stopped: {prev_err}")
             a1, a2 = st.columns(2)
             with a1:
-                if st.button("↻ Resume Failed Analysis", type="primary", use_container_width=True):
-                    if _start_analysis(cid, resume=True, force=False):
-                        st.rerun()
+                if st.button(
+                    "↻ Resume Failed Analysis", type="primary", use_container_width=True
+                ) and _start_analysis(cid, resume=True, force=False):
+                    st.rerun()
             with a2:
-                if st.button("⬡ Rerun From Scratch", use_container_width=True):
-                    if _start_analysis(cid, resume=False, force=True):
-                        st.rerun()
-        elif st.button("⬡ Run Analysis", type="primary", use_container_width=True):
-            if _start_analysis(cid, resume=True, force=False):
-                st.rerun()
+                if st.button("⬡ Rerun From Scratch", use_container_width=True) and _start_analysis(
+                    cid, resume=False, force=True
+                ):
+                    st.rerun()
+        elif st.button(
+            "⬡ Run Analysis", type="primary", use_container_width=True
+        ) and _start_analysis(cid, resume=True, force=False):
+            st.rerun()
 
     if chat.get("analyzed"):
         analysis = state.get_analysis_cache().get(cid)

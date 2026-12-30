@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Dict, Tuple
+from typing import Any
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
@@ -19,7 +19,7 @@ from src.research_intelligence_system.services.redis_service import check_redis_
 router = APIRouter(tags=["health"])
 
 
-async def _readiness_payload() -> Tuple[bool, Dict[str, Any]]:
+async def _readiness_payload() -> tuple[bool, dict[str, Any]]:
     db_ok, redis_ok, qdrant_ok, neo4j_ok, ollama_ok, gpu_info = await asyncio.gather(
         check_db_health(),
         check_redis_health(),
@@ -48,7 +48,7 @@ async def _readiness_payload() -> Tuple[bool, Dict[str, Any]]:
 
 
 @router.get("/health/live")
-async def health_live() -> Dict[str, str]:
+async def health_live() -> dict[str, str]:
     return {"status": "ok"}
 
 
@@ -59,6 +59,6 @@ async def health_ready() -> JSONResponse:
 
 
 @router.get("/health")
-async def health() -> Dict[str, Any]:
+async def health() -> dict[str, Any]:
     _, payload = await _readiness_payload()
     return payload

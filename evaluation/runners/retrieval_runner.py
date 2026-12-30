@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from langchain_core.documents import Document
 
@@ -28,8 +28,8 @@ from src.research_intelligence_system.rag.vector_store import (
 from tests.fakes import FakeCrossEncoder, FakeEmbeddings
 
 
-def _cosine(a: List[float], b: List[float]) -> float:
-    dot = sum(x * y for x, y in zip(a, b))
+def _cosine(a: list[float], b: list[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
     na = math.sqrt(sum(x * x for x in a)) or 1.0
     nb = math.sqrt(sum(y * y for y in b)) or 1.0
     return dot / (na * nb)
@@ -55,18 +55,18 @@ def _get_reranker(mode: str):
 
 async def run_retrieval_eval(
     mode: str = "fake",
-    limit: Optional[int] = None,
+    limit: int | None = None,
     top_k: int = FINAL_TOP_K,
     seed: int = 42,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     papers = load_jsonl("papers.jsonl")
     questions = load_jsonl("qa_benchmark.jsonl", limit=limit)
 
     embedder, embedder_name = _get_embedder(mode)
     reranker, reranker_name = _get_reranker(mode)
 
-    docs: List[Document] = []
-    graph_triples_by_paper: Dict[str, List[Dict[str, str]]] = {}
+    docs: list[Document] = []
+    graph_triples_by_paper: dict[str, list[dict[str, str]]] = {}
     for p in papers:
         pid = p["paper_id"]
         graph_triples_by_paper[pid] = p.get("graph_triples", [])
@@ -95,7 +95,7 @@ async def run_retrieval_eval(
         "hybrid_rerank",
         "hybrid_rerank_graph",
     )
-    per_strategy: Dict[str, Dict[str, List[float]]] = {
+    per_strategy: dict[str, dict[str, list[float]]] = {
         s: {"recall": [], "mrr": [], "ndcg": [], "page_recall": [], "latency_ms": []}
         for s in strategies
     }
@@ -129,7 +129,7 @@ async def run_retrieval_eval(
             reranked = [
                 d
                 for d, _ in sorted(
-                    zip(fused, ce_scores),
+                    zip(fused, ce_scores, strict=True),
                     key=lambda x: float(x[1]),
                     reverse=True,
                 )
@@ -154,7 +154,7 @@ async def run_retrieval_eval(
         graph_ranked = [d for d, _ in sorted(graph_boosted, key=lambda x: x[1], reverse=True)]
         graph_ms = rerank_ms + (time.perf_counter() - t_graph0) * 1000.0
 
-        runs: List[Tuple[str, List[Document], float]] = [
+        runs: list[tuple[str, list[Document], float]] = [
             ("dense", [d for d, _ in dense_scored], dense_ms),
             ("bm25", bm25_docs, bm25_ms),
             ("hybrid_rrf", fused, rrf_ms),
@@ -172,7 +172,7 @@ async def run_retrieval_eval(
             per_strategy[name]["latency_ms"].append(lat_ms)
 
     summary_rows = []
-    aggregates: Dict[str, Dict[str, float]] = {}
+    aggregates: dict[str, dict[str, float]] = {}
     for name in strategies:
         agg = {
             "recall_at_5": mean(per_strategy[name]["recall"]),

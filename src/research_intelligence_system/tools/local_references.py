@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from difflib import SequenceMatcher
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 _SPLIT_NUM_RE = re.compile(r"\n(?=\s*(?:\[\d+\]|\d+\.\s+[A-Z]))")
 _DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s,;\"'<>]+)", re.IGNORECASE)
@@ -32,7 +32,7 @@ def clean_reference_title(raw_title: str) -> str:
     return cleaned.strip(' .;,"“”')
 
 
-def parse_references_raw(references_raw: str, max_refs: int = 80) -> List[Dict[str, Any]]:
+def parse_references_raw(references_raw: str, max_refs: int = 80) -> list[dict[str, Any]]:
     """Parse raw PDF references section strictly offline into structured records."""
     text = (references_raw or "").strip()
     if not text:
@@ -42,7 +42,7 @@ def parse_references_raw(references_raw: str, max_refs: int = 80) -> List[Dict[s
     if len(blocks) <= 1:
         blocks = [ln.strip() for ln in text.splitlines() if len(ln.strip()) >= 20]
 
-    parsed: List[Dict[str, Any]] = []
+    parsed: list[dict[str, Any]] = []
     for block in blocks[:max_refs]:
         clean = _LEADING_NUM_RE.sub("", " ".join(block.split())).strip()
         doi_m = _DOI_RE.search(clean)
@@ -51,7 +51,7 @@ def parse_references_raw(references_raw: str, max_refs: int = 80) -> List[Dict[s
         year = int(year_m.group(1)) if year_m else None
 
         quoted = _QUOTED_TITLE_RE.search(clean)
-        authors: List[str] = []
+        authors: list[str] = []
         if quoted:
             title = clean_reference_title(quoted.group(1))
             prefix = clean[: quoted.start()].strip(" .,;:")
@@ -83,11 +83,11 @@ def parse_references_raw(references_raw: str, max_refs: int = 80) -> List[Dict[s
 
 
 def link_local_papers(
-    refs: List[Dict[str, Any]],
-    chat_papers: List[Dict[str, Any]],
+    refs: list[dict[str, Any]],
+    chat_papers: list[dict[str, Any]],
     current_paper_id: str,
     threshold: float = 0.80,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Cross-link parsed references against other PDFs uploaded in the same chat."""
     candidates = [
         (str(p["id"]), normalize_title(str(p.get("title") or p.get("filename") or "")))
@@ -102,7 +102,7 @@ def link_local_papers(
         ref_norm = normalize_title(ref.get("title", ""))
         if len(ref_norm) < 6:
             continue
-        best_id: Optional[str] = None
+        best_id: str | None = None
         best_score = 0.0
         for pid, cand_norm in candidates:
             if ref_norm == cand_norm or ref_norm in cand_norm or cand_norm in ref_norm:

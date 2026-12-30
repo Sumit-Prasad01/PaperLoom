@@ -7,7 +7,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
 import requests
 
@@ -25,9 +25,9 @@ def _poll_until(
     timeout_s: int,
     interval_s: float,
     label: str,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     deadline = time.monotonic() + timeout_s
-    last_payload: Dict[str, Any] = {}
+    last_payload: dict[str, Any] = {}
     while time.monotonic() < deadline:
         resp = session.get(url, timeout=15)
         if resp.status_code != 200:
@@ -175,7 +175,7 @@ def run_smoke(
         if cleanup and chat_id:
             try:
                 session.delete(f"{base_url}/chats/{chat_id}", timeout=10)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 print(f"[SMOKE WARN] cleanup delete failed: {exc}", file=sys.stderr)
 
 

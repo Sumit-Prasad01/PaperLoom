@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from src.research_intelligence_system.config.settings import settings
 from src.research_intelligence_system.infra.resources import (
@@ -30,13 +30,13 @@ logger = get_logger(__name__)
 _MODEL_KEY = "reranker"
 _CACHE_TTL = 120.0
 _MAX_CACHE_SIZE = 256
-_cache: Dict[str, Tuple[List[Tuple[int, str, float]], float]] = {}
+_cache: dict[str, tuple[list[tuple[int, str, float]], float]] = {}
 _cache_lock = threading.Lock()
 
 
-def _cache_key(query: str, docs: List[str], top_k: int) -> str:
+def _cache_key(query: str, docs: list[str], top_k: int) -> str:
     h = hashlib.sha256()
-    h.update(f"{settings.RERANKER_MODEL_NAME}|{top_k}|{len(docs)}|".encode("utf-8"))
+    h.update(f"{settings.RERANKER_MODEL_NAME}|{top_k}|{len(docs)}|".encode())
     h.update((query or "").encode("utf-8"))
     for d in docs:
         encoded = (d or "").encode("utf-8")
@@ -50,7 +50,7 @@ def _load_reranker(device: str) -> Any:
     from sentence_transformers import CrossEncoder
 
     model_name = (settings.RERANKER_MODEL_NAME or "BAAI/bge-reranker-v2-m3").strip()
-    kwargs: Dict[str, Any] = {"device": device}
+    kwargs: dict[str, Any] = {"device": device}
     if device == "cuda":
         kwargs["model_kwargs"] = {"dtype": torch.float16}
     try:
@@ -84,12 +84,12 @@ def get_reranker(prefer_gpu: bool = True) -> Any:
 
 
 def score_pairs(
-    pairs: List[Tuple[str, str]],
+    pairs: list[tuple[str, str]],
     *,
     priority: Priority = Priority.QA,
-    model: Optional[Any] = None,
-    batch_size: Optional[int] = None,
-) -> List[float]:
+    model: Any | None = None,
+    batch_size: int | None = None,
+) -> list[float]:
     """Score `(query, text)` pairs in length-sorted batches on the serialized GPU lane."""
     if not pairs:
         return []
@@ -97,10 +97,10 @@ def score_pairs(
     order, _ = sort_by_length_batches(pairs, bs, key=lambda p: len(p[0]) + len(p[1]))
     sorted_pairs = [pairs[i] for i in order]
 
-    def _run(target_model: Any, active_device: str) -> List[float]:
+    def _run(target_model: Any, active_device: str) -> list[float]:
         import torch
 
-        def _predict(batch: List[Tuple[str, str]], dev: str) -> List[float]:
+        def _predict(batch: list[tuple[str, str]], dev: str) -> list[float]:
             if dev == "cpu" and active_device != "cpu":
                 inner = getattr(target_model, "model", None)
                 if inner is not None and hasattr(inner, "to"):
@@ -139,11 +139,11 @@ def score_pairs(
 
 def rerank_documents_with_scores(
     query: str,
-    docs: List[str],
+    docs: list[str],
     top_k: int = 5,
     *,
-    model: Optional[Any] = None,
-) -> List[Tuple[int, str, float]]:
+    model: Any | None = None,
+) -> list[tuple[int, str, float]]:
     """Rerank ALL docs and return top-k `(orig_idx, doc_text, real_logit_score)`."""
     if not docs or top_k <= 0:
         return []

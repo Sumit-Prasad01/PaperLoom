@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
-from typing import Any, List, Optional
+from typing import Any
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,7 +35,7 @@ async def create_chat(
     return chat
 
 
-async def get_user_chats(db: AsyncSession, user_id: str) -> List[Chat]:
+async def get_user_chats(db: AsyncSession, user_id: str) -> list[Chat]:
     stmt = (
         select(Chat)
         .where(Chat.user_id == uuid.UUID(str(user_id)), Chat.is_deleted.is_(False))
@@ -47,10 +47,10 @@ async def get_user_chats(db: AsyncSession, user_id: str) -> List[Chat]:
 async def get_chat(
     db: AsyncSession,
     chat_id: str,
-    user_id: Optional[str] = None,
-) -> Optional[Chat]:
+    user_id: str | None = None,
+) -> Chat | None:
     """Fetch a single non-deleted chat without eagerly loading all messages (fixes M-06)."""
-    conditions: List[Any] = [Chat.id == uuid.UUID(str(chat_id)), Chat.is_deleted.is_(False)]
+    conditions: list[Any] = [Chat.id == uuid.UUID(str(chat_id)), Chat.is_deleted.is_(False)]
     if user_id is not None:
         conditions.append(Chat.user_id == uuid.UUID(str(user_id)))
     stmt = select(Chat).where(*conditions)
@@ -61,9 +61,9 @@ async def update_chat_title(
     db: AsyncSession,
     chat_id: str,
     title: str,
-    user_id: Optional[str] = None,
+    user_id: str | None = None,
 ) -> None:
-    conditions: List[Any] = [Chat.id == uuid.UUID(str(chat_id)), Chat.is_deleted.is_(False)]
+    conditions: list[Any] = [Chat.id == uuid.UUID(str(chat_id)), Chat.is_deleted.is_(False)]
     if user_id is not None:
         conditions.append(Chat.user_id == uuid.UUID(str(user_id)))
     await db.execute(
@@ -76,11 +76,11 @@ async def update_chat_settings(
     db: AsyncSession,
     chat_id: str,
     *,
-    title: Optional[str] = None,
-    llm_id: Optional[str] = None,
-    allow_search: Optional[bool] = None,
-    user_id: Optional[str] = None,
-) -> Optional[Chat]:
+    title: str | None = None,
+    llm_id: str | None = None,
+    allow_search: bool | None = None,
+    user_id: str | None = None,
+) -> Chat | None:
     values: dict[str, Any] = {"updated_at": _utcnow()}
     if title is not None:
         values["title"] = title.strip()[:255] or "New Chat"
@@ -89,7 +89,7 @@ async def update_chat_settings(
     if allow_search is not None:
         values["allow_search"] = bool(allow_search)
 
-    conditions: List[Any] = [Chat.id == uuid.UUID(str(chat_id)), Chat.is_deleted.is_(False)]
+    conditions: list[Any] = [Chat.id == uuid.UUID(str(chat_id)), Chat.is_deleted.is_(False)]
     if user_id is not None:
         conditions.append(Chat.user_id == uuid.UUID(str(user_id)))
     await db.execute(update(Chat).where(*conditions).values(**values))
@@ -112,9 +112,9 @@ async def save_message(
     chat_id: str,
     role: str,
     content: str,
-    confidence: Optional[float] = None,
-    source: Optional[str] = None,
-    sources: Optional[List[dict]] = None,
+    confidence: float | None = None,
+    source: str | None = None,
+    sources: list[dict] | None = None,
 ) -> Message:
     msg = Message(
         chat_id=uuid.UUID(str(chat_id)),
@@ -133,7 +133,7 @@ async def save_message(
     return msg
 
 
-async def get_chat_messages(db: AsyncSession, chat_id: str) -> List[Message]:
+async def get_chat_messages(db: AsyncSession, chat_id: str) -> list[Message]:
     stmt = (
         select(Message)
         .where(Message.chat_id == uuid.UUID(str(chat_id)))

@@ -5,23 +5,25 @@ from __future__ import annotations
 import csv
 import io
 import re
+from collections.abc import Sequence
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence, Set
+from typing import Any
 
 from src.research_intelligence_system.utils.text_utils import clean_paper_title
 
-_LATEX_SPECIAL = (
-    ("\\", r"\textbackslash{}"),
-    ("&", r"\&"),
-    ("%", r"\%"),
-    ("$", r"\$"),
-    ("#", r"\#"),
-    ("_", r"\_"),
-    ("{", r"\{"),
-    ("}", r"\}"),
-    ("~", r"\textasciitilde{}"),
-    ("^", r"\textasciicircum{}"),
-)
+_LATEX_SPECIAL_MAP = {
+    "\\": r"\textbackslash{}",
+    "&": r"\&",
+    "%": r"\%",
+    "$": r"\$",
+    "#": r"\#",
+    "_": r"\_",
+    "{": r"\{",
+    "}": r"\}",
+    "~": r"\textasciitilde{}",
+    "^": r"\textasciicircum{}",
+}
+_LATEX_SPECIAL_RE = re.compile(r"[\\&%$#_{}~^]")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 _BIB_FIELD_NAME_RE = re.compile(r"\s*(\w+)\s*=\s*")
 
@@ -31,10 +33,7 @@ def _clean_ris(val: Any) -> str:
 
 
 def escape_latex(text: str) -> str:
-    out = str(text or "")
-    for ch, repl in _LATEX_SPECIAL:
-        out = out.replace(ch, repl)
-    return out
+    return _LATEX_SPECIAL_RE.sub(lambda m: _LATEX_SPECIAL_MAP[m.group(0)], str(text or ""))
 
 
 def _escape_bib(text: str) -> str:
@@ -44,7 +43,7 @@ def _escape_bib(text: str) -> str:
     return cleaned.strip()
 
 
-def _make_citekey(entry: Dict[str, Any], used: Set[str]) -> str:
+def _make_citekey(entry: dict[str, Any], used: set[str]) -> str:
     authors = entry.get("authors") or []
     first_author = str(authors[0]) if authors else "paper"
     surname = _NON_ALNUM_RE.sub("", first_author.split()[-1].lower()) or "paper"
@@ -65,15 +64,15 @@ def _make_citekey(entry: Dict[str, Any], used: Set[str]) -> str:
 
 
 def collect_bibliographic_entries(
-    papers: Sequence[Dict[str, Any]],
+    papers: Sequence[dict[str, Any]],
     include_related: bool = True,
     include_resolved_refs: bool = True,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Collect deduplicated bibliographic records across uploaded papers and local references."""
-    entries: List[Dict[str, Any]] = []
-    seen: Set[str] = set()
+    entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
 
-    def _add(item: Dict[str, Any], default_source: str) -> None:
+    def _add(item: dict[str, Any], default_source: str) -> None:
         title = str(item.get("title") or "").strip()
         if not title:
             return
@@ -127,10 +126,10 @@ def collect_bibliographic_entries(
 
 
 def build_bibtex(
-    papers: Sequence[Dict[str, Any]],
+    papers: Sequence[dict[str, Any]],
     include_related: bool = True,
     include_resolved_refs: bool = True,
-    extra_entries: Optional[Sequence[Dict[str, Any]]] = None,
+    extra_entries: Sequence[dict[str, Any]] | None = None,
 ) -> str:
     """Render BibTeX (.bib) string for uploaded and parsed reference papers."""
     entries = collect_bibliographic_entries(
@@ -142,8 +141,8 @@ def build_bibtex(
         if ex.get("title"):
             entries.append(ex)
 
-    used_keys: Set[str] = set()
-    blocks: List[str] = []
+    used_keys: set[str] = set()
+    blocks: list[str] = []
     for entry in entries:
         key = _make_citekey(entry, used_keys)
         entry_type = "article" if entry.get("venue") else "misc"
@@ -168,10 +167,10 @@ def build_bibtex(
 
 
 def build_ris(
-    papers: Sequence[Dict[str, Any]],
+    papers: Sequence[dict[str, Any]],
     include_related: bool = True,
     include_resolved_refs: bool = True,
-    extra_entries: Optional[Sequence[Dict[str, Any]]] = None,
+    extra_entries: Sequence[dict[str, Any]] | None = None,
 ) -> str:
     """Render RIS format string with CR/LF stripped to prevent field injection."""
     entries = collect_bibliographic_entries(
@@ -183,7 +182,7 @@ def build_ris(
         if ex.get("title"):
             entries.append(ex)
 
-    blocks: List[str] = []
+    blocks: list[str] = []
     for entry in entries:
         lines = ["TY  - JOUR", f"TI  - {_clean_ris(entry['title'])}"]
         for author in entry.get("authors") or []:
@@ -204,7 +203,7 @@ def build_ris(
     return "\n\n".join(blocks) + ("\n" if blocks else "")
 
 
-def build_lit_review_markdown(lit: Dict[str, Any]) -> str:
+def build_lit_review_markdown(lit: dict[str, Any]) -> str:
     """Render literature review + bibliography as clean Markdown."""
     themes = [t if isinstance(t, str) else t.get("gap", str(t)) for t in (lit.get("themes") or [])]
     lines = [
@@ -236,7 +235,7 @@ def build_lit_review_markdown(lit: Dict[str, Any]) -> str:
     return "\n".join(lines).strip() + "\n"
 
 
-def build_lit_review_docx(lit: Dict[str, Any]) -> bytes:
+def build_lit_review_docx(lit: dict[str, Any]) -> bytes:
     """Render literature review + bibliography as a DOCX binary using python-docx."""
     from docx import Document
 
@@ -280,7 +279,7 @@ def build_lit_review_docx(lit: Dict[str, Any]) -> bytes:
     return buf.read()
 
 
-def build_lit_review_latex(lit: Dict[str, Any], bib_stem: str = "references") -> str:
+def build_lit_review_latex(lit: dict[str, Any], bib_stem: str = "references") -> str:
     """Render literature review as a self-contained LaTeX document paired with a .bib file."""
     themes = [t if isinstance(t, str) else t.get("gap", str(t)) for t in (lit.get("themes") or [])]
     utc_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -348,9 +347,9 @@ def build_lit_review_latex(lit: Dict[str, Any], bib_stem: str = "references") ->
     return "\n".join(lines) + "\n"
 
 
-def _iter_bibtex_entries(text: str) -> List[str]:
+def _iter_bibtex_entries(text: str) -> list[str]:
     """Brace-counting BibTeX entry extractor handling arbitrary nesting & indentation (M-21)."""
-    entries: List[str] = []
+    entries: list[str] = []
     n = len(text)
     pos = 0
     while pos < n:
@@ -378,11 +377,11 @@ def _iter_bibtex_entries(text: str) -> List[str]:
     return entries
 
 
-def _parse_bibtex_fields(body: str) -> Dict[str, str]:
+def _parse_bibtex_fields(body: str) -> dict[str, str]:
     comma = body.find(",")
     if comma == -1:
         return {}
-    fields: Dict[str, str] = {}
+    fields: dict[str, str] = {}
     i = comma + 1
     n = len(body)
     while i < n:
@@ -428,9 +427,9 @@ def _parse_bibtex_fields(body: str) -> Dict[str, str]:
     return fields
 
 
-def parse_zotero_bibtex(text: str) -> List[Dict[str, Any]]:
+def parse_zotero_bibtex(text: str) -> list[dict[str, Any]]:
     """Parse BibTeX entries using brace-counting scanner."""
-    items: List[Dict[str, Any]] = []
+    items: list[dict[str, Any]] = []
     for entry_body in _iter_bibtex_entries(text or ""):
         fields = _parse_bibtex_fields(entry_body)
         title = fields.get("title", "").strip()
@@ -457,9 +456,9 @@ def parse_zotero_bibtex(text: str) -> List[Dict[str, Any]]:
     return items
 
 
-def parse_zotero_csv(text: str) -> List[Dict[str, Any]]:
+def parse_zotero_csv(text: str) -> list[dict[str, Any]]:
     """Parse bibliographic CSV rows."""
-    items: List[Dict[str, Any]] = []
+    items: list[dict[str, Any]] = []
     reader = csv.DictReader(io.StringIO(text or ""))
     for row in reader:
         norm = {str(k).strip().lower(): str(v or "").strip() for k, v in row.items() if k}

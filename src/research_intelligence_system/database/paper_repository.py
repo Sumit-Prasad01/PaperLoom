@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -55,9 +55,9 @@ def _utcnow() -> datetime:
 async def get_paper_analysis(
     db: AsyncSession,
     paper_id: str,
-    chat_id: Optional[str] = None,
-) -> Optional[PaperAnalysis]:
-    conds: List[Any] = [PaperAnalysis.id == uuid.UUID(str(paper_id))]
+    chat_id: str | None = None,
+) -> PaperAnalysis | None:
+    conds: list[Any] = [PaperAnalysis.id == uuid.UUID(str(paper_id))]
     if chat_id is not None:
         conds.append(PaperAnalysis.chat_id == uuid.UUID(str(chat_id)))
     return (await db.execute(select(PaperAnalysis).where(*conds))).scalar_one_or_none()
@@ -67,7 +67,7 @@ async def get_paper_by_hash(
     db: AsyncSession,
     chat_id: str,
     file_hash: str,
-) -> Optional[PaperAnalysis]:
+) -> PaperAnalysis | None:
     stmt = select(PaperAnalysis).where(
         PaperAnalysis.chat_id == uuid.UUID(str(chat_id)),
         PaperAnalysis.file_hash == file_hash,
@@ -75,7 +75,7 @@ async def get_paper_by_hash(
     return (await db.execute(stmt)).scalar_one_or_none()
 
 
-async def get_chat_analyses(db: AsyncSession, chat_id: str) -> List[PaperAnalysis]:
+async def get_chat_analyses(db: AsyncSession, chat_id: str) -> list[PaperAnalysis]:
     stmt = (
         select(PaperAnalysis)
         .where(PaperAnalysis.chat_id == uuid.UUID(str(chat_id)))
@@ -95,14 +95,14 @@ async def update_paper_analysis(
     db: AsyncSession,
     paper_id: str,
     *,
-    chat_id: Optional[str] = None,
+    chat_id: str | None = None,
     **kwargs: Any,
 ) -> None:
     invalid = set(kwargs) - _ALLOWED_PAPER_FIELDS
     if invalid:
         raise ValueError(f"Disallowed PaperAnalysis fields: {sorted(invalid)}")
     values = {**kwargs, "updated_at": _utcnow()}
-    conds: List[Any] = [PaperAnalysis.id == uuid.UUID(str(paper_id))]
+    conds: list[Any] = [PaperAnalysis.id == uuid.UUID(str(paper_id))]
     if chat_id is not None:
         conds.append(PaperAnalysis.chat_id == uuid.UUID(str(chat_id)))
     await db.execute(update(PaperAnalysis).where(*conds).values(**values))
@@ -122,14 +122,14 @@ async def save_triples(
     db: AsyncSession,
     paper_id: str,
     chat_id: str,
-    triples: List[Dict[str, Any]],
+    triples: list[dict[str, Any]],
 ) -> None:
     """Replace paper triples atomically; keep PaperAnalysis.triples aligned to supported rows."""
     pid = uuid.UUID(str(paper_id))
     cid = uuid.UUID(str(chat_id))
     await db.execute(delete(KnowledgeTriple).where(KnowledgeTriple.paper_id == pid))
 
-    supported: List[Dict[str, Any]] = []
+    supported: list[dict[str, Any]] = []
     for t in triples:
         is_sup = t.get("is_supported")
         row = KnowledgeTriple(
@@ -159,8 +159,8 @@ async def get_paper_triples(
     db: AsyncSession,
     paper_id: str,
     supported_only: bool = True,
-) -> List[Dict[str, Any]]:
-    conds: List[Any] = [KnowledgeTriple.paper_id == uuid.UUID(str(paper_id))]
+) -> list[dict[str, Any]]:
+    conds: list[Any] = [KnowledgeTriple.paper_id == uuid.UUID(str(paper_id))]
     if supported_only:
         conds.append(KnowledgeTriple.is_supported.is_(True))
     rows = (await db.execute(select(KnowledgeTriple).where(*conds))).scalars().all()
@@ -186,7 +186,7 @@ async def save_paper_tables(
     db: AsyncSession,
     paper_id: str,
     chat_id: str,
-    tables: List[Any],
+    tables: list[Any],
 ) -> None:
     pid = uuid.UUID(str(paper_id))
     cid = uuid.UUID(str(chat_id))
@@ -209,7 +209,7 @@ async def save_paper_figures(
     db: AsyncSession,
     paper_id: str,
     chat_id: str,
-    figures: List[Any],
+    figures: list[Any],
 ) -> None:
     pid = uuid.UUID(str(paper_id))
     cid = uuid.UUID(str(chat_id))
@@ -234,7 +234,7 @@ async def save_paper_references(
     db: AsyncSession,
     paper_id: str,
     chat_id: str,
-    refs: List[Dict[str, Any]],
+    refs: list[dict[str, Any]],
 ) -> None:
     pid = uuid.UUID(str(paper_id))
     cid = uuid.UUID(str(chat_id))
@@ -260,7 +260,7 @@ async def save_paper_references(
 # ── Batched chat-level reads (eliminates N+1 in GET /analysis, fixes M-06) ────
 async def get_chat_tables_grouped(
     db: AsyncSession, chat_id: str
-) -> Dict[str, List[Dict[str, Any]]]:
+) -> dict[str, list[dict[str, Any]]]:
     rows = (
         (
             await db.execute(
@@ -272,7 +272,7 @@ async def get_chat_tables_grouped(
         .scalars()
         .all()
     )
-    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    grouped: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
         grouped.setdefault(str(r.paper_id), []).append(
             {
@@ -288,7 +288,7 @@ async def get_chat_tables_grouped(
 
 async def get_chat_figures_grouped(
     db: AsyncSession, chat_id: str
-) -> Dict[str, List[Dict[str, Any]]]:
+) -> dict[str, list[dict[str, Any]]]:
     rows = (
         (
             await db.execute(
@@ -300,7 +300,7 @@ async def get_chat_figures_grouped(
         .scalars()
         .all()
     )
-    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    grouped: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
         grouped.setdefault(str(r.paper_id), []).append(
             {
@@ -318,7 +318,7 @@ async def get_chat_figures_grouped(
 
 async def get_chat_references_grouped(
     db: AsyncSession, chat_id: str
-) -> Dict[str, List[Dict[str, Any]]]:
+) -> dict[str, list[dict[str, Any]]]:
     rows = (
         (
             await db.execute(
@@ -328,7 +328,7 @@ async def get_chat_references_grouped(
         .scalars()
         .all()
     )
-    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    grouped: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
         grouped.setdefault(str(r.paper_id), []).append(
             {
@@ -350,7 +350,7 @@ async def get_paper_figure_by_id(
     chat_id: str,
     paper_id: str,
     figure_id: str,
-) -> Optional[PaperFigure]:
+) -> PaperFigure | None:
     """Direct single-row figure lookup (fixes L-05)."""
     stmt = select(PaperFigure).where(
         PaperFigure.id == uuid.UUID(str(figure_id)),
@@ -361,9 +361,9 @@ async def get_paper_figure_by_id(
 
 
 async def get_paper_tables(
-    db: AsyncSession, paper_id: str, chat_id: Optional[str] = None
-) -> List[Dict[str, Any]]:
-    conds: List[Any] = [PaperTable.paper_id == uuid.UUID(str(paper_id))]
+    db: AsyncSession, paper_id: str, chat_id: str | None = None
+) -> list[dict[str, Any]]:
+    conds: list[Any] = [PaperTable.paper_id == uuid.UUID(str(paper_id))]
     if chat_id:
         conds.append(PaperTable.chat_id == uuid.UUID(str(chat_id)))
     rows = (
@@ -384,9 +384,9 @@ async def get_paper_tables(
 
 
 async def get_paper_figures(
-    db: AsyncSession, paper_id: str, chat_id: Optional[str] = None
-) -> List[Dict[str, Any]]:
-    conds: List[Any] = [PaperFigure.paper_id == uuid.UUID(str(paper_id))]
+    db: AsyncSession, paper_id: str, chat_id: str | None = None
+) -> list[dict[str, Any]]:
+    conds: list[Any] = [PaperFigure.paper_id == uuid.UUID(str(paper_id))]
     if chat_id:
         conds.append(PaperFigure.chat_id == uuid.UUID(str(chat_id)))
     rows = (
@@ -409,9 +409,9 @@ async def get_paper_figures(
 
 
 async def get_paper_references(
-    db: AsyncSession, paper_id: str, chat_id: Optional[str] = None
-) -> List[Dict[str, Any]]:
-    conds: List[Any] = [PaperReference.paper_id == uuid.UUID(str(paper_id))]
+    db: AsyncSession, paper_id: str, chat_id: str | None = None
+) -> list[dict[str, Any]]:
+    conds: list[Any] = [PaperReference.paper_id == uuid.UUID(str(paper_id))]
     if chat_id:
         conds.append(PaperReference.chat_id == uuid.UUID(str(chat_id)))
     rows = (await db.execute(select(PaperReference).where(*conds))).scalars().all()
@@ -434,8 +434,8 @@ async def get_paper_references(
 async def save_comparison(
     db: AsyncSession,
     chat_id: str,
-    comparison_table: Dict[str, Any],
-    ranking: List[str],
+    comparison_table: dict[str, Any],
+    ranking: list[str],
     evolution_trends: str,
     positioning: str,
 ) -> PaperComparison:
@@ -465,7 +465,7 @@ async def save_comparison(
     return row
 
 
-async def get_comparison(db: AsyncSession, chat_id: str) -> Optional[PaperComparison]:
+async def get_comparison(db: AsyncSession, chat_id: str) -> PaperComparison | None:
     return (
         await db.execute(
             select(PaperComparison).where(PaperComparison.chat_id == uuid.UUID(str(chat_id)))
@@ -477,15 +477,15 @@ async def save_literature_review(
     db: AsyncSession,
     chat_id: str,
     *,
-    themes: List[str],
+    themes: list[str],
     review_text: str,
     research_gaps_summary: str,
     future_directions: str,
-    cross_paper_gaps: List[Dict[str, Any]],
+    cross_paper_gaps: list[dict[str, Any]],
     cross_paper_novelty: float,
     field_insight: str,
     overall_quality: float,
-    bibliography: Optional[List[Dict[str, Any]]] = None,
+    bibliography: list[dict[str, Any]] | None = None,
 ) -> LiteratureReview:
     cid = uuid.UUID(str(chat_id))
     existing = (
@@ -523,7 +523,7 @@ async def save_literature_review(
     return row
 
 
-async def get_literature_review(db: AsyncSession, chat_id: str) -> Optional[LiteratureReview]:
+async def get_literature_review(db: AsyncSession, chat_id: str) -> LiteratureReview | None:
     return (
         await db.execute(
             select(LiteratureReview).where(LiteratureReview.chat_id == uuid.UUID(str(chat_id)))
@@ -537,7 +537,7 @@ async def save_snapshot(
     chat_id: str,
     paper_id: str,
     *,
-    paper_year: Optional[int],
+    paper_year: int | None,
     paper_label: str,
     snapshot_order: int,
     node_count: int,
@@ -550,8 +550,8 @@ async def save_snapshot(
     gaps_opened: int,
     closure_rate: float,
     velocity: float,
-    gap_keys: List[str],
-    gaps_detail: List[Dict[str, Any]],
+    gap_keys: list[str],
+    gaps_detail: list[dict[str, Any]],
 ) -> GraphSnapshot:
     cid = uuid.UUID(str(chat_id))
     pid = uuid.UUID(str(paper_id))
@@ -605,7 +605,7 @@ async def save_snapshot(
     return snap
 
 
-async def get_chat_snapshots(db: AsyncSession, chat_id: str) -> List[GraphSnapshot]:
+async def get_chat_snapshots(db: AsyncSession, chat_id: str) -> list[GraphSnapshot]:
     stmt = (
         select(GraphSnapshot)
         .where(GraphSnapshot.chat_id == uuid.UUID(str(chat_id)))

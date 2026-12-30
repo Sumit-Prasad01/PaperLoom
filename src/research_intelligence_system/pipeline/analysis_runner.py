@@ -14,10 +14,12 @@ Fixes:
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import time
-from typing import Any, Callable, Coroutine, Dict, List, Optional, Set, Tuple, TypeVar
+from collections.abc import Callable, Coroutine
+from typing import Any, TypeVar
 
 from qdrant_client.models import FieldCondition, Filter, MatchValue
 
@@ -79,7 +81,7 @@ class JobCancelledError(RuntimeError):
     """Raised cooperatively when cancel is requested between stages."""
 
 
-def compute_fingerprint(paper_ids: List[str], model: str, scope: str = "paper") -> str:
+def compute_fingerprint(paper_ids: list[str], model: str, scope: str = "paper") -> str:
     payload = {
         "scope": scope,
         "paper_ids": sorted(str(p) for p in paper_ids),
@@ -91,7 +93,7 @@ def compute_fingerprint(paper_ids: List[str], model: str, scope: str = "paper") 
 
 def _fetch_paper_chunks_sync(
     chat_id: str, paper_id: str
-) -> Tuple[Dict[str, str], List[Dict[str, Any]]]:
+) -> tuple[dict[str, str], list[dict[str, Any]]]:
     """Paginate and sort ALL Qdrant chunks for one `(chat_id, paper_id)` (fixes C-01, M-01)."""
     col = active_collection_name()
     q_filter = Filter(
@@ -100,7 +102,7 @@ def _fetch_paper_chunks_sync(
             FieldCondition(key="metadata.paper_id", match=MatchValue(value=str(paper_id))),
         ]
     )
-    points: List[Any] = []
+    points: list[Any] = []
     offset: Any = None
     while True:
         batch, offset = _store.client.scroll(
@@ -115,7 +117,7 @@ def _fetch_paper_chunks_sync(
         if offset is None or len(points) >= 5000:
             break
 
-    rich_chunks: List[Dict[str, Any]] = []
+    rich_chunks: list[dict[str, Any]] = []
     for pt in points:
         payload = pt.payload or {}
         text = str(payload.get("page_content") or "").strip()
@@ -134,14 +136,14 @@ def _fetch_paper_chunks_sync(
         )
     rich_chunks.sort(key=lambda c: (int(c["page"] or 0), c["start_char"], c["chunk_id"]))
 
-    sec_buckets: Dict[str, List[str]] = {}
+    sec_buckets: dict[str, list[str]] = {}
     for ch in rich_chunks:
         sec_buckets.setdefault(ch["section"], []).append(ch["text"])
     sections = {k: "\n".join(v) for k, v in sec_buckets.items()}
     return sections, rich_chunks
 
 
-async def _check_cancelled(job_id: Optional[str]) -> None:
+async def _check_cancelled(job_id: str | None) -> None:
     if not job_id:
         return
     try:
@@ -150,30 +152,30 @@ async def _check_cancelled(job_id: Optional[str]) -> None:
                 raise JobCancelledError("Analysis cancelled by user.")
     except JobCancelledError:
         raise
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning(f"[ANALYSIS] cancel check failed for job={job_id}: {exc}")
 
 
 async def _run_stage(
     *,
-    job_id: Optional[str],
+    job_id: str | None,
     chat_id: str,
-    paper_id: Optional[str],
+    paper_id: str | None,
     stage_name: str,
     fingerprint: str,
-    completed: Set[Tuple[Optional[str], str]],
+    completed: set[tuple[str | None, str]],
     force: bool,
     fn: Callable[[], Coroutine[Any, Any, T]],
     on_skip: Callable[[], Coroutine[Any, Any, T]],
     non_fatal: bool = False,
-    output_pointer: Optional[str] = None,
-) -> Optional[T]:
+    output_pointer: str | None = None,
+) -> T | None:
     await _check_cancelled(job_id)
     if not force and (paper_id, stage_name) in completed:
         logger.info(f"[STAGE SKIP] {stage_name} paper_id={paper_id}")
         return await on_skip()
 
-    stage_id: Optional[str] = None
+    stage_id: str | None = None
     if job_id:
         async with AsyncSessionLocal() as db:
             row = await start_job_stage(
@@ -236,20 +238,20 @@ async def _run_stage(
 
 async def run_full_analysis(
     chat_id: str,
-    paper_ids: List[str],
+    paper_ids: list[str],
     *,
-    llm_id: Optional[str] = None,
-    job_id: Optional[str] = None,
+    llm_id: str | None = None,
+    job_id: str | None = None,
     resume: bool = True,
     force: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Run per-paper stages, then year-ordered graph evolution, then cross-paper stages."""
     model = (llm_id or settings.OLLAMA_MODEL or "qwen3.5:4b").strip()
     chat_tok = chat_id_var.set(str(chat_id))
     cross_fp = compute_fingerprint(paper_ids, model, scope="chat")
 
-    completed_by_paper: Dict[str, Set[Tuple[Optional[str], str]]] = {}
-    completed_cross: Set[Tuple[Optional[str], str]] = set()
+    completed_by_paper: dict[str, set[tuple[str | None, str]]] = {}
+    completed_cross: set[tuple[str | None, str]] = set()
     if resume and not force:
         async with AsyncSessionLocal() as db:
             for pid in paper_ids:
@@ -259,9 +261,9 @@ async def run_full_analysis(
                 )
             completed_cross = await get_completed_stage_keys(db, chat_id, fingerprint=cross_fp)
 
-    per_paper_results: Dict[str, Dict[str, Any]] = {}
-    succeeded_ids: List[str] = []
-    errors: Dict[str, str] = {}
+    per_paper_results: dict[str, dict[str, Any]] = {}
+    succeeded_ids: list[str] = []
+    errors: dict[str, str] = {}
 
     try:
         # Load chat metadata once for offline sibling-paper reference linking
@@ -309,8 +311,8 @@ async def run_full_analysis(
                     completed=p_done,
                     force=force,
                     output_pointer=f"paper_analyses:{pid}:entities",
-                    fn=lambda: extract_entities(sections, model=model),
-                    on_skip=lambda: _reload_field(pid, "entities", {}),
+                    fn=functools.partial(extract_entities, sections, model=model),
+                    on_skip=functools.partial(_reload_field, pid, "entities", {}),
                 )
                 entities = entities or {}
                 year = extract_paper_year(entities, sections.get("abstract", ""))
@@ -329,8 +331,8 @@ async def run_full_analysis(
                     completed=p_done,
                     force=force,
                     output_pointer=f"paper_analyses:{pid}:summaries",
-                    fn=lambda: summarize_paper(sections, entities, model=model),
-                    on_skip=lambda: _reload_field(pid, "summaries", {}),
+                    fn=functools.partial(summarize_paper, sections, entities, model=model),
+                    on_skip=functools.partial(_reload_field, pid, "summaries", {}),
                 )
                 summaries = summaries or {}
                 async with AsyncSessionLocal() as db:
@@ -346,13 +348,14 @@ async def run_full_analysis(
                     completed=p_done,
                     force=force,
                     output_pointer=f"paper_analyses:{pid}:refined_summary",
-                    fn=lambda: critique_and_refine(
+                    fn=functools.partial(
+                        critique_and_refine,
                         str(summaries.get("comprehensive") or ""),
                         entities,
                         rich_chunks,
                         model=model,
                     ),
-                    on_skip=lambda: _reload_critic(pid),
+                    on_skip=functools.partial(_reload_critic, pid),
                     non_fatal=True,
                 )
                 if crit:
@@ -372,11 +375,15 @@ async def run_full_analysis(
                         )
 
                 # 4. Triple extraction — PERSIST RAW TRIPLES BEFORE CHECKPOINT SUCCESS (fixes H-13!)
-                async def _extract_and_persist_triples() -> List[Dict[str, Any]]:
-                    extracted = await extract_triples(sections, entities, model=model)
+                async def _extract_and_persist_triples(
+                    _pid: str = pid,
+                    _sections: dict[str, str] = sections,
+                    _entities: dict[str, Any] = entities,
+                ) -> list[dict[str, Any]]:
+                    extracted = await extract_triples(_sections, _entities, model=model)
                     async with AsyncSessionLocal() as db:
                         await save_triples(
-                            db, pid, chat_id, [{**t, "is_supported": None} for t in extracted]
+                            db, _pid, chat_id, [{**t, "is_supported": None} for t in extracted]
                         )
                     return extracted
 
@@ -390,23 +397,28 @@ async def run_full_analysis(
                     force=force,
                     output_pointer=f"knowledge_triples:{pid}",
                     fn=_extract_and_persist_triples,
-                    on_skip=lambda: _reload_triples(pid, supported_only=False),
+                    on_skip=functools.partial(_reload_triples, pid, supported_only=False),
                     non_fatal=True,
                 )
                 raw_triples = raw_triples or []
 
                 # 5. Triple faithfulness verification
-                async def _filter_and_persist_triples() -> List[Dict[str, Any]]:
+                async def _filter_and_persist_triples(
+                    _pid: str = pid,
+                    _entities: dict[str, Any] = entities,
+                    _raw: list[dict[str, Any]] = raw_triples,
+                    _chunks: list[dict[str, Any]] = rich_chunks,
+                ) -> list[dict[str, Any]]:
                     known = [
                         str(e)
                         for k in ("models", "datasets", "metrics", "methods", "tasks")
-                        for e in (entities.get(k) or [])
+                        for e in (_entities.get(k) or [])
                     ]
                     checked = await asyncio.to_thread(
-                        filter_triples, raw_triples, rich_chunks, known_entities=known
+                        filter_triples, _raw, _chunks, known_entities=known
                     )
                     async with AsyncSessionLocal() as db:
-                        await save_triples(db, pid, chat_id, checked)
+                        await save_triples(db, _pid, chat_id, checked)
                     return [t for t in checked if t.get("is_supported") is True]
 
                 supported_triples = await _run_stage(
@@ -419,22 +431,27 @@ async def run_full_analysis(
                     force=force,
                     output_pointer=f"knowledge_triples:{pid}:supported",
                     fn=_filter_and_persist_triples,
-                    on_skip=lambda: _reload_triples(pid, supported_only=True),
+                    on_skip=functools.partial(_reload_triples, pid, supported_only=True),
                     non_fatal=True,
                 )
                 supported_triples = supported_triples or []
 
                 # 6. Knowledge graph build + offline sibling-reference cross-linking
-                async def _build_graph() -> bool:
+                async def _build_graph(
+                    _pid: str = pid,
+                    _filename: str = str(paper.filename),
+                    _entities: dict[str, Any] = entities,
+                    _triples: list[dict[str, Any]] = supported_triples,
+                ) -> bool:
                     def _sync_build() -> None:
                         neo = Neo4jService()
                         builder = GraphBuilder(neo4j=neo)
                         builder.build_sync(
                             chat_id=chat_id,
-                            paper_id=pid,
-                            filename=clean_paper_title(str(paper.filename)),
-                            entities=entities,
-                            triples=supported_triples,
+                            paper_id=_pid,
+                            filename=clean_paper_title(_filename),
+                            entities=_entities,
+                            triples=_triples,
                         )
 
                     await asyncio.to_thread(_sync_build)
@@ -454,13 +471,13 @@ async def run_full_analysis(
                     non_fatal=True,
                 )
 
-                async def _link_refs() -> int:
+                async def _link_refs(_pid: str = pid) -> int:
                     async with AsyncSessionLocal() as db:
-                        refs = await get_paper_references(db, pid, chat_id=chat_id)
+                        refs = await get_paper_references(db, _pid, chat_id=chat_id)
                         if not refs:
                             return 0
-                        linked = link_local_papers(refs, chat_paper_meta, pid)
-                        await save_paper_references(db, pid, chat_id, linked)
+                        linked = link_local_papers(refs, chat_paper_meta, _pid)
+                        await save_paper_references(db, _pid, chat_id, linked)
                     cites = [
                         {
                             "title": r["title"],
@@ -473,7 +490,7 @@ async def run_full_analysis(
                     ]
                     if cites:
                         await asyncio.to_thread(
-                            lambda: Neo4jService().create_citation_edges(chat_id, pid, cites)
+                            lambda: Neo4jService().create_citation_edges(chat_id, _pid, cites)
                         )
                     return len(cites)
 
@@ -492,17 +509,19 @@ async def run_full_analysis(
                 )
 
                 # 7. Single-paper gap detection & evidence scoring
-                async def _detect_and_score_gaps() -> Dict[str, Any]:
+                async def _detect_and_score_gaps(
+                    _pid: str = pid,
+                    _entities: dict[str, Any] = entities,
+                    _chunks: list[dict[str, Any]] = rich_chunks,
+                ) -> dict[str, Any]:
                     neo = await asyncio.to_thread(Neo4jService)
-                    gap_res = await detect_paper_gaps(chat_id, entities, neo4j=neo, model=model)
-                    scored = await asyncio.to_thread(
-                        score_gaps, gap_res["research_gaps"], rich_chunks
-                    )
+                    gap_res = await detect_paper_gaps(chat_id, _entities, neo4j=neo, model=model)
+                    scored = await asyncio.to_thread(score_gaps, gap_res["research_gaps"], _chunks)
                     gap_res["research_gaps"] = scored
                     async with AsyncSessionLocal() as db:
                         await update_paper_analysis(
                             db,
-                            pid,
+                            _pid,
                             chat_id=chat_id,
                             missing_edges=gap_res["missing_edges"],
                             research_gaps=scored,
@@ -521,7 +540,7 @@ async def run_full_analysis(
                     force=force,
                     output_pointer=f"paper_analyses:{pid}:research_gaps",
                     fn=_detect_and_score_gaps,
-                    on_skip=lambda: _reload_gaps(pid),
+                    on_skip=functools.partial(_reload_gaps, pid),
                     non_fatal=True,
                 )
 
@@ -582,7 +601,7 @@ async def run_full_analysis(
                         paper_year=int(p.paper_year) if p.paper_year is not None else None,
                         research_gaps=list(p.research_gaps or []),
                     )
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.warning(f"[EVOLUTION] snapshot skipped for paper={p.id}: {exc}")
 
         # Cross-paper stages (only when >=1 succeeded, fingerprinted on sorted paper_ids + model!)
@@ -610,9 +629,9 @@ async def run_full_analysis(
                     positioning=str(comp_out.get("positioning") or ""),
                 )
 
-        cross_out: Dict[str, Any] = {}
+        cross_out: dict[str, Any] = {}
         if len(analyses_sorted) >= 2:
-            paper_dicts: List[Dict[str, Any]] = [
+            paper_dicts: list[dict[str, Any]] = [
                 {
                     "id": str(a.id),
                     "filename": clean_paper_title(str(a.filename)),
@@ -639,7 +658,7 @@ async def run_full_analysis(
 
         # Collect local linked bibliography across papers
         async with AsyncSessionLocal() as db:
-            bib_rows: List[Dict[str, Any]] = []
+            bib_rows: list[dict[str, Any]] = []
             for a in analyses_sorted:
                 bib_rows.extend(await get_paper_references(db, str(a.id), chat_id=chat_id))
 
@@ -691,7 +710,7 @@ async def _reload_field(pid: str, field: str, default: Any) -> Any:
         return getattr(row, field, default) if row else default
 
 
-async def _reload_critic(pid: str) -> Dict[str, Any]:
+async def _reload_critic(pid: str) -> dict[str, Any]:
     async with AsyncSessionLocal() as db:
         row = await get_paper_analysis(db, pid)
         if not row:
@@ -708,12 +727,12 @@ async def _reload_critic(pid: str) -> Dict[str, Any]:
         }
 
 
-async def _reload_triples(pid: str, supported_only: bool) -> List[Dict[str, Any]]:
+async def _reload_triples(pid: str, supported_only: bool) -> list[dict[str, Any]]:
     async with AsyncSessionLocal() as db:
         return await get_paper_triples(db, pid, supported_only=supported_only)
 
 
-async def _reload_gaps(pid: str) -> Dict[str, Any]:
+async def _reload_gaps(pid: str) -> dict[str, Any]:
     async with AsyncSessionLocal() as db:
         row = await get_paper_analysis(db, pid)
         if not row:
@@ -734,5 +753,5 @@ async def _noop_int() -> int:
     return 0
 
 
-async def _noop_dict() -> Dict[str, Any]:
+async def _noop_dict() -> dict[str, Any]:
     return {}

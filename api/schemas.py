@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import List, Optional
-
 from pydantic import BaseModel, EmailStr, Field
 
 from src.research_intelligence_system.config.settings import settings
@@ -21,11 +19,11 @@ class LoginRequest(BaseModel):
 
 
 class RefreshRequest(BaseModel):
-    refresh_token: Optional[str] = Field(default=None, max_length=2048)
+    refresh_token: str | None = Field(default=None, max_length=2048)
 
 
 class LogoutRequest(BaseModel):
-    refresh_token: Optional[str] = Field(default=None, max_length=2048)
+    refresh_token: str | None = Field(default=None, max_length=2048)
 
 
 class ChatCreateRequest(BaseModel):
@@ -39,30 +37,30 @@ class ChatMessageRequest(BaseModel):
 
 
 class ChatUpdateRequest(BaseModel):
-    title: Optional[str] = Field(default=None, max_length=255)
-    llm_id: Optional[str] = Field(default=None, max_length=100)
+    title: str | None = Field(default=None, max_length=255)
+    llm_id: str | None = Field(default=None, max_length=100)
 
 
 class GraphNode(BaseModel):
     id: str
     name: str
     type: str = "Entity"
-    paper_id: Optional[str] = None
-    filename: Optional[str] = None
+    paper_id: str | None = None
+    filename: str | None = None
 
 
 class GraphEdge(BaseModel):
     source: str
     target: str
     relation: str
-    paper_id: Optional[str] = None
-    confidence: Optional[float] = 1.0
-    faithfulness_score: Optional[float] = None
+    paper_id: str | None = None
+    confidence: float | None = 1.0
+    faithfulness_score: float | None = None
 
 
 class GraphResponse(BaseModel):
-    nodes: List[GraphNode] = Field(default_factory=list)
-    edges: List[GraphEdge] = Field(default_factory=list)
+    nodes: list[GraphNode] = Field(default_factory=list)
+    edges: list[GraphEdge] = Field(default_factory=list)
     total_nodes: int = 0
     total_edges: int = 0
     truncated: bool = False
@@ -72,8 +70,8 @@ class GraphResponse(BaseModel):
 class EvolutionPoint(BaseModel):
     order: int
     year: int = 0
-    paper_id: Optional[str] = None
-    paper_label: Optional[str] = None
+    paper_id: str | None = None
+    paper_label: str | None = None
     nodes: int = 0
     edges: int = 0
     gaps: int = 0
@@ -96,7 +94,7 @@ class VelocityStats(BaseModel):
 
 
 class GraphEvolutionResponse(BaseModel):
-    curve: List[EvolutionPoint] = Field(default_factory=list)
+    curve: list[EvolutionPoint] = Field(default_factory=list)
     velocity_stats: VelocityStats
     snapshot_count: int = 0
 
@@ -105,12 +103,12 @@ class PersistentGapItem(BaseModel):
     gap: str
     appearances: int
     persistence: str
-    evidence_score: Optional[float] = None
-    novelty_score: Optional[float] = None
-    supporting_papers: List[str] = Field(default_factory=list)
+    evidence_score: float | None = None
+    novelty_score: float | None = None
+    supporting_papers: list[str] = Field(default_factory=list)
 
 
 class PersistentGapsResponse(BaseModel):
-    gaps: List[PersistentGapItem] = Field(default_factory=list)
+    gaps: list[PersistentGapItem] = Field(default_factory=list)
     snapshot_count: int = 0
     min_appearances: int = 2

@@ -9,7 +9,7 @@ import re
 import sys
 from datetime import datetime, timezone
 from logging.handlers import TimedRotatingFileHandler
-from typing import Any, Dict
+from typing import Any
 
 from src.research_intelligence_system.utils.observability import get_log_context
 
@@ -26,7 +26,7 @@ def _redact(text: str) -> str:
 
 class _JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
-        payload: Dict[str, Any] = {
+        payload: dict[str, Any] = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "level": record.levelname,
             "logger": record.name,

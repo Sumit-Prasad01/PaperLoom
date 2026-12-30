@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import uuid
-from typing import Optional
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -41,7 +40,7 @@ async def enforce_rate_limit(
     scope: str,
     limit: int,
     window_seconds: int = 60,
-    subject: Optional[str] = None,
+    subject: str | None = None,
 ) -> None:
     ident = subject or get_client_ip(request)
     allowed, retry_after = await check_rate_limit(scope, ident, limit, window_seconds)
@@ -59,7 +58,7 @@ async def get_current_user(
     try:
         payload = await decode_token(creds.credentials)
     except ValueError as exc:
-        raise HTTPException(401, str(exc))
+        raise HTTPException(401, str(exc)) from exc
     if payload.get("sub"):
         user_id_var.set(str(payload["sub"]))
     return payload

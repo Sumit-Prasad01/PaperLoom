@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from evaluation.datasets import load_jsonl
 from evaluation.metrics import build_provenance_metadata, format_markdown_table, mean
@@ -25,13 +25,13 @@ from tests.fakes import FakeCrossEncoder
 
 async def run_cost_eval(
     mode: str = "fake",
-    limit: Optional[int] = 2,
-    llm_id: Optional[str] = None,
+    limit: int | None = 2,
+    llm_id: str | None = None,
     seed: int = 42,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     papers = load_jsonl("papers.jsonl", limit=limit or 2)
     model = llm_id or settings.OLLAMA_MODEL
-    stage_records: List[Dict[str, Any]] = []
+    stage_records: list[dict[str, Any]] = []
 
     orig_chat = ollama_client.chat
     orig_struct = ollama_client.structured_chat
@@ -121,14 +121,14 @@ async def run_cost_eval(
         ollama_client.structured_chat = orig_struct  # type: ignore[method-assign]
         verifier.score_pairs = orig_score_pairs  # type: ignore[assignment]
 
-    grouped: Dict[str, Dict[str, List[float]]] = {}
+    grouped: dict[str, dict[str, list[float]]] = {}
     for rec in stage_records:
         st = rec["stage"]
         grouped.setdefault(st, {"duration_ms": [], "total_tokens": []})
         grouped[st]["duration_ms"].append(rec["duration_ms"])
         grouped[st]["total_tokens"].append(rec["total_tokens"])
 
-    agg: Dict[str, Dict[str, float]] = {}
+    agg: dict[str, dict[str, float]] = {}
     rows = []
     for stage_name, vals in grouped.items():
         d_ms = mean(vals["duration_ms"])

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from evaluation.datasets import load_jsonl
 from evaluation.metrics import (
@@ -26,9 +26,9 @@ from tests.fakes import FakeCrossEncoder, _ScoreArray
 
 async def run_triple_eval(
     mode: str = "fake",
-    limit: Optional[int] = None,
+    limit: int | None = None,
     seed: int = 42,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     papers = {p["paper_id"]: p for p in load_jsonl("papers.jsonl")}
     gold_rows = load_jsonl("triples_gold.jsonl", limit=limit)
 
@@ -38,7 +38,7 @@ async def run_triple_eval(
     if mode == "fake":
 
         async def _fake_structured(prompt: str, schema: Any, **_kw: Any):
-            matched: List[KnowledgeTriple] = []
+            matched: list[KnowledgeTriple] = []
             for p in papers.values():
                 if p["title"].split(":")[0].lower() in prompt.lower():
                     for tr in p.get("graph_triples", []):
@@ -76,7 +76,10 @@ async def run_triple_eval(
                 pair_list = list(pairs)
                 base = super().predict(pair_list)
                 return _ScoreArray(
-                    [-4.0 if "xqzvphrm" in q.lower() else s for (q, _), s in zip(pair_list, base)]
+                    [
+                        -4.0 if "xqzvphrm" in q.lower() else s
+                        for (q, _), s in zip(pair_list, base, strict=True)
+                    ]
                 )
 
         fake_ce = _FakeTripleCE()
@@ -86,11 +89,11 @@ async def run_triple_eval(
     else:
         model_label = f"{settings.OLLAMA_MODEL} + {settings.RERANKER_MODEL_NAME}"
 
-    before_metrics: List[Dict[str, float]] = []
-    after_metrics: List[Dict[str, float]] = []
-    latencies: List[float] = []
-    kept_counts: List[int] = []
-    removed_counts: List[int] = []
+    before_metrics: list[dict[str, float]] = []
+    after_metrics: list[dict[str, float]] = []
+    latencies: list[float] = []
+    kept_counts: list[int] = []
+    removed_counts: list[int] = []
 
     try:
         for row in gold_rows:

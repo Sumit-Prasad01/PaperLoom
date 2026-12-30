@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from typing import Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from neo4j.exceptions import ServiceUnavailable
@@ -35,18 +34,18 @@ logger = get_logger(__name__)
 router = APIRouter(prefix="/chats", tags=["graph"])
 
 
-async def _paper_name_map(db: AsyncSession, chat_id: str) -> Dict[str, str]:
+async def _paper_name_map(db: AsyncSession, chat_id: str) -> dict[str, str]:
     analyses = await get_chat_analyses(db, chat_id)
     return {str(a.id): clean_paper_title(str(a.filename)) for a in analyses if a.filename}
 
 
 def _fetch_graph_sync(
     chat_id: str,
-    paper_id: Optional[str],
-    min_confidence: Optional[float],
+    paper_id: str | None,
+    min_confidence: float | None,
     limit: int,
     include_citations: bool = True,
-) -> Dict:
+) -> dict:
     return Neo4jService().get_chat_graph(
         chat_id=chat_id,
         paper_id=paper_id,
@@ -59,8 +58,8 @@ def _fetch_graph_sync(
 @router.get("/{chat_id}/graph", response_model=GraphResponse)
 async def get_graph(
     chat_id: uuid.UUID,
-    paper_id: Optional[uuid.UUID] = Query(default=None),
-    min_confidence: Optional[float] = Query(default=None, ge=0.0, le=1.0),
+    paper_id: uuid.UUID | None = Query(default=None),
+    min_confidence: float | None = Query(default=None, ge=0.0, le=1.0),
     limit: int = Query(default=300, ge=1, le=1000),
     include_citations: bool = Query(default=True),
     user: dict = Depends(get_current_user),
@@ -78,10 +77,10 @@ async def get_graph(
         )
     except ServiceUnavailable as exc:
         logger.warning(f"[GRAPH API] Neo4j unavailable: {exc}")
-        raise HTTPException(503, "Graph database is temporarily unavailable.")
+        raise HTTPException(503, "Graph database is temporarily unavailable.") from exc
     except Exception as exc:
         logger.error(f"[GRAPH API] failed for chat_id={chat_id}: {exc}")
-        raise HTTPException(500, "Failed to query knowledge graph.")
+        raise HTTPException(500, "Failed to query knowledge graph.") from exc
     return GraphResponse(**data)
 
 

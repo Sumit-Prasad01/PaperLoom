@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Dict
-
 from src.research_intelligence_system.utils.prompt_guard import wrap_untrusted_content
 
-PROMPT_VERSIONS: Dict[str, str] = {
+PROMPT_VERSIONS: dict[str, str] = {
     "extraction": "extraction_v3",
     "summary": "summary_v3",
     "critic_eval": "critic_eval_v3",

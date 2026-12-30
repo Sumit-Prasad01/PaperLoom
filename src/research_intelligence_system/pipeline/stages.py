@@ -9,7 +9,7 @@ zero nested event loops, zero BART/LED.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from src.research_intelligence_system.config.settings import settings
 from src.research_intelligence_system.domain.prompts import (
@@ -62,17 +62,17 @@ def _clean_text(text: str, max_chars: int) -> str:
     return s[:max_chars]
 
 
-def _pick_section(sections: Dict[str, str], keys: tuple[str, ...], limit: int) -> str:
+def _pick_section(sections: dict[str, str], keys: tuple[str, ...], limit: int) -> str:
     parts = [sections.get(k, "") for k in keys if sections.get(k)]
     return _clean_text(" ".join(parts), limit)
 
 
 async def extract_entities(
-    sections: Dict[str, str],
+    sections: dict[str, str],
     *,
-    model: Optional[str] = None,
-    client: Optional[OllamaClient] = None,
-) -> Dict[str, Any]:
+    model: str | None = None,
+    client: OllamaClient | None = None,
+) -> dict[str, Any]:
     """Extract structured named entities from paper sections (single bounded repair)."""
     llm = client or ollama_client
     body_text = "\n\n".join(
@@ -103,12 +103,12 @@ async def extract_entities(
 
 
 async def summarize_paper(
-    sections: Dict[str, str],
-    entities: Dict[str, Any],
+    sections: dict[str, str],
+    entities: dict[str, Any],
     *,
-    model: Optional[str] = None,
-    client: Optional[OllamaClient] = None,
-) -> Dict[str, str]:
+    model: str | None = None,
+    client: OllamaClient | None = None,
+) -> dict[str, str]:
     """Single-stage Ollama summary with full section budgets (no BART/LED, fixes M-03)."""
     llm = client or ollama_client
     raw_block = "\n\n".join(
@@ -145,12 +145,12 @@ async def summarize_paper(
 
 async def critique_and_refine(
     summary: str,
-    entities: Dict[str, Any],
-    chunks: List[Dict[str, Any]],
+    entities: dict[str, Any],
+    chunks: list[dict[str, Any]],
     *,
-    model: Optional[str] = None,
-    client: Optional[OllamaClient] = None,
-) -> Dict[str, Any]:
+    model: str | None = None,
+    client: OllamaClient | None = None,
+) -> dict[str, Any]:
     """Evaluate summary, optionally refine once, and ALWAYS re-score final text (fixes M-02)."""
     llm = client or ollama_client
     critic_model = (settings.CRITIC_MODEL or model or settings.OLLAMA_MODEL).strip()
@@ -229,12 +229,12 @@ async def critique_and_refine(
 
 
 async def extract_triples(
-    sections: Dict[str, str],
-    entities: Dict[str, Any],
+    sections: dict[str, str],
+    entities: dict[str, Any],
     *,
-    model: Optional[str] = None,
-    client: Optional[OllamaClient] = None,
-) -> List[Dict[str, Any]]:
+    model: str | None = None,
+    client: OllamaClient | None = None,
+) -> list[dict[str, Any]]:
     """Extract up to 25 validated triples using native JSON Schema `{"triples": [...]}` (fixes C-03)."""
     llm = client or ollama_client
     raw_text = " ".join(
@@ -276,7 +276,7 @@ async def extract_triples(
     )
 
     seen: set[tuple[str, str, str]] = set()
-    unique: List[Dict[str, Any]] = []
+    unique: list[dict[str, Any]] = []
     for t in parsed.triples:
         s, r, o = t.subject.strip(), t.relation.strip().upper(), t.object.strip()
         if r not in VALID_RELATIONS or s.lower() == o.lower():
@@ -297,12 +297,12 @@ async def extract_triples(
 
 async def detect_paper_gaps(
     chat_id: str,
-    entities: Dict[str, Any],
+    entities: dict[str, Any],
     *,
     neo4j: Any = None,
-    model: Optional[str] = None,
-    client: Optional[OllamaClient] = None,
-) -> Dict[str, Any]:
+    model: str | None = None,
+    client: OllamaClient | None = None,
+) -> dict[str, Any]:
     """Compute structural missing edges (case-insensitive) + LLM gap interpretation."""
     llm = client or ollama_client
     models = [str(m).strip() for m in (entities.get("models") or []) if str(m).strip()]
@@ -318,7 +318,7 @@ async def detect_paper_gaps(
         for edge in neo4j.get_edges_by_type(chat_id, "APPLIED_TO", strict=False):
             existing_task.add((str(edge["source"]).lower(), str(edge["target"]).lower()))
 
-    missing_edges: List[Dict[str, str]] = []
+    missing_edges: list[dict[str, str]] = []
     for m in models[:8]:
         for d in datasets[:8]:
             if (m.lower(), d.lower()) not in existing_eval:
@@ -354,12 +354,12 @@ async def detect_paper_gaps(
     }
 
 
-def find_cross_paper_candidates(papers: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def find_cross_paper_candidates(papers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Deterministic cross-paper candidate gaps using set-valued paper ownership (fixes H-16)."""
-    model_papers: Dict[str, set[str]] = {}
-    dataset_papers: Dict[str, set[str]] = {}
-    task_papers: Dict[str, set[str]] = {}
-    display: Dict[str, str] = {}
+    model_papers: dict[str, set[str]] = {}
+    dataset_papers: dict[str, set[str]] = {}
+    task_papers: dict[str, set[str]] = {}
+    display: dict[str, str] = {}
 
     for p in papers:
         pname = str(p.get("filename") or p.get("id") or "paper")
@@ -380,7 +380,7 @@ def find_cross_paper_candidates(papers: List[Dict[str, Any]]) -> List[Dict[str, 
                 display.setdefault(k, str(t).strip())
                 task_papers.setdefault(k, set()).add(pname)
 
-    candidates: List[Dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
     for mk in sorted(model_papers)[:10]:
         mp = model_papers[mk]
         for dk in sorted(dataset_papers)[:10]:
@@ -409,11 +409,11 @@ def find_cross_paper_candidates(papers: List[Dict[str, Any]]) -> List[Dict[str, 
 
 
 async def detect_cross_paper_gaps(
-    papers: List[Dict[str, Any]],
+    papers: list[dict[str, Any]],
     *,
-    model: Optional[str] = None,
-    client: Optional[OllamaClient] = None,
-) -> Dict[str, Any]:
+    model: str | None = None,
+    client: OllamaClient | None = None,
+) -> dict[str, Any]:
     """Identify cross-paper gaps across >=2 uploaded PDFs (uses ResourceCoordinator via ollama_client)."""
     if len(papers) < 2:
         return {"cross_paper_gaps": [], "field_level_insight": "", "overall_novelty_score": 0.0}
@@ -441,7 +441,7 @@ async def detect_cross_paper_gaps(
     }
 
 
-def extract_paper_year(entities: Dict[str, Any], text: str = "") -> Optional[int]:
+def extract_paper_year(entities: dict[str, Any], text: str = "") -> int | None:
     raw_yr = str((entities or {}).get("year") or "").strip()
     if raw_yr.isdigit() and 1970 <= int(raw_yr) <= 2039:
         return int(raw_yr)
@@ -450,11 +450,11 @@ def extract_paper_year(entities: Dict[str, Any], text: str = "") -> Optional[int
 
 
 async def compare_papers(
-    analyses: List[Any],
+    analyses: list[Any],
     *,
-    model: Optional[str] = None,
-    client: Optional[OllamaClient] = None,
-) -> Dict[str, Any]:
+    model: str | None = None,
+    client: OllamaClient | None = None,
+) -> dict[str, Any]:
     """Compare uploaded PDFs only (no external arXiv/Tavily), returning strict `ranking: List[str]`."""
     if not analyses:
         return {
@@ -465,7 +465,7 @@ async def compare_papers(
         }
 
     llm = client or ollama_client
-    parts: List[str] = []
+    parts: list[str] = []
     for i, a in enumerate(analyses, start=1):
         ents = a.entities or {}
         summary = (a.refined_summary or (a.summaries or {}).get("comprehensive") or "")[:900]
@@ -491,13 +491,13 @@ async def compare_papers(
 
 
 async def generate_literature_review(
-    analyses: List[Any],
-    comparison: Optional[Dict[str, Any]] = None,
-    bibliography: Optional[List[Dict[str, Any]]] = None,
+    analyses: list[Any],
+    comparison: dict[str, Any] | None = None,
+    bibliography: list[dict[str, Any]] | None = None,
     *,
-    model: Optional[str] = None,
-    client: Optional[OllamaClient] = None,
-) -> Dict[str, Any]:
+    model: str | None = None,
+    client: OllamaClient | None = None,
+) -> dict[str, Any]:
     """Generate themes + literature review over uploaded PDFs (no silent truncation/fake 7.0)."""
     if not analyses:
         return {
@@ -510,7 +510,7 @@ async def generate_literature_review(
         }
 
     llm = client or ollama_client
-    paper_blocks: List[str] = []
+    paper_blocks: list[str] = []
     per_paper_budget = max(400, min(1400, 12000 // max(1, len(analyses))))
     for i, a in enumerate(analyses, start=1):
         ents = a.entities or {}

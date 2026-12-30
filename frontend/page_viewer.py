@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from typing import Dict, Optional
 
 import streamlit as st
 
@@ -17,12 +16,12 @@ logger = logging.getLogger(__name__)
 def fetch_page_png(
     backend_url: str,
     user_scope: str,
-    _headers: Dict[str, str],
+    _headers: dict[str, str],
     chat_id: str,
     paper_id: str,
     page_number: int,
     highlight: str = "",
-) -> Optional[bytes]:
+) -> bytes | None:
     _ = user_scope
     if not chat_id or not paper_id or page_number < 1:
         return None
@@ -37,7 +36,7 @@ def fetch_page_png(
         if resp.status_code == 200 and resp.content:
             return resp.content
         logger.warning("fetch_page_png HTTP %s", resp.status_code)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning("fetch_page_png error: %s", exc)
     return None
 
@@ -46,11 +45,11 @@ def fetch_page_png(
 def fetch_figure_png(
     backend_url: str,
     user_scope: str,
-    _headers: Dict[str, str],
+    _headers: dict[str, str],
     chat_id: str,
     paper_id: str,
     figure_id: str,
-) -> Optional[bytes]:
+) -> bytes | None:
     _ = user_scope
     if not chat_id or not paper_id or not figure_id:
         return None
@@ -63,20 +62,20 @@ def fetch_figure_png(
         if resp.status_code == 200 and resp.content:
             return resp.content
         logger.warning("fetch_figure_png HTTP %s", resp.status_code)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning("fetch_figure_png error: %s", exc)
     return None
 
 
 def render_view_page_button(
     backend_url: str,
-    headers: Dict[str, str],
+    headers: dict[str, str],
     chat_id: str,
     paper_id: str,
     page_number: int,
     highlight: str = "",
     key: str = "",
-    label: Optional[str] = None,
+    label: str | None = None,
 ) -> None:
     if not chat_id or not paper_id or not page_number:
         return

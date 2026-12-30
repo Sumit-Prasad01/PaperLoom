@@ -2,20 +2,22 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 import re
 from collections import Counter
+from collections.abc import Iterable, Sequence
 from difflib import SequenceMatcher
-from typing import Any, Dict, Iterable, List, Sequence, Set
+from typing import Any
 
 
-def _tokenize(text: str) -> List[str]:
+def _tokenize(text: str) -> list[str]:
     return re.findall(r"[a-z0-9]+", (text or "").lower())
 
 
 # ── Retrieval Metrics ─────────────────────────────────────────────────────────
 def recall_at_k(
-    retrieved_ids: Sequence[str], relevant_ids: Set[str] | Sequence[str], k: int
+    retrieved_ids: Sequence[str], relevant_ids: set[str] | Sequence[str], k: int
 ) -> float:
     """Fraction of relevant items present in top-k retrieved items (hit ratio if >0)."""
     rel = set(relevant_ids)
@@ -25,7 +27,7 @@ def recall_at_k(
     return hits / len(rel)
 
 
-def mrr(retrieved_ids: Sequence[str], relevant_ids: Set[str] | Sequence[str]) -> float:
+def mrr(retrieved_ids: Sequence[str], relevant_ids: set[str] | Sequence[str]) -> float:
     """Reciprocal rank of the first relevant item in retrieved_ids."""
     rel = set(relevant_ids)
     if not rel:
@@ -37,13 +39,13 @@ def mrr(retrieved_ids: Sequence[str], relevant_ids: Set[str] | Sequence[str]) ->
 
 
 def ndcg_at_k(
-    retrieved_ids: Sequence[str], relevant_ids: Set[str] | Sequence[str], k: int
+    retrieved_ids: Sequence[str], relevant_ids: set[str] | Sequence[str], k: int
 ) -> float:
     """Binary-relevance Normalized Discounted Cumulative Gain at rank k."""
     rel = set(relevant_ids)
     if not rel or k <= 0:
         return 0.0
-    seen: Set[str] = set()
+    seen: set[str] = set()
     dcg = 0.0
     for idx, item in enumerate(retrieved_ids[:k], start=1):
         if item in rel and item not in seen:
@@ -114,7 +116,7 @@ def semantic_similarity(vec_a: Sequence[float], vec_b: Sequence[float]) -> float
     """Cosine similarity clamped to [0, 1] as an embedding-based similarity metric."""
     if not vec_a or not vec_b or len(vec_a) != len(vec_b):
         return 0.0
-    dot = sum(a * b for a, b in zip(vec_a, vec_b))
+    dot = sum(a * b for a, b in zip(vec_a, vec_b, strict=True))
     na = math.sqrt(sum(a * a for a in vec_a))
     nb = math.sqrt(sum(b * b for b in vec_b))
     if na == 0.0 or nb == 0.0:
@@ -138,7 +140,7 @@ def _str_similarity(a: str, b: str) -> float:
     return max(seq, jacc)
 
 
-def fuzzy_triple_match(pred: Dict[str, Any], gold: Dict[str, Any], threshold: float = 0.72) -> bool:
+def fuzzy_triple_match(pred: dict[str, Any], gold: dict[str, Any], threshold: float = 0.72) -> bool:
     """True when subject, relation, and object match within fuzzy similarity threshold."""
     ps, pr, po = (
         _norm_triple_part(pred.get("subject")),
@@ -158,10 +160,10 @@ def fuzzy_triple_match(pred: Dict[str, Any], gold: Dict[str, Any], threshold: fl
 
 
 def triple_precision_recall_f1(
-    predicted: Sequence[Dict[str, Any]],
-    gold: Sequence[Dict[str, Any]],
+    predicted: Sequence[dict[str, Any]],
+    gold: Sequence[dict[str, Any]],
     threshold: float = 0.72,
-) -> Dict[str, float]:
+) -> dict[str, float]:
     """Greedy bipartite fuzzy matching returning precision, recall, f1, and counts."""
     if not predicted and not gold:
         return {"precision": 1.0, "recall": 1.0, "f1": 1.0, "tp": 0, "fp": 0, "fn": 0}
@@ -184,7 +186,7 @@ def triple_precision_recall_f1(
             "fn": 0,
         }
 
-    matched_gold: Set[int] = set()
+    matched_gold: set[int] = set()
     tp = 0
     for pred in predicted:
         for idx, g in enumerate(gold):
@@ -214,8 +216,8 @@ def build_provenance_metadata(
     suite: str,
     mode: str,
     seed: int = 42,
-    extra: Dict[str, Any] | None = None,
-) -> Dict[str, Any]:
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Capture git commit, library versions, seed, and run configuration."""
     import datetime as dt
     import importlib.metadata
@@ -223,7 +225,7 @@ def build_provenance_metadata(
     import subprocess
 
     commit = "unknown"
-    try:
+    with contextlib.suppress(Exception):
         commit = (
             subprocess.check_output(
                 ["git", "rev-parse", "--short", "HEAD"],
@@ -232,17 +234,15 @@ def build_provenance_metadata(
             ).strip()
             or "unknown"
         )
-    except Exception:
-        pass
 
-    libs: Dict[str, str] = {}
+    libs: dict[str, str] = {}
     for pkg in ("torch", "transformers", "sentence-transformers", "pymupdf", "pydantic"):
         try:
             libs[pkg] = importlib.metadata.version(pkg)
-        except Exception:
+        except importlib.metadata.PackageNotFoundError:
             libs[pkg] = "not-installed"
 
-    meta: Dict[str, Any] = {
+    meta: dict[str, Any] = {
         "suite": suite,
         "mode": mode,
         "seed": seed,

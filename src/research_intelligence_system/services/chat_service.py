@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
-from typing import Any, AsyncIterator, Dict, List
+from collections.abc import AsyncIterator
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,10 +34,10 @@ from src.research_intelligence_system.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
-def _build_history(messages: List[Dict[str, Any]]) -> str:
+def _build_history(messages: list[dict[str, Any]]) -> str:
     """Keep the most recent QA turns trimmed to avoid token bloat."""
     recent = messages[-MAX_HISTORY:]
-    parts: List[str] = []
+    parts: list[str] = []
     for m in recent:
         content = str(m.get("content") or "").strip()
         if not content:
@@ -53,7 +54,7 @@ async def process_chat(
     user_message: str,
     llm_id: str,
     db: AsyncSession,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     clean_msg = user_message.strip()[:MAX_Q_CHARS]
     memory = await get_memory(chat_id)
     history = _build_history(memory)
@@ -106,7 +107,7 @@ async def stream_chat_events(
     user_message: str,
     llm_id: str,
     db: AsyncSession,
-) -> AsyncIterator[str | Dict[str, Any]]:
+) -> AsyncIterator[str | dict[str, Any]]:
     """Persist user message, stream tokens incrementally, persist reply, emit sources payload."""
     clean_msg = user_message.strip()[:MAX_Q_CHARS]
     memory = await get_memory(chat_id)
@@ -118,7 +119,7 @@ async def stream_chat_events(
     )
 
     full = ""
-    sources: List[Dict[str, Any]] = []
+    sources: list[dict[str, Any]] = []
     confidence = 0.0
     abstained = False
     try:
@@ -179,7 +180,7 @@ async def stream_chat(
             yield item
 
 
-async def load_chat_history(chat_id: str, db: AsyncSession) -> List[Dict[str, Any]]:
+async def load_chat_history(chat_id: str, db: AsyncSession) -> list[dict[str, Any]]:
     msgs = await get_chat_messages(db, chat_id)
     return [
         {
@@ -201,7 +202,7 @@ async def delete_chat_session(chat_id: str) -> None:
             ok = await GraphBuilder().delete_chat_graph(chat_id)
             if not ok:
                 logger.warning(f"[CHAT DELETE] Neo4j reported failure for chat_id={chat_id}")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(f"[CHAT DELETE] Neo4j cleanup failed for chat_id={chat_id}: {exc}")
 
     await asyncio.gather(
@@ -213,5 +214,5 @@ async def delete_chat_session(chat_id: str) -> None:
         _safe_delete_graph(),
     )
     chat_dir = os.path.join(BASE_DIR, str(chat_id))
-    if os.path.exists(chat_dir):
+    if await asyncio.to_thread(os.path.exists, chat_dir):
         await asyncio.to_thread(shutil.rmtree, chat_dir)

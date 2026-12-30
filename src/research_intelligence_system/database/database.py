@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import AsyncGenerator, Optional
+from collections.abc import AsyncGenerator
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
@@ -18,8 +18,8 @@ from src.research_intelligence_system.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-_engine: Optional[AsyncEngine] = None
-_session_factory: Optional[async_sessionmaker[AsyncSession]] = None
+_engine: AsyncEngine | None = None
+_session_factory: async_sessionmaker[AsyncSession] | None = None
 
 
 def get_engine() -> AsyncEngine:
@@ -85,6 +85,6 @@ async def check_db_health(timeout_s: float = 2.0) -> bool:
             return True
 
         return await asyncio.wait_for(_ping(), timeout=timeout_s)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning(f"PostgreSQL health check failed: {exc}")
         return False

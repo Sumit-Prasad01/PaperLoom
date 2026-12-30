@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import httpx
 from langchain_core.documents import Document
@@ -54,30 +54,30 @@ _MAX_CACHE_SIZE = 256
 _MAX_RETRIES = 3
 _RETRY_DELAY = 1.0
 
-_search_cache: Dict[str, Tuple[List[Tuple[Document, float]], float]] = {}
+_search_cache: dict[str, tuple[list[tuple[Document, float]], float]] = {}
 _cache_lock = threading.Lock()
 
 
 def _cache_key(
     query: str,
     k: int,
-    chat_id: Optional[str],
-    paper_ids: Optional[List[str]] = None,
+    chat_id: str | None,
+    paper_ids: list[str] | None = None,
     version: int = 0,
 ) -> str:
     pids = ",".join(sorted(str(p) for p in paper_ids)) if paper_ids else ""
-    digest = hashlib.sha256(f"{query}:{k}:{pids}:{version}".encode("utf-8")).hexdigest()[:24]
+    digest = hashlib.sha256(f"{query}:{k}:{pids}:{version}".encode()).hexdigest()[:24]
     return f"{chat_id or 'global'}:{digest}"
 
 
-def _copy_results(items: List[Tuple[Document, float]]) -> List[Tuple[Document, float]]:
+def _copy_results(items: list[tuple[Document, float]]) -> list[tuple[Document, float]]:
     return [
         (Document(page_content=d.page_content, metadata=dict(d.metadata or {})), float(score))
         for d, score in items
     ]
 
 
-def _get_cached(key: str) -> Optional[List[Tuple[Document, float]]]:
+def _get_cached(key: str) -> list[tuple[Document, float]] | None:
     with _cache_lock:
         entry = _search_cache.get(key)
         if entry and time.time() - entry[1] < _CACHE_TTL:
@@ -86,7 +86,7 @@ def _get_cached(key: str) -> Optional[List[Tuple[Document, float]]]:
         return None
 
 
-def _set_cache(key: str, value: List[Tuple[Document, float]]) -> None:
+def _set_cache(key: str, value: list[tuple[Document, float]]) -> None:
     now = time.time()
     with _cache_lock:
         if len(_search_cache) >= _MAX_CACHE_SIZE:
@@ -99,7 +99,7 @@ def _set_cache(key: str, value: List[Tuple[Document, float]]) -> None:
         _search_cache[key] = (_copy_results(value), now)
 
 
-def invalidate_search_cache(chat_id: Optional[str] = None) -> None:
+def invalidate_search_cache(chat_id: str | None = None) -> None:
     with _cache_lock:
         if chat_id:
             prefix = f"{chat_id}:"
@@ -123,7 +123,7 @@ def active_embedding_dim() -> int:
 
 def collection_name_for_model(
     base_name: str = COLLECTION_NAME,
-    model_name: Optional[str] = None,
+    model_name: str | None = None,
 ) -> str:
     """Build a Qdrant collection name scoped to an embedding model so swaps never mix dims."""
     if not model_name:
@@ -143,8 +143,8 @@ class OllamaEmbeddings(Embeddings):
 
     def __init__(
         self,
-        model_name: Optional[str] = None,
-        base_url: Optional[str] = None,
+        model_name: str | None = None,
+        base_url: str | None = None,
         batch_size: int = 16,
     ) -> None:
         self.model_name = (model_name or active_embedding_model()).strip()
@@ -154,7 +154,7 @@ class OllamaEmbeddings(Embeddings):
         self.batch_size = max(1, int(batch_size))
         self.target_dim = active_embedding_dim()
 
-    def _embed_batch(self, texts: List[str]) -> List[List[float]]:
+    def _embed_batch(self, texts: list[str]) -> list[list[float]]:
         timeout_s = max(30.0, float(settings.OLLAMA_TIMEOUT_SECONDS or 180))
         with httpx.Client(timeout=timeout_s) as client:
             resp = client.post(
@@ -174,7 +174,7 @@ class OllamaEmbeddings(Embeddings):
             raise CustomException(
                 f"Ollama /api/embed returned {len(raw_vecs)} vectors for {len(texts)} inputs"
             )
-        out: List[List[float]] = []
+        out: list[list[float]] = []
         for row in raw_vecs:
             if len(row) < self.target_dim:
                 raise CustomException(
@@ -185,23 +185,23 @@ class OllamaEmbeddings(Embeddings):
             out.append([float(x) / norm for x in sliced])
         return out
 
-    def embed_documents(self, texts: List[str]) -> List[List[float]]:
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
-        out: List[List[float]] = []
+        out: list[list[float]] = []
         for start in range(0, len(texts), self.batch_size):
             out.extend(self._embed_batch(texts[start : start + self.batch_size]))
         return out
 
-    def embed_query(self, text: str) -> List[float]:
+    def embed_query(self, text: str) -> list[float]:
         return self._embed_batch([text])[0]
 
 
 def _chat_filter(
-    chat_id: Optional[str] = None,
-    paper_ids: Optional[List[str]] = None,
-) -> Optional[Filter]:
-    conditions: List[Any] = []
+    chat_id: str | None = None,
+    paper_ids: list[str] | None = None,
+) -> Filter | None:
+    conditions: list[Any] = []
     if chat_id:
         conditions.append(
             FieldCondition(key="metadata.chat_id", match=MatchValue(value=str(chat_id)))
@@ -213,8 +213,8 @@ def _chat_filter(
     return Filter(must=conditions) if conditions else None
 
 
-def _paper_filter(paper_id: str, chat_id: Optional[str] = None) -> Filter:
-    conditions: List[Any] = [
+def _paper_filter(paper_id: str, chat_id: str | None = None) -> Filter:
+    conditions: list[Any] = [
         FieldCondition(key="metadata.paper_id", match=MatchValue(value=str(paper_id)))
     ]
     if chat_id:
@@ -224,7 +224,7 @@ def _paper_filter(paper_id: str, chat_id: Optional[str] = None) -> Filter:
     return Filter(must=conditions)
 
 
-def _point_id(paper_id: Optional[str], meta: Dict[str, Any], idx: int) -> str:
+def _point_id(paper_id: str | None, meta: dict[str, Any], idx: int) -> str:
     chunk_id = str(meta.get("chunk_id") or "")
     pid = str(paper_id or meta.get("paper_id") or "")
     if pid and chunk_id:
@@ -234,7 +234,7 @@ def _point_id(paper_id: Optional[str], meta: Dict[str, Any], idx: int) -> str:
     return str(uuid.uuid4())
 
 
-def _extract_collection_dim(info: Any) -> Optional[int]:
+def _extract_collection_dim(info: Any) -> int | None:
     vectors_cfg = getattr(getattr(getattr(info, "config", None), "params", None), "vectors", None)
     if vectors_cfg is None:
         return None
@@ -250,7 +250,7 @@ def _extract_collection_dim(info: Any) -> Optional[int]:
 
 
 class VectorStoreManager:
-    _instance: Optional[VectorStoreManager] = None
+    _instance: VectorStoreManager | None = None
     _init_lock = threading.Lock()
 
     def __new__(cls) -> VectorStoreManager:
@@ -263,9 +263,9 @@ class VectorStoreManager:
 
     def _setup(self) -> None:
         logger.info(f"[VS] init PID={os.getpid()} thread={threading.current_thread().name}")
-        self._client: Optional[QdrantClient] = None
-        self._ensured_collections: Dict[str, int] = {}
-        self._embeddings: Optional[OllamaEmbeddings] = None
+        self._client: QdrantClient | None = None
+        self._ensured_collections: dict[str, int] = {}
+        self._embeddings: OllamaEmbeddings | None = None
         self._lock = threading.Lock()
 
     @property
@@ -291,15 +291,15 @@ class VectorStoreManager:
             if self._client is not None:
                 try:
                     self._client.close()
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.debug(f"[VS] close error: {exc}")
                 self._client = None
             self._ensured_collections.clear()
 
     def _connect_with_retry(self) -> QdrantClient:
-        last_err: Optional[Exception] = None
+        last_err: Exception | None = None
         for attempt in range(1, _MAX_RETRIES + 1):
-            client: Optional[QdrantClient] = None
+            client: QdrantClient | None = None
             try:
                 logger.info(f"Connecting to Qdrant [{attempt}/{_MAX_RETRIES}] …")
                 client = QdrantClient(url=settings.QDRANT_URL, timeout=10)
@@ -311,10 +311,10 @@ class VectorStoreManager:
                 if client is not None:
                     try:
                         client.close()
-                    except Exception as close_exc:
+                    except Exception as close_exc:  # noqa: BLE001
                         logger.debug(f"[VS] failed client close error: {close_exc}")
                 if attempt == _MAX_RETRIES:
-                    raise CustomException("Qdrant connection failed", exc)
+                    raise CustomException("Qdrant connection failed", exc) from exc
                 time.sleep(_RETRY_DELAY * attempt)
         raise CustomException("Qdrant connection failed", last_err)
 
@@ -342,16 +342,16 @@ class VectorStoreManager:
                     field_name=field_name,
                     field_schema=PayloadSchemaType.KEYWORD,
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.debug(f"[VS] payload index {field_name}: {exc}")
         self._ensured_collections[col] = dim
 
     def upsert_embedded(
         self,
-        chunks: List[Document],
-        embeddings: List[List[float]],
+        chunks: list[Document],
+        embeddings: list[list[float]],
         chat_id: str,
-        paper_id: Optional[str] = None,
+        paper_id: str | None = None,
     ) -> None:
         if not chunks:
             raise CustomException("No chunks provided.")
@@ -361,8 +361,8 @@ class VectorStoreManager:
             )
         col = active_collection_name()
         model_name = active_embedding_model()
-        points: List[PointStruct] = []
-        for idx, (chunk, emb) in enumerate(zip(chunks, embeddings)):
+        points: list[PointStruct] = []
+        for idx, (chunk, emb) in enumerate(zip(chunks, embeddings, strict=True)):
             meta = dict(chunk.metadata or {})
             meta["chat_id"] = str(chat_id)
             if paper_id is not None:
@@ -380,7 +380,7 @@ class VectorStoreManager:
         invalidate_search_cache(chat_id)
         logger.info(f"Indexed {len(chunks)} chunks [chat_id={chat_id}, col={col}]")
 
-    def add(self, chunks: List[Document], chat_id: str, paper_id: Optional[str] = None) -> None:
+    def add(self, chunks: list[Document], chat_id: str, paper_id: str | None = None) -> None:
         """Sync helper for CLI scripts."""
         texts = [
             prepend_contextual_header(
@@ -401,7 +401,7 @@ class VectorStoreManager:
         invalidate_search_cache(chat_id)
         logger.info(f"Deleted vectors [chat_id={chat_id}, col={col}]")
 
-    def delete_by_paper(self, paper_id: str, chat_id: Optional[str] = None) -> None:
+    def delete_by_paper(self, paper_id: str, chat_id: str | None = None) -> None:
         col = active_collection_name()
         self.client.delete(
             collection_name=col,
@@ -412,11 +412,11 @@ class VectorStoreManager:
 
     def query_with_vector(
         self,
-        vector: List[float],
+        vector: list[float],
         k: int = 5,
-        chat_id: Optional[str] = None,
-        paper_ids: Optional[List[str]] = None,
-    ) -> List[Tuple[Document, float]]:
+        chat_id: str | None = None,
+        paper_ids: list[str] | None = None,
+    ) -> list[tuple[Document, float]]:
         col = active_collection_name()
         q_filter = _chat_filter(chat_id, paper_ids)
         resp = self.client.query_points(
@@ -426,7 +426,7 @@ class VectorStoreManager:
             limit=k,
             with_payload=True,
         )
-        out: List[Tuple[Document, float]] = []
+        out: list[tuple[Document, float]] = []
         for pt in resp.points or []:
             payload = pt.payload or {}
             content = str(payload.get("page_content") or "")
@@ -438,9 +438,9 @@ class VectorStoreManager:
         self,
         query: str,
         k: int = 5,
-        chat_id: Optional[str] = None,
-        paper_ids: Optional[List[str]] = None,
-    ) -> List[Tuple[Document, float]]:
+        chat_id: str | None = None,
+        paper_ids: list[str] | None = None,
+    ) -> list[tuple[Document, float]]:
         """Sync search helper for CLI/eval tools."""
         vec = self.embeddings.embed_query(query)
         return self.query_with_vector(vec, k=k, chat_id=chat_id, paper_ids=paper_ids)
@@ -454,9 +454,9 @@ async def _offload(fn: Any, *args: Any) -> Any:
 
 
 async def async_add_documents(
-    chunks: List[Document],
+    chunks: list[Document],
     chat_id: str,
-    paper_id: Optional[str] = None,
+    paper_id: str | None = None,
 ) -> None:
     if not chunks:
         raise CustomException("No chunks provided.")
@@ -474,16 +474,16 @@ async def async_delete_by_chat(chat_id: str) -> None:
     await _offload(_store.delete, chat_id)
 
 
-async def async_delete_by_paper(paper_id: str, chat_id: Optional[str] = None) -> None:
+async def async_delete_by_paper(paper_id: str, chat_id: str | None = None) -> None:
     await _offload(_store.delete_by_paper, paper_id, chat_id)
 
 
 async def async_search_with_score(
     query: str,
     k: int = 5,
-    chat_id: Optional[str] = None,
-    paper_ids: Optional[List[str]] = None,
-) -> List[Tuple[Document, float]]:
+    chat_id: str | None = None,
+    paper_ids: list[str] | None = None,
+) -> list[tuple[Document, float]]:
     version = await get_chat_version(chat_id) if chat_id else 0
     key = _cache_key(query, k, chat_id, paper_ids, version=version)
     cached = _get_cached(key)
@@ -512,6 +512,6 @@ async def check_qdrant_health(timeout_s: float = 2.0) -> bool:
     """Health check — returns True if Qdrant is reachable."""
     try:
         return await asyncio.wait_for(_offload(_ping_qdrant, timeout_s), timeout=timeout_s + 0.5)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning(f"Qdrant health check failed: {exc}")
         return False

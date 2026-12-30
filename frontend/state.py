@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any
 
 import streamlit as st
 
@@ -27,9 +27,9 @@ class SessionKeys:
     EXPORT_ZIP_CACHE = "_export_zip_cache"
 
 
-def init_state(default_llm_id: Optional[str] = None) -> None:
+def init_state(default_llm_id: str | None = None) -> None:
     resolved_default = default_llm_id or settings.OLLAMA_MODEL
-    defaults: Dict[str, Any] = {
+    defaults: dict[str, Any] = {
         SessionKeys.TOKEN: None,
         SessionKeys.REFRESH_TOKEN: None,
         SessionKeys.USER: None,
@@ -50,19 +50,19 @@ def init_state(default_llm_id: Optional[str] = None) -> None:
         st.session_state.setdefault(key, value)
 
 
-def get_token() -> Optional[str]:
+def get_token() -> str | None:
     return st.session_state.get(SessionKeys.TOKEN)
 
 
-def get_refresh_token() -> Optional[str]:
+def get_refresh_token() -> str | None:
     return st.session_state.get(SessionKeys.REFRESH_TOKEN)
 
 
 def set_auth(
     token: str,
-    refresh_token: Optional[str],
-    user: Optional[str] = None,
-    user_id: Optional[str] = None,
+    refresh_token: str | None,
+    user: str | None = None,
+    user_id: str | None = None,
 ) -> None:
     st.session_state[SessionKeys.TOKEN] = token
     st.session_state[SessionKeys.REFRESH_TOKEN] = refresh_token
@@ -107,15 +107,15 @@ def get_user_scope() -> str:
     return str(st.session_state.get(SessionKeys.USER_ID) or get_user() or "anon")
 
 
-def get_chats() -> Dict[str, Dict[str, Any]]:
+def get_chats() -> dict[str, dict[str, Any]]:
     return st.session_state.setdefault(SessionKeys.CHATS, {})
 
 
-def get_current_chat_id() -> Optional[str]:
+def get_current_chat_id() -> str | None:
     return st.session_state.get(SessionKeys.CURRENT_CHAT_ID)
 
 
-def set_current_chat_id(cid: Optional[str]) -> None:
+def set_current_chat_id(cid: str | None) -> None:
     st.session_state[SessionKeys.CURRENT_CHAT_ID] = cid
 
 
@@ -127,7 +127,7 @@ def set_chats_loaded(loaded: bool) -> None:
     st.session_state[SessionKeys.CHATS_LOADED] = loaded
 
 
-def get_llm_id(fallback: Optional[str] = None) -> str:
+def get_llm_id(fallback: str | None = None) -> str:
     return str(st.session_state.get(SessionKeys.LLM_ID) or fallback or settings.OLLAMA_MODEL)
 
 
@@ -135,7 +135,7 @@ def set_llm_id(llm_id: str) -> None:
     st.session_state[SessionKeys.LLM_ID] = llm_id
 
 
-def get_analysis_cache() -> Dict[str, Dict[str, Any]]:
+def get_analysis_cache() -> dict[str, dict[str, Any]]:
     return st.session_state.setdefault(SessionKeys.ANALYSIS_CACHE, {})
 
 
@@ -144,19 +144,19 @@ def invalidate_chat_analysis(cid: str) -> None:
     st.session_state[SessionKeys.EXPORT_ZIP_CACHE] = None
 
 
-def get_poll_ingest_chat_id() -> Optional[str]:
+def get_poll_ingest_chat_id() -> str | None:
     return st.session_state.get(SessionKeys.POLL_INGEST_CHAT_ID)
 
 
-def set_poll_ingest_chat_id(cid: Optional[str]) -> None:
+def set_poll_ingest_chat_id(cid: str | None) -> None:
     st.session_state[SessionKeys.POLL_INGEST_CHAT_ID] = cid
 
 
-def get_poll_analysis_chat_id() -> Optional[str]:
+def get_poll_analysis_chat_id() -> str | None:
     return st.session_state.get(SessionKeys.POLL_ANALYSIS_CHAT_ID)
 
 
-def set_poll_analysis_chat_id(cid: Optional[str]) -> None:
+def set_poll_analysis_chat_id(cid: str | None) -> None:
     st.session_state[SessionKeys.POLL_ANALYSIS_CHAT_ID] = cid
 
 

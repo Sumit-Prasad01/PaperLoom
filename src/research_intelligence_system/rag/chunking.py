@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 from src.research_intelligence_system.utils.text_utils import clean_paper_title
 
@@ -46,10 +47,10 @@ _STOPWORDS = frozenset(
 def format_contextual_header(
     source_filename: str = "",
     section: str = "",
-    page_number: Optional[int] = None,
+    page_number: int | None = None,
 ) -> str:
     """Format a compact contextual header prepended to embedded text."""
-    parts: List[str] = []
+    parts: list[str] = []
     if source_filename:
         parts.append(clean_paper_title(source_filename, default="Paper")[:60])
     if section:
@@ -66,7 +67,7 @@ def format_contextual_header(
 
 def prepend_contextual_header(
     text: str,
-    metadata: Optional[Dict[str, Any]] = None,
+    metadata: dict[str, Any] | None = None,
 ) -> str:
     """Prepend `Paper | Section | p. N` header to `text` for higher-signal embeddings."""
     meta = metadata or {}
@@ -81,11 +82,11 @@ def prepend_contextual_header(
 
 
 def dedupe_and_mmr_diversify(
-    ranked_items: Sequence[Tuple[int, str, float]],
+    ranked_items: Sequence[tuple[int, str, float]],
     top_k: int = 5,
     lambda_mult: float = 0.75,
     dup_threshold: float = 0.85,
-) -> List[Tuple[int, str, float]]:
+) -> list[tuple[int, str, float]]:
     """Fast local MMR diversification with precomputed token sets (fixes L-02)."""
     if not ranked_items or top_k <= 0:
         return []
@@ -99,7 +100,7 @@ def dedupe_and_mmr_diversify(
     norm_rel = [(s - lo) / span for s in scores]
     token_sets = [frozenset(_TOKEN_RE.findall((c[1] or "").lower())) for c in candidates]
 
-    selected_idx: List[int] = []
+    selected_idx: list[int] = []
     remaining = list(range(len(candidates)))
 
     while remaining and len(selected_idx) < top_k:
@@ -129,7 +130,7 @@ def dedupe_and_mmr_diversify(
     return [candidates[i] for i in selected_idx]
 
 
-def multi_query_variants(query: str, max_variants: int = 3) -> List[str]:
+def multi_query_variants(query: str, max_variants: int = 3) -> list[str]:
     """Deterministic zero-API-call query paraphrases for RRF multi-query fusion."""
     q = (query or "").strip()
     if not q:

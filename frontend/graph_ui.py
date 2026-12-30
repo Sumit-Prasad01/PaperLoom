@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import html
 import logging
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 import pandas as pd
 import streamlit as st
@@ -16,7 +16,7 @@ from src.research_intelligence_system.utils.text_utils import clean_paper_title
 
 logger = logging.getLogger(__name__)
 
-NODE_TYPE_COLORS: Dict[str, str] = {
+NODE_TYPE_COLORS: dict[str, str] = {
     "Paper": "#f43f5e",
     "ExternalPaper": "#94a3b8",
     "Model": "#6366f1",
@@ -27,7 +27,7 @@ NODE_TYPE_COLORS: Dict[str, str] = {
     "Entity": "#64748b",
 }
 
-RELATION_COLORS: Dict[str, str] = {
+RELATION_COLORS: dict[str, str] = {
     "TRAINED_ON": "#6366f1",
     "EVALUATED_ON": "#10b981",
     "ACHIEVES": "#f59e0b",
@@ -55,13 +55,13 @@ def _extract_error(resp: Any) -> str:
 
 
 def filter_graph_elements(
-    nodes: List[Dict[str, Any]],
-    edges: List[Dict[str, Any]],
-    node_types: Optional[Set[str]] = None,
-    relations: Optional[Set[str]] = None,
-    paper_id: Optional[str] = None,
+    nodes: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+    node_types: set[str] | None = None,
+    relations: set[str] | None = None,
+    paper_id: str | None = None,
     min_confidence: float = 0.0,
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     kept_nodes = [
         n
         for n in nodes
@@ -83,10 +83,10 @@ def filter_graph_elements(
 
 
 def compute_highlight_set(
-    nodes: List[Dict[str, Any]],
-    edges: List[Dict[str, Any]],
+    nodes: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
     query: str,
-) -> Set[str]:
+) -> set[str]:
     q = (query or "").strip().lower()
     if not q:
         return set()
@@ -106,15 +106,15 @@ def compute_highlight_set(
 def fetch_graph(
     backend_url: str,
     user_scope: str,
-    _headers: Dict[str, str],
+    _headers: dict[str, str],
     chat_id: str,
     paper_id: str = "",
     min_confidence: float = 0.0,
     limit: int = DEFAULT_NODE_LIMIT,
     include_citations: bool = True,
-) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+) -> tuple[dict[str, Any] | None, str | None]:
     _ = user_scope
-    params: Dict[str, Any] = {
+    params: dict[str, Any] = {
         "limit": int(limit),
         "include_citations": str(bool(include_citations)).lower(),
     }
@@ -132,7 +132,7 @@ def fetch_graph(
         if r.status_code == 200:
             return r.json(), None
         return None, _extract_error(r)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning("fetch_graph error: %s", exc)
         return None, str(exc)
 
@@ -141,9 +141,9 @@ def fetch_graph(
 def fetch_evolution(
     backend_url: str,
     user_scope: str,
-    _headers: Dict[str, str],
+    _headers: dict[str, str],
     chat_id: str,
-) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+) -> tuple[dict[str, Any] | None, str | None]:
     _ = user_scope
     try:
         r = get_http_session().get(
@@ -154,7 +154,7 @@ def fetch_evolution(
         if r.status_code == 200:
             return r.json(), None
         return None, _extract_error(r)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning("fetch_evolution error: %s", exc)
         return None, str(exc)
 
@@ -163,10 +163,10 @@ def fetch_evolution(
 def fetch_persistent_gaps(
     backend_url: str,
     user_scope: str,
-    _headers: Dict[str, str],
+    _headers: dict[str, str],
     chat_id: str,
     min_appearances: int = 2,
-) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+) -> tuple[dict[str, Any] | None, str | None]:
     _ = user_scope
     try:
         r = get_http_session().get(
@@ -178,16 +178,16 @@ def fetch_persistent_gaps(
         if r.status_code == 200:
             return r.json(), None
         return None, _extract_error(r)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning("fetch_persistent_gaps error: %s", exc)
         return None, str(exc)
 
 
 @st.cache_data(max_entries=32, show_spinner=False)
 def build_interactive_graph_html(
-    nodes_tuple: Tuple[Tuple[str, str, str, str], ...],
-    edges_tuple: Tuple[Tuple[str, str, str, float, Optional[float]], ...],
-    highlight_tuple: Tuple[str, ...],
+    nodes_tuple: tuple[tuple[str, str, str, str], ...],
+    edges_tuple: tuple[tuple[str, str, str, float, float | None], ...],
+    highlight_tuple: tuple[str, ...],
     height: str = "540px",
 ) -> str:
     """Shared XSS-safe PyVis graph builder reused by fallback view (fixes L-07, H-20)."""
@@ -242,14 +242,14 @@ def build_interactive_graph_html(
 
 def render_knowledge_graph_tab(
     backend_url: str,
-    headers: Dict[str, str],
+    headers: dict[str, str],
     chat_id: str,
-    papers: List[Dict[str, Any]],
+    papers: list[dict[str, Any]],
 ) -> None:
     limit_key = f"_kg_limit_{chat_id}"
     node_limit = int(st.session_state.get(limit_key, DEFAULT_NODE_LIMIT))
 
-    paper_options: Dict[str, str] = {"All papers": ""}
+    paper_options: dict[str, str] = {"All papers": ""}
     for p in papers:
         pid = str(p.get("paper_id") or "")
         if pid:
@@ -397,7 +397,7 @@ def render_knowledge_graph_tab(
             st.rerun()
 
 
-def build_growth_figure(curve: List[Dict[str, Any]]):
+def build_growth_figure(curve: list[dict[str, Any]]):
     import plotly.graph_objects as go
 
     labels = [pt.get("paper_label") or f"Paper {pt['order']}" for pt in curve]
@@ -433,7 +433,7 @@ def build_growth_figure(curve: List[Dict[str, Any]]):
     return fig
 
 
-def build_gaps_delta_figure(curve: List[Dict[str, Any]]):
+def build_gaps_delta_figure(curve: list[dict[str, Any]]):
     import plotly.graph_objects as go
 
     labels = [pt.get("paper_label") or f"Paper {pt['order']}" for pt in curve]
@@ -468,7 +468,7 @@ def build_gaps_delta_figure(curve: List[Dict[str, Any]]):
     return fig
 
 
-def build_velocity_figure(curve: List[Dict[str, Any]]):
+def build_velocity_figure(curve: list[dict[str, Any]]):
     import plotly.graph_objects as go
 
     labels = [pt.get("paper_label") or f"Paper {pt['order']}" for pt in curve]
@@ -497,7 +497,7 @@ def build_velocity_figure(curve: List[Dict[str, Any]]):
 
 def render_gap_evolution_tab(
     backend_url: str,
-    headers: Dict[str, str],
+    headers: dict[str, str],
     chat_id: str,
 ) -> None:
     evo_data, evo_err = fetch_evolution(backend_url, state.get_user_scope(), headers, chat_id)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import requests
 import streamlit as st
@@ -24,7 +24,7 @@ def get_http_session() -> requests.Session:
     return requests.Session()
 
 
-def auth_headers() -> Dict[str, str]:
+def auth_headers() -> dict[str, str]:
     tok = state.get_token()
     return {"Authorization": f"Bearer {tok}"} if tok else {}
 
@@ -35,15 +35,15 @@ def _notify_error(message: str, icon: str = "⚠️") -> None:
         try:
             toast(message, icon=icon)
             return
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.debug("toast unavailable: %s", exc)
     st.error(message)
 
 
-def refresh_access_token(backend_url: str, session: Optional[requests.Session] = None) -> bool:
+def refresh_access_token(backend_url: str, session: requests.Session | None = None) -> bool:
     refresh_tok = state.get_refresh_token()
     sess = session or get_http_session()
-    payload: Dict[str, Any] = {"refresh_token": refresh_tok} if refresh_tok else {}
+    payload: dict[str, Any] = {"refresh_token": refresh_tok} if refresh_tok else {}
     try:
         r = sess.post(
             f"{backend_url}/auth/refresh",
@@ -60,7 +60,7 @@ def refresh_access_token(backend_url: str, session: Optional[requests.Session] =
                 user_id=user_obj.get("id") if user_obj else None,
             )
             return True
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning("Token refresh failed: %s", exc)
     state.clear_auth(expired=True)
     return False
@@ -71,12 +71,12 @@ def api_request(
     method: str,
     path: str,
     show_error: bool = True,
-    retries: Optional[int] = None,
-    timeout: Optional[float] = None,
-    session: Optional[requests.Session] = None,
+    retries: int | None = None,
+    timeout: float | None = None,
+    session: requests.Session | None = None,
     include_auth: bool = True,
     **kw: Any,
-) -> Optional[requests.Response]:
+) -> requests.Response | None:
     meth = method.lower()
     is_get = meth == "get"
     max_retries = _GET_RETRIES if (retries is None and is_get) else int(retries or 0)
@@ -88,7 +88,7 @@ def api_request(
     sess = session or get_http_session()
     url = f"{backend_url}{path}"
 
-    last_exc: Optional[Exception] = None
+    last_exc: Exception | None = None
     refreshed = False
     for attempt in range(max_retries + 1):
         try:
@@ -119,7 +119,7 @@ def api_request(
                     detail = ""
                 _notify_error(detail or f"Server error ({resp.status_code}) on {path}")
             return resp
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             last_exc = exc
             if is_get and attempt < max_retries:
                 time.sleep(0.25 * (attempt + 1))
@@ -136,7 +136,7 @@ def fetch_chats_cached(
     backend_url: str,
     user_scope: str,
     _token: str,
-) -> Optional[List[Dict[str, Any]]]:
+) -> list[dict[str, Any]] | None:
     _ = user_scope
     sess = get_http_session()
     try:
@@ -148,7 +148,7 @@ def fetch_chats_cached(
         if r.status_code == 200:
             return r.json()
         logger.warning("fetch_chats_cached HTTP %s", r.status_code)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning("fetch_chats_cached error: %s", exc)
     return None
 
@@ -159,7 +159,7 @@ def fetch_analysis_cached(
     user_scope: str,
     _token: str,
     chat_id: str,
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     _ = user_scope
     sess = get_http_session()
     try:
@@ -171,7 +171,7 @@ def fetch_analysis_cached(
         if r.status_code == 200:
             return r.json()
         logger.warning("fetch_analysis_cached HTTP %s", r.status_code)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning("fetch_analysis_cached error: %s", exc)
     return None
 
@@ -186,12 +186,12 @@ def invalidate_data_caches() -> None:
         fetch_graph.clear()
         fetch_evolution.clear()
         fetch_persistent_gaps.clear()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning("Failed clearing graph caches: %s", exc)
     try:
         from frontend.page_viewer import fetch_figure_png, fetch_page_png
 
         fetch_page_png.clear()
         fetch_figure_png.clear()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning("Failed clearing page viewer caches: %s", exc)

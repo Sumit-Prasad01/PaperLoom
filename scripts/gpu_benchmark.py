@@ -7,7 +7,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -29,7 +29,7 @@ def _reset_peak() -> None:
         torch.cuda.reset_peak_memory_stats()
 
 
-async def _bench_ollama_embed() -> Dict[str, Any]:
+async def _bench_ollama_embed() -> dict[str, Any]:
     texts = [
         "Transformers replace recurrence with multi-head self-attention for machine translation."
     ] * 16
@@ -48,7 +48,7 @@ async def _bench_ollama_embed() -> Dict[str, Any]:
     }
 
 
-async def _bench_ollama_chat() -> Dict[str, Any]:
+async def _bench_ollama_chat() -> dict[str, Any]:
     prompt = "Summarize multi-head self-attention in two concise sentences."
     t0 = time.perf_counter()
     msg = await ollama_client.chat(prompt, temperature=0.0, max_tokens=128)
@@ -65,7 +65,7 @@ async def _bench_ollama_chat() -> Dict[str, Any]:
     }
 
 
-def _bench_reranker(device: str) -> Dict[str, Any]:
+def _bench_reranker(device: str) -> dict[str, Any]:
     from sentence_transformers import CrossEncoder
 
     pairs = [
@@ -76,7 +76,7 @@ def _bench_reranker(device: str) -> Dict[str, Any]:
         ),
     ] * 8
     _reset_peak()
-    kwargs: Dict[str, Any] = {"device": device, "local_files_only": True}
+    kwargs: dict[str, Any] = {"device": device, "local_files_only": True}
     if device == "cuda":
         kwargs["model_kwargs"] = {"dtype": torch.float16}
     t0 = time.perf_counter()
@@ -104,7 +104,7 @@ def _bench_reranker(device: str) -> Dict[str, Any]:
     }
 
 
-def _write_report(rows: List[Dict[str, Any]], gpu_info: Dict[str, Any], device: str) -> Path:
+def _write_report(rows: list[dict[str, Any]], gpu_info: dict[str, Any], device: str) -> Path:
     out_path = ROOT / "docs" / "GPU_BUDGET.md"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     lines = [
@@ -143,7 +143,7 @@ def _write_report(rows: List[Dict[str, Any]], gpu_info: Dict[str, Any], device: 
 async def _run_all() -> None:
     device = "cuda" if torch.cuda.is_available() and not settings.FORCE_CPU else "cpu"
     gpu_info = get_gpu_memory_info()
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     try:
         for label, fn in (
             ("ollama_embed", _bench_ollama_embed),
@@ -152,7 +152,7 @@ async def _run_all() -> None:
             try:
                 print(f"Benchmarking {label} ...")
                 rows.append(await fn())
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 print(f"Skipped {label}: {exc}")
                 rows.append(
                     {
@@ -168,7 +168,7 @@ async def _run_all() -> None:
         try:
             print(f"Benchmarking reranker on {device} ...")
             rows.append(_bench_reranker(device))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             print(f"Skipped reranker: {exc}")
             rows.append(
                 {

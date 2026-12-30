@@ -1,9 +1,9 @@
-"""Summarization & critic ablation runner using local Ollama `qwen3.5:4b` (no BART/OpenRouter)."""
+"""Summarization & critic ablation runner using local Ollama `qwen3.5:4b`."""
 
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from evaluation.datasets import load_jsonl
 from evaluation.datasets.corpus_loader import load_corpus_papers
@@ -29,16 +29,16 @@ from tests.fakes import FakeCrossEncoder, FakeEmbeddings
 
 def _load_eval_items(
     source: str = "gold",
-    limit: Optional[int] = None,
+    limit: int | None = None,
     exclude_abstract: bool = False,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     if source == "corpus":
         return load_corpus_papers(
             limit=limit, max_pages=12, exclude_abstract_from_body=exclude_abstract
         )
     papers = {p["paper_id"]: p for p in load_jsonl("papers.jsonl")}
     refs = load_jsonl("summaries_gold.jsonl", limit=limit)
-    items: List[Dict[str, Any]] = []
+    items: list[dict[str, Any]] = []
     for row in refs:
         pid = row["paper_id"]
         paper = papers[pid]
@@ -61,12 +61,12 @@ def _load_eval_items(
 
 async def run_summary_eval(
     mode: str = "fake",
-    limit: Optional[int] = None,
-    llm_id: Optional[str] = None,
+    limit: int | None = None,
+    llm_id: str | None = None,
     seed: int = 42,
     source: str = "gold",
     exclude_abstract: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     items = _load_eval_items(source=source, limit=limit, exclude_abstract=exclude_abstract)
     model = llm_id or settings.OLLAMA_MODEL
 
@@ -107,7 +107,7 @@ async def run_summary_eval(
         embed_label = active_embedding_model()
 
     configs = ("ollama_draft", "ollama_plus_critic")
-    buckets: Dict[str, Dict[str, List[float]]] = {
+    buckets: dict[str, dict[str, list[float]]] = {
         c: {"r1": [], "r2": [], "rl": [], "sim": [], "faith": [], "lat": []} for c in configs
     }
 
@@ -115,7 +115,7 @@ async def run_summary_eval(
         for item in items:
             ref_sum = item["reference_summary"]
             ref_vec = emb.embed_query(ref_sum)
-            sections: Dict[str, str] = item["sections"]
+            sections: dict[str, str] = item["sections"]
             chunks = [
                 c if isinstance(c, dict) else {"text": str(c), "page": 1} for c in item["chunks"]
             ]
@@ -153,7 +153,7 @@ async def run_summary_eval(
         ollama_client.structured_chat = orig_struct  # type: ignore[method-assign]
         verifier.score_pairs = orig_score_pairs  # type: ignore[assignment]
 
-    aggregates: Dict[str, Dict[str, float]] = {}
+    aggregates: dict[str, dict[str, float]] = {}
     rows = []
     for cfg in configs:
         agg = {

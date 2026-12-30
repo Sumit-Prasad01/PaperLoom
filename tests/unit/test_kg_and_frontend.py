@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from frontend import analysis_ui, app as fe_app, export_ui, graph_ui, state
+from frontend import analysis_ui, export_ui, graph_ui, state
+from frontend import app as fe_app
 from src.research_intelligence_system.knowledge_graph.graph_builder import GraphBuilder
 from src.research_intelligence_system.knowledge_graph.graph_evolution_tracker import (
     GraphEvolutionTracker,

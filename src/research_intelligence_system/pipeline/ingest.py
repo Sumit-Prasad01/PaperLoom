@@ -7,7 +7,6 @@ import hashlib
 import os
 import shutil
 import uuid as uuid_lib
-from typing import Optional
 
 from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
@@ -55,7 +54,7 @@ async def _create_pending_paper(
     db: AsyncSession,
     chat_id: str,
     pdf_path: str,
-    file_hash: Optional[str] = None,
+    file_hash: str | None = None,
 ) -> str:
     digest = file_hash or await asyncio.to_thread(compute_file_hash, pdf_path)
     filename = os.path.basename(pdf_path)
@@ -71,7 +70,7 @@ async def _create_pending_paper(
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
-        raise CustomException("Duplicate PDF already uploaded to this chat.", exc)
+        raise CustomException("Duplicate PDF already uploaded to this chat.", exc) from exc
     await db.refresh(paper)
 
     # Set chat title only on the FIRST uploaded paper (fixes M-08)
@@ -93,20 +92,23 @@ async def _cleanup_failed_paper(
     """Rollback aborted txn, delete partial Qdrant points, DB row, and disk files (fixes M-08)."""
     try:
         await db.rollback()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.debug(f"[INGEST] rollback warning: {exc}")
     try:
         await async_delete_by_paper(paper_id, chat_id=chat_id)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning(f"[INGEST] vector cleanup failed for {paper_id}: {exc}")
     try:
         await db.execute(delete(PaperAnalysis).where(PaperAnalysis.id == uuid_lib.UUID(paper_id)))
         await db.commit()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning(f"[INGEST] DB cleanup failed for {paper_id}: {exc}")
         await db.rollback()
     for target, is_dir in ((pdf_path, False), (figures_dir, True)):
-        if target and os.path.exists(target):
+        if not target:
+            continue
+        exists: bool = await asyncio.to_thread(os.path.exists, target)
+        if exists:
             try:
                 await asyncio.to_thread(shutil.rmtree if is_dir else os.remove, target)
             except OSError as exc:
@@ -116,10 +118,10 @@ async def _cleanup_failed_paper(
 async def ingest_pdf(
     chat_id: str,
     pdf_path: str,
-    db: Optional[AsyncSession] = None,
-    paper_id: Optional[str] = None,
-    source_filename: Optional[str] = None,
-    file_hash: Optional[str] = None,
+    db: AsyncSession | None = None,
+    paper_id: str | None = None,
+    source_filename: str | None = None,
+    file_hash: str | None = None,
 ) -> str:
     """Parse PDF, describe high-value figures sequentially, persist PG rows, embed sequentially into Qdrant."""
     created_in_db = False
@@ -185,4 +187,4 @@ async def ingest_pdf(
         if created_in_db and db is not None and paper_id:
             await _cleanup_failed_paper(db, chat_id, paper_id, pdf_path, figures_dir)
         logger.exception("[INGEST] failed")
-        raise CustomException("PDF ingestion failed.", exc)
+        raise CustomException("PDF ingestion failed.", exc) from exc

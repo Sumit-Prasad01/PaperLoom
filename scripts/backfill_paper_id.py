@@ -6,7 +6,6 @@ import argparse
 import asyncio
 import os
 from collections import defaultdict
-from typing import Dict, List
 
 from qdrant_client.models import PointIdsList
 
@@ -21,9 +20,9 @@ from src.research_intelligence_system.utils.text_utils import clean_paper_title
 logger = get_logger(__name__)
 
 
-def _scan_legacy_points() -> Dict[str, List[str]]:
+def _scan_legacy_points() -> dict[str, list[str]]:
     col = active_collection_name()
-    by_chat: Dict[str, List[str]] = defaultdict(list)
+    by_chat: dict[str, list[str]] = defaultdict(list)
     offset = None
     while True:
         points, offset = _store.client.scroll(
@@ -64,9 +63,13 @@ async def backfill(dry_run: bool = False) -> None:
                 analyses = await get_chat_analyses(db, chat_id)
 
             chat_dir = os.path.join(BASE_DIR, chat_id)
-            resolvable = [
-                a for a in analyses if os.path.isfile(os.path.join(chat_dir, str(a.filename)))
-            ]
+
+            def _find_resolvable(_analyses: list = analyses, _chat_dir: str = chat_dir) -> list:
+                return [
+                    a for a in _analyses if os.path.isfile(os.path.join(_chat_dir, str(a.filename)))
+                ]
+
+            resolvable = await asyncio.to_thread(_find_resolvable)
             if not resolvable:
                 msg = f"Legacy chat {chat_id} ({len(point_ids)} points): PDFs missing on disk; re-upload recommended."
                 logger.warning(f"[BACKFILL] {msg}")

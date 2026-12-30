@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from evaluation.metrics import build_provenance_metadata, format_markdown_table, mean
 from src.research_intelligence_system.rag.pdf_parser import parse_pdf_document
@@ -12,29 +13,33 @@ from src.research_intelligence_system.rag.pdf_parser import parse_pdf_document
 
 async def run_parser_eval(
     mode: str = "fake",
-    limit: Optional[int] = None,
+    limit: int | None = None,
     seed: int = 42,
-    pdf_paths: Optional[List[Path]] = None,
-    backends: Optional[List[str]] = None,
-) -> Dict[str, Any]:
+    pdf_paths: list[Path] | None = None,
+    backends: list[str] | None = None,
+) -> dict[str, Any]:
     """Compare PDF parsing backends on fixture or downloaded PDFs."""
-    if pdf_paths is None:
+
+    def _discover_pdfs() -> list[Path]:
         dl_dir = Path("evaluation/datasets/pdfs")
         found = sorted(dl_dir.glob("*.pdf")) if dl_dir.exists() else []
-        pdf_paths = found if found else sorted(Path("tests/fixtures").glob("*.pdf"))
+        return found if found else sorted(Path("tests/fixtures").glob("*.pdf"))
+
+    if pdf_paths is None:
+        pdf_paths = await asyncio.to_thread(_discover_pdfs)
     if limit is not None:
         pdf_paths = pdf_paths[:limit]
 
     selected_backends = backends or (["pymupdf"] if mode == "fake" else ["pymupdf", "docling"])
-    results: Dict[str, Dict[str, float]] = {}
-    rows: List[List[str]] = []
+    results: dict[str, dict[str, float]] = {}
+    rows: list[list[str]] = []
 
     for backend in selected_backends:
-        latencies: List[float] = []
-        text_counts: List[int] = []
-        table_counts: List[int] = []
-        figure_counts: List[int] = []
-        ref_chars: List[int] = []
+        latencies: list[float] = []
+        text_counts: list[int] = []
+        table_counts: list[int] = []
+        figure_counts: list[int] = []
+        ref_chars: list[int] = []
         failures = 0
 
         for path in pdf_paths:
@@ -52,8 +57,9 @@ async def run_parser_eval(
                 table_counts.append(len(parsed_doc.tables))
                 figure_counts.append(len(parsed_doc.figures))
                 ref_chars.append(len(parsed_doc.references_raw))
-            except Exception:
+            except Exception as exc:  # noqa: BLE001
                 failures += 1
+                print(f"[PARSER EVAL] {backend} failed on {path.name}: {exc}")
 
         fail_rate = failures / len(pdf_paths) if pdf_paths else 0.0
         agg = {

@@ -13,12 +13,13 @@ Fixes:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import gc
 import json
 import os
 import socket
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from sqlalchemy import select
 
@@ -66,7 +67,7 @@ def _worker_id() -> str:
 def _release_stage_vram() -> None:
     try:
         coordinator.release("reranker")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.debug(f"[WORKER] reranker release skipped: {exc}")
     gc.collect()
     try:
@@ -74,7 +75,7 @@ def _release_stage_vram() -> None:
 
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.debug(f"[WORKER] CUDA cache clear skipped: {exc}")
 
 
@@ -99,11 +100,11 @@ async def _heartbeat_loop(job_id: str) -> None:
                 await heartbeat_job(hb_db, job_id)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(f"[WORKER] heartbeat update failed job_id={job_id}: {exc}")
 
 
-async def ingest_paper(job_id: str, worker_id: Optional[str] = None) -> Dict[str, Any]:
+async def ingest_paper(job_id: str, worker_id: str | None = None) -> dict[str, Any]:
     wid = worker_id or _worker_id()
     async with AsyncSessionLocal() as db:
         job = await mark_job_running(db, job_id, wid)
@@ -150,15 +151,13 @@ async def ingest_paper(job_id: str, worker_id: Optional[str] = None) -> Dict[str
         return {"status": "failed", "job_id": job_id, "error": str(exc)}
     finally:
         hb_task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError):
             await hb_task
-        except asyncio.CancelledError:
-            pass
         paper_id_var.set(None)
         chat_id_var.reset(chat_tok)
 
 
-async def run_analysis(job_id: str, worker_id: Optional[str] = None) -> Dict[str, Any]:
+async def run_analysis(job_id: str, worker_id: str | None = None) -> dict[str, Any]:
     wid = worker_id or _worker_id()
     async with AsyncSessionLocal() as db:
         job = await mark_job_running(db, job_id, wid)
@@ -220,15 +219,13 @@ async def run_analysis(job_id: str, worker_id: Optional[str] = None) -> Dict[str
         return {"status": "failed", "job_id": job_id, "error": str(exc)}
     finally:
         hb_task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError):
             await hb_task
-        except asyncio.CancelledError:
-            pass
         _release_stage_vram()
         chat_id_var.reset(chat_tok)
 
 
-async def dispatch_job_message(raw_msg: str, worker_id: Optional[str] = None) -> Dict[str, Any]:
+async def dispatch_job_message(raw_msg: str, worker_id: str | None = None) -> dict[str, Any]:
     data = json.loads(raw_msg)
     job_id = str(data["job_id"])
     job_type = str(data["job_type"])
@@ -245,7 +242,7 @@ async def _reconcile_queues_on_startup() -> int:
     reconciled = 0
 
     # 1. Drain processing list left behind by crashed worker (H-04)
-    in_flight: List[Any] = list(await r.lrange(JOB_PROCESSING_KEY, 0, -1))
+    in_flight: list[Any] = list(await r.lrange(JOB_PROCESSING_KEY, 0, -1))
     for raw in in_flight:
         try:
             data = json.loads(raw)
@@ -261,13 +258,13 @@ async def _reconcile_queues_on_startup() -> int:
                             error="Worker restarted while job was in flight.",
                         )
                         reconciled += 1
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(f"[WORKER] processing item reconcile error: {exc}")
         finally:
             await r.lrem(JOB_PROCESSING_KEY, 0, raw)
 
     # 2. Re-enqueue any DB `queued` jobs missing from Redis queue (H-03)
-    queued_raw: List[Any] = list(await r.lrange(JOB_QUEUE_KEY, 0, -1))
+    queued_raw: list[Any] = list(await r.lrange(JOB_QUEUE_KEY, 0, -1))
     queued_ids: set[str] = set()
     for raw in queued_raw:
         try:
@@ -315,7 +312,7 @@ async def shutdown_worker() -> None:
 async def run_worker_forever(
     concurrency: int = WORKER_CONCURRENCY,
     poll_timeout: int = 2,
-    stop_event: Optional[asyncio.Event] = None,
+    stop_event: asyncio.Event | None = None,
 ) -> None:
     await startup_worker()
     r = await redis_service.get_redis()
@@ -331,7 +328,7 @@ async def run_worker_forever(
         finally:
             try:
                 await r.lrem(JOB_PROCESSING_KEY, 1, raw_item)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.warning(f"[WORKER] failed removing processing item: {exc}")
             sem.release()
 
@@ -347,7 +344,7 @@ async def run_worker_forever(
                     "LEFT",
                     "RIGHT",
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 sem.release()
                 logger.warning(f"[WORKER] queue poll error: {exc}")
                 await asyncio.sleep(1.0)

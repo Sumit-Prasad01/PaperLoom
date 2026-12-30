@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Dict, List
 
 DATASET_DIR = Path(__file__).resolve().parent
 
 
-def load_jsonl(filename: str, limit: int | None = None) -> List[Dict]:
+def load_jsonl(filename: str, limit: int | None = None) -> list[dict]:
     path = DATASET_DIR / filename
-    rows: List[Dict] = []
+    rows: list[dict] = []
     with path.open("r", encoding="utf-8") as fh:
         for line in fh:
             line = line.strip()

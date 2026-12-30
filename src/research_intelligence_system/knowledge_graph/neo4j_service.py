@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import re
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from neo4j import Driver, GraphDatabase
 from neo4j.exceptions import ServiceUnavailable
@@ -58,7 +58,7 @@ def validate_node_label(label: str) -> str:
 
 
 class _Neo4jDriver:
-    _instance: Optional[Driver] = None
+    _instance: Driver | None = None
     _lock = threading.Lock()
 
     @classmethod
@@ -82,7 +82,7 @@ class _Neo4jDriver:
             if cls._instance is not None:
                 try:
                     cls._instance.close()
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.debug(f"[NEO4J] close error: {exc}")
                 cls._instance = None
 
@@ -95,14 +95,14 @@ def close_neo4j_driver() -> None:
 class Neo4jService:
     """All Neo4j graph operations scoped per `chat_id`."""
 
-    def __init__(self, driver: Optional[Driver] = None) -> None:
+    def __init__(self, driver: Driver | None = None) -> None:
         self.driver = driver if driver is not None else _Neo4jDriver.get()
 
     def close(self) -> None:
         # Singleton driver is closed via close_neo4j_driver() on app/worker shutdown.
         return None
 
-    def _run(self, query: str, **params: Any) -> List[Dict[str, Any]]:
+    def _run(self, query: str, **params: Any) -> list[dict[str, Any]]:
         try:
             with self.driver.session() as session:
                 result = session.run(query, **params)
@@ -126,7 +126,7 @@ class Neo4jService:
             filename=filename,
         )
 
-    def create_entity_nodes(self, chat_id: str, paper_id: str, entities: Dict[str, Any]) -> None:
+    def create_entity_nodes(self, chat_id: str, paper_id: str, entities: dict[str, Any]) -> None:
         """Create/update entity nodes tracking all owning `paper_ids`."""
         type_map = {
             "models": "Model",
@@ -137,16 +137,15 @@ class Neo4jService:
         }
         pid = str(paper_id)
         cid = str(chat_id)
-        with self.driver.session() as session:
-            with session.begin_transaction() as tx:
-                for entity_type, raw_label in type_map.items():
-                    label = validate_node_label(raw_label)
-                    for name in entities.get(entity_type, [])[:25]:
-                        clean_name = str(name or "").strip()
-                        if len(clean_name) < 2:
-                            continue
-                        tx.run(
-                            f"""
+        with self.driver.session() as session, session.begin_transaction() as tx:
+            for entity_type, raw_label in type_map.items():
+                label = validate_node_label(raw_label)
+                for name in entities.get(entity_type, [])[:25]:
+                    clean_name = str(name or "").strip()
+                    if len(clean_name) < 2:
+                        continue
+                    tx.run(
+                        f"""
                             MERGE (n:{label} {{name: $name, chat_id: $chat_id}})
                             SET n.paper_id = $paper_id,
                                 n.paper_ids = CASE
@@ -155,74 +154,72 @@ class Neo4jService:
                                     ELSE n.paper_ids + $paper_id
                                 END
                             """,
-                            name=clean_name,
-                            chat_id=cid,
-                            paper_id=pid,
-                        )
-                tx.commit()
+                        name=clean_name,
+                        chat_id=cid,
+                        paper_id=pid,
+                    )
+            tx.commit()
         logger.debug(f"[NEO4J] entity nodes created for paper_id={pid}")
 
-    def link_paper_entities(self, chat_id: str, paper_id: str, entities: Dict[str, Any]) -> None:
+    def link_paper_entities(self, chat_id: str, paper_id: str, entities: dict[str, Any]) -> None:
         """Create `CONTAINS_MODEL` and `USES_DATASET` edges from `:Paper` to entities."""
         pid = str(paper_id)
         cid = str(chat_id)
-        with self.driver.session() as session:
-            with session.begin_transaction() as tx:
-                for model in entities.get("models", [])[:25]:
-                    m_name = str(model or "").strip()
-                    if not m_name:
-                        continue
-                    tx.run(
-                        """
+        with self.driver.session() as session, session.begin_transaction() as tx:
+            for model in entities.get("models", [])[:25]:
+                m_name = str(model or "").strip()
+                if not m_name:
+                    continue
+                tx.run(
+                    """
                         MATCH (p:Paper {paper_id: $paper_id, chat_id: $chat_id})
                         MATCH (m:Model {name: $name, chat_id: $chat_id})
                         MERGE (p)-[r:CONTAINS_MODEL]->(m)
                         SET r.paper_id = $paper_id
                         """,
-                        paper_id=pid,
-                        name=m_name,
-                        chat_id=cid,
-                    )
-                for dataset in entities.get("datasets", [])[:25]:
-                    d_name = str(dataset or "").strip()
-                    if not d_name:
-                        continue
-                    tx.run(
-                        """
+                    paper_id=pid,
+                    name=m_name,
+                    chat_id=cid,
+                )
+            for dataset in entities.get("datasets", [])[:25]:
+                d_name = str(dataset or "").strip()
+                if not d_name:
+                    continue
+                tx.run(
+                    """
                         MATCH (p:Paper {paper_id: $paper_id, chat_id: $chat_id})
                         MATCH (d:Dataset {name: $name, chat_id: $chat_id})
                         MERGE (p)-[r:USES_DATASET]->(d)
                         SET r.paper_id = $paper_id
                         """,
-                        paper_id=pid,
-                        name=d_name,
-                        chat_id=cid,
-                    )
-                tx.commit()
+                    paper_id=pid,
+                    name=d_name,
+                    chat_id=cid,
+                )
+            tx.commit()
 
     def create_triples_batch(
         self,
         chat_id: str,
         paper_id: str,
-        triples: List[Dict[str, Any]],
+        triples: list[dict[str, Any]],
     ) -> None:
         """Batch create allowlisted triples while tracking `paper_ids` on endpoint nodes."""
         pid = str(paper_id)
         cid = str(chat_id)
-        with self.driver.session() as session:
-            with session.begin_transaction() as tx:
-                for t in triples:
-                    subject = str(t.get("subject") or "").strip()
-                    relation = sanitize_cypher_relation(str(t.get("relation") or "RELATED_TO"))
-                    obj = str(t.get("object") or "").strip()
-                    confidence = float(t.get("confidence", 1.0))
-                    raw_faith = t.get("faithfulness_score")
-                    faithfulness_score = float(raw_faith) if raw_faith is not None else None
-                    if not subject or not obj:
-                        continue
-                    try:
-                        tx.run(
-                            f"""
+        with self.driver.session() as session, session.begin_transaction() as tx:
+            for t in triples:
+                subject = str(t.get("subject") or "").strip()
+                relation = sanitize_cypher_relation(str(t.get("relation") or "RELATED_TO"))
+                obj = str(t.get("object") or "").strip()
+                confidence = float(t.get("confidence", 1.0))
+                raw_faith = t.get("faithfulness_score")
+                faithfulness_score = float(raw_faith) if raw_faith is not None else None
+                if not subject or not obj:
+                    continue
+                try:
+                    tx.run(
+                        f"""
                             MERGE (s {{name: $subject, chat_id: $chat_id}})
                             SET s.paper_ids = CASE
                                 WHEN s.paper_ids IS NULL THEN [$paper_id]
@@ -239,23 +236,23 @@ class Neo4jService:
                             SET r.confidence = $confidence,
                                 r.faithfulness_score = $faithfulness_score
                             """,
-                            subject=subject,
-                            obj=obj,
-                            chat_id=cid,
-                            confidence=confidence,
-                            paper_id=pid,
-                            faithfulness_score=faithfulness_score,
-                        )
-                    except Exception as exc:
-                        logger.warning(f"[NEO4J] batch triple failed ({relation}): {exc}")
-                tx.commit()
+                        subject=subject,
+                        obj=obj,
+                        chat_id=cid,
+                        confidence=confidence,
+                        paper_id=pid,
+                        faithfulness_score=faithfulness_score,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(f"[NEO4J] batch triple failed ({relation}): {exc}")
+            tx.commit()
         logger.info(f"[NEO4J] {len(triples)} triples stored paper_id={pid}")
 
     def create_citation_edges(
         self,
         chat_id: str,
         paper_id: str,
-        references: List[Dict[str, Any]],
+        references: list[dict[str, Any]],
     ) -> int:
         """Idempotently store `(:Paper)-[:CITES]->(:Paper|:ExternalPaper)` edges."""
         if not references:
@@ -263,25 +260,24 @@ class Neo4jService:
         pid = str(paper_id)
         cid = str(chat_id)
         created = 0
-        with self.driver.session() as session:
-            with session.begin_transaction() as tx:
-                tx.run(
-                    "MATCH (p:Paper {paper_id: $paper_id, chat_id: $chat_id})-[r:CITES]->() DELETE r",
-                    paper_id=pid,
-                    chat_id=cid,
-                )
-                for ref in references:
-                    linked_pid = str(ref.get("linked_paper_id") or "").strip()
-                    doi = str(ref.get("doi") or "").strip()
-                    arxiv_id = str(ref.get("arxiv_id") or "").strip()
-                    title = str(ref.get("title") or "").strip()[:300]
-                    if not linked_pid and not title and not doi and not arxiv_id:
-                        continue
-                    resolved = bool(ref.get("resolved", False))
-                    if linked_pid and linked_pid != pid:
-                        # MATCH existing same-chat Paper only (never overwrite another chat's node)
-                        res = tx.run(
-                            """
+        with self.driver.session() as session, session.begin_transaction() as tx:
+            tx.run(
+                "MATCH (p:Paper {paper_id: $paper_id, chat_id: $chat_id})-[r:CITES]->() DELETE r",
+                paper_id=pid,
+                chat_id=cid,
+            )
+            for ref in references:
+                linked_pid = str(ref.get("linked_paper_id") or "").strip()
+                doi = str(ref.get("doi") or "").strip()
+                arxiv_id = str(ref.get("arxiv_id") or "").strip()
+                title = str(ref.get("title") or "").strip()[:300]
+                if not linked_pid and not title and not doi and not arxiv_id:
+                    continue
+                resolved = bool(ref.get("resolved", False))
+                if linked_pid and linked_pid != pid:
+                    # MATCH existing same-chat Paper only (never overwrite another chat's node)
+                    res = tx.run(
+                        """
                             MATCH (src:Paper {paper_id: $paper_id, chat_id: $chat_id})
                             MATCH (dst:Paper {paper_id: $linked_pid, chat_id: $chat_id})
                             MERGE (src)-[r:CITES]->(dst)
@@ -292,30 +288,30 @@ class Neo4jService:
                                 r.resolved = $resolved
                             RETURN count(r) AS cnt
                             """,
-                            paper_id=pid,
-                            linked_pid=linked_pid,
-                            chat_id=cid,
-                            doi=doi,
-                            arxiv_id=arxiv_id,
-                            resolved=resolved,
-                        )
-                        rec = res.single()
-                        if rec and int(rec["cnt"] or 0) > 0:
-                            created += 1
-                    else:
-                        ext_id = (
-                            str(ref.get("external_id") or "").strip()
-                            or doi
-                            or arxiv_id
-                            or title.lower()[:80]
-                        )
-                        year_val = ref.get("year")
-                        try:
-                            year_int = int(year_val) if year_val not in (None, "") else None
-                        except (TypeError, ValueError):
-                            year_int = None
-                        tx.run(
-                            """
+                        paper_id=pid,
+                        linked_pid=linked_pid,
+                        chat_id=cid,
+                        doi=doi,
+                        arxiv_id=arxiv_id,
+                        resolved=resolved,
+                    )
+                    rec = res.single()
+                    if rec and int(rec["cnt"] or 0) > 0:
+                        created += 1
+                else:
+                    ext_id = (
+                        str(ref.get("external_id") or "").strip()
+                        or doi
+                        or arxiv_id
+                        or title.lower()[:80]
+                    )
+                    year_val = ref.get("year")
+                    try:
+                        year_int = int(year_val) if year_val not in (None, "") else None
+                    except (TypeError, ValueError):
+                        year_int = None
+                    tx.run(
+                        """
                             MATCH (src:Paper {paper_id: $paper_id, chat_id: $chat_id})
                             MERGE (ext:ExternalPaper {external_id: $ext_id, chat_id: $chat_id})
                             SET ext.name = $title,
@@ -337,29 +333,29 @@ class Neo4jService:
                                 r.confidence = $confidence,
                                 r.resolved = $resolved
                             """,
-                            paper_id=pid,
-                            chat_id=cid,
-                            ext_id=ext_id,
-                            title=title or ext_id,
-                            year=year_int,
-                            doi=doi,
-                            arxiv_id=arxiv_id,
-                            url=str(ref.get("url") or "")[:500],
-                            resolved=resolved,
-                            resolved_source=str(ref.get("resolved_source") or ""),
-                            confidence=1.0 if resolved else 0.6,
-                        )
-                        created += 1
-                tx.commit()
+                        paper_id=pid,
+                        chat_id=cid,
+                        ext_id=ext_id,
+                        title=title or ext_id,
+                        year=year_int,
+                        doi=doi,
+                        arxiv_id=arxiv_id,
+                        url=str(ref.get("url") or "")[:500],
+                        resolved=resolved,
+                        resolved_source=str(ref.get("resolved_source") or ""),
+                        confidence=1.0 if resolved else 0.6,
+                    )
+                    created += 1
+            tx.commit()
         logger.info(f"[NEO4J] {created} citation edges stored paper_id={pid}")
         return created
 
     def get_subgraph(
         self,
         chat_id: str,
-        entities: List[str],
+        entities: list[str],
         depth: int = 2,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         if not entities:
             return []
         safe_depth = max(1, min(int(depth), 3))
@@ -379,7 +375,7 @@ class Neo4jService:
             entities=entities,
         )
 
-    def get_subgraph_text(self, chat_id: str, entities: List[str], depth: int = 2) -> str:
+    def get_subgraph_text(self, chat_id: str, entities: list[str], depth: int = 2) -> str:
         triples = self.get_subgraph(chat_id, entities, depth=depth)
         if not triples:
             return ""
@@ -393,15 +389,15 @@ class Neo4jService:
     def get_chat_graph(
         self,
         chat_id: str,
-        paper_id: Optional[str] = None,
-        min_confidence: Optional[float] = None,
+        paper_id: str | None = None,
+        min_confidence: float | None = None,
         limit: int = 300,
         include_citations: bool = True,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         safe_limit = max(1, min(int(limit), 1000))
         node_where = ["n.chat_id = $chat_id"]
         edge_where = ["s.chat_id = $chat_id", "o.chat_id = $chat_id"]
-        params: Dict[str, Any] = {"chat_id": str(chat_id), "limit": safe_limit}
+        params: dict[str, Any] = {"chat_id": str(chat_id), "limit": safe_limit}
 
         if not include_citations:
             node_where.append("NOT 'ExternalPaper' IN labels(n)")
@@ -448,8 +444,8 @@ class Neo4jService:
             **params,
         )
 
-        nodes: List[Dict[str, Any]] = []
-        allowed_ids: List[str] = []
+        nodes: list[dict[str, Any]] = []
+        allowed_ids: list[str] = []
         for row in node_rows:
             labels = row.get("labels") or []
             node_type = next((lbl for lbl in labels if lbl in _ALLOWED_NODE_LABELS), "Entity")
@@ -498,7 +494,7 @@ class Neo4jService:
             **edge_params,
         )
 
-        edges: List[Dict[str, Any]] = []
+        edges: list[dict[str, Any]] = []
         for row in edge_rows:
             raw_conf = row.get("confidence")
             raw_faith = row.get("faithfulness_score")
@@ -522,7 +518,7 @@ class Neo4jService:
             "limit": safe_limit,
         }
 
-    def get_nodes_by_type(self, chat_id: str, label: str) -> List[str]:
+    def get_nodes_by_type(self, chat_id: str, label: str) -> list[str]:
         try:
             safe_label = validate_node_label(label)
             results = self._run(
@@ -530,7 +526,7 @@ class Neo4jService:
                 chat_id=str(chat_id),
             )
             return [str(r["name"]) for r in results if r.get("name")]
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(f"[NEO4J] get_nodes_by_type failed ({label}): {exc}")
             return []
 
@@ -539,7 +535,7 @@ class Neo4jService:
         chat_id: str,
         relation: str,
         strict: bool = False,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         try:
             safe_rel = sanitize_cypher_relation(relation)
             results = self._run(
@@ -568,81 +564,78 @@ class Neo4jService:
             self._run("MATCH (n {chat_id: $chat_id}) DETACH DELETE n", chat_id=str(chat_id))
             logger.info(f"[NEO4J] deleted graph for chat_id={chat_id}")
             return True
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(f"[NEO4J] delete failed for chat_id={chat_id}: {exc}")
             return False
 
-    def delete_paper_graph(self, paper_id: str, chat_id: Optional[str] = None) -> bool:
+    def delete_paper_graph(self, paper_id: str, chat_id: str | None = None) -> bool:
         """Delete a paper's node/edges, prune `paper_ids` on shared nodes, and delete orphans."""
         pid = str(paper_id)
         try:
-            with self.driver.session() as session:
-                with session.begin_transaction() as tx:
-                    if chat_id:
-                        cid = str(chat_id)
-                        tx.run(
-                            "MATCH (s {chat_id: $chat_id})-[r {paper_id: $paper_id}]->() DELETE r",
-                            chat_id=cid,
-                            paper_id=pid,
-                        )
-                        tx.run(
-                            "MATCH (p:Paper {paper_id: $paper_id, chat_id: $chat_id}) DETACH DELETE p",
-                            chat_id=cid,
-                            paper_id=pid,
-                        )
-                        tx.run(
-                            """
-                            MATCH (n {chat_id: $chat_id})
-                            WHERE $paper_id IN coalesce(n.paper_ids, [])
-                            SET n.paper_ids = [x IN n.paper_ids WHERE x <> $paper_id],
-                                n.paper_id = CASE WHEN n.paper_id = $paper_id THEN NULL ELSE n.paper_id END
-                            """,
-                            chat_id=cid,
-                            paper_id=pid,
-                        )
-                        tx.run(
-                            """
-                            MATCH (n {chat_id: $chat_id})
-                            WHERE NOT n:Paper
-                              AND NOT (n)--()
-                              AND (n.paper_id IS NULL OR n.paper_id = $paper_id OR size(coalesce(n.paper_ids, [])) = 0)
-                            DELETE n
-                            """,
-                            chat_id=cid,
-                            paper_id=pid,
-                        )
-                    else:
-                        tx.run("MATCH ()-[r {paper_id: $paper_id}]->() DELETE r", paper_id=pid)
-                        tx.run(
-                            "MATCH (p:Paper {paper_id: $paper_id}) DETACH DELETE p", paper_id=pid
-                        )
-                        tx.run(
-                            """
-                            MATCH (n)
-                            WHERE $paper_id IN coalesce(n.paper_ids, [])
-                            SET n.paper_ids = [x IN n.paper_ids WHERE x <> $paper_id],
-                                n.paper_id = CASE WHEN n.paper_id = $paper_id THEN NULL ELSE n.paper_id END
-                            """,
-                            paper_id=pid,
-                        )
-                        tx.run(
-                            """
-                            MATCH (n)
-                            WHERE NOT n:Paper
-                              AND NOT (n)--()
-                              AND (n.paper_id IS NULL OR n.paper_id = $paper_id OR size(coalesce(n.paper_ids, [])) = 0)
-                            DELETE n
-                            """,
-                            paper_id=pid,
-                        )
-                    tx.commit()
+            with self.driver.session() as session, session.begin_transaction() as tx:
+                if chat_id:
+                    cid = str(chat_id)
+                    tx.run(
+                        "MATCH (s {chat_id: $chat_id})-[r {paper_id: $paper_id}]->() DELETE r",
+                        chat_id=cid,
+                        paper_id=pid,
+                    )
+                    tx.run(
+                        "MATCH (p:Paper {paper_id: $paper_id, chat_id: $chat_id}) DETACH DELETE p",
+                        chat_id=cid,
+                        paper_id=pid,
+                    )
+                    tx.run(
+                        """
+                        MATCH (n {chat_id: $chat_id})
+                        WHERE $paper_id IN coalesce(n.paper_ids, [])
+                        SET n.paper_ids = [x IN n.paper_ids WHERE x <> $paper_id],
+                            n.paper_id = CASE WHEN n.paper_id = $paper_id THEN NULL ELSE n.paper_id END
+                        """,
+                        chat_id=cid,
+                        paper_id=pid,
+                    )
+                    tx.run(
+                        """
+                        MATCH (n {chat_id: $chat_id})
+                        WHERE NOT n:Paper
+                          AND NOT (n)--()
+                          AND (n.paper_id IS NULL OR n.paper_id = $paper_id OR size(coalesce(n.paper_ids, [])) = 0)
+                        DELETE n
+                        """,
+                        chat_id=cid,
+                        paper_id=pid,
+                    )
+                else:
+                    tx.run("MATCH ()-[r {paper_id: $paper_id}]->() DELETE r", paper_id=pid)
+                    tx.run("MATCH (p:Paper {paper_id: $paper_id}) DETACH DELETE p", paper_id=pid)
+                    tx.run(
+                        """
+                        MATCH (n)
+                        WHERE $paper_id IN coalesce(n.paper_ids, [])
+                        SET n.paper_ids = [x IN n.paper_ids WHERE x <> $paper_id],
+                            n.paper_id = CASE WHEN n.paper_id = $paper_id THEN NULL ELSE n.paper_id END
+                        """,
+                        paper_id=pid,
+                    )
+                    tx.run(
+                        """
+                        MATCH (n)
+                        WHERE NOT n:Paper
+                          AND NOT (n)--()
+                          AND (n.paper_id IS NULL OR n.paper_id = $paper_id OR size(coalesce(n.paper_ids, [])) = 0)
+                        DELETE n
+                        """,
+                        paper_id=pid,
+                    )
+                tx.commit()
             logger.info(f"[NEO4J] deleted graph for paper_id={pid}")
             return True
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(f"[NEO4J] delete paper failed for paper_id={pid}: {exc}")
             return False
 
-    def list_chat_ids(self) -> List[str]:
+    def list_chat_ids(self) -> list[str]:
         results = self._run(
             "MATCH (n) WHERE n.chat_id IS NOT NULL RETURN DISTINCT n.chat_id AS chat_id"
         )
@@ -652,7 +645,7 @@ class Neo4jService:
         try:
             self._run("RETURN 1")
             return True
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(f"Neo4j health check failed: {exc}")
             return False
 
@@ -664,6 +657,6 @@ async def check_neo4j_health(timeout_s: float = 2.0) -> bool:
             loop.run_in_executor(None, lambda: Neo4jService().health_check()),
             timeout=timeout_s,
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning(f"Neo4j health check failed: {exc}")
         return False

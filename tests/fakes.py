@@ -5,28 +5,29 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any
 
 
 @dataclass
 class FakeAIMessage:
     content: str
-    usage_metadata: Optional[Dict[str, int]] = None
+    usage_metadata: dict[str, int] | None = None
 
 
 class FakeLLM:
     """Deterministic fake chat model returning canned JSON/text matched to prompt type."""
 
-    def __init__(self, handler: Optional[Callable[[str], str]] = None) -> None:
-        self.calls: List[str] = []
-        self.call_kwargs: List[Dict[str, Any]] = []
+    def __init__(self, handler: Callable[[str], str] | None = None) -> None:
+        self.calls: list[str] = []
+        self.call_kwargs: list[dict[str, Any]] = []
         self._handler = handler
 
     def invoke(
         self,
         prompt: Any,
-        response_format: Optional[Dict[str, Any]] = None,
+        response_format: dict[str, Any] | None = None,
     ) -> FakeAIMessage:
         text = prompt if isinstance(prompt, str) else str(prompt)
         self.calls.append(text)
@@ -188,8 +189,8 @@ class FakeEmbeddings:
     def __init__(self, dim: int = 768) -> None:
         self.dim = dim
 
-    def _embed(self, text: str) -> List[float]:
-        vec: List[float] = []
+    def _embed(self, text: str) -> list[float]:
+        vec: list[float] = []
         seed = text.encode("utf-8")
         counter = 0
         while len(vec) < self.dim:
@@ -203,10 +204,10 @@ class FakeEmbeddings:
         norm = math.sqrt(sum(v * v for v in vec)) or 1.0
         return [v / norm for v in vec]
 
-    def embed_documents(self, texts: List[str]) -> List[List[float]]:
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
         return [self._embed(t) for t in texts]
 
-    def embed_query(self, text: str) -> List[float]:
+    def embed_query(self, text: str) -> list[float]:
         return self._embed(text)
 
 
@@ -222,11 +223,11 @@ class _ScoreArray(list):
 class FakeCrossEncoder:
     """Deterministic token-overlap cross-encoder returning predictable scores."""
 
-    def __init__(self, fixed_score: Optional[float] = None) -> None:
+    def __init__(self, fixed_score: float | None = None) -> None:
         self.fixed_score = fixed_score
-        self.calls: List[List[Tuple[str, str]]] = []
+        self.calls: list[list[tuple[str, str]]] = []
 
-    def predict(self, pairs: Iterable[Tuple[str, str]]) -> _ScoreArray:
+    def predict(self, pairs: Iterable[tuple[str, str]]) -> _ScoreArray:
         pair_list = list(pairs)
         self.calls.append(pair_list)
         if self.fixed_score is not None:
@@ -245,15 +246,15 @@ class FakeRedis:
     """Minimal async Redis double for unit tests (hash/list/string/pipeline)."""
 
     def __init__(self) -> None:
-        self.kv: Dict[str, str] = {}
-        self.lists: Dict[str, List[str]] = {}
-        self.zsets: Dict[str, Dict[str, float]] = {}
-        self.ttls: Dict[str, int] = {}
+        self.kv: dict[str, str] = {}
+        self.lists: dict[str, list[str]] = {}
+        self.zsets: dict[str, dict[str, float]] = {}
+        self.ttls: dict[str, int] = {}
 
     async def ping(self) -> bool:
         return True
 
-    async def set(self, key: str, value: str, ex: Optional[int] = None) -> None:
+    async def set(self, key: str, value: str, ex: int | None = None) -> None:
         self.kv[key] = value
         if ex is not None:
             self.ttls[key] = ex
@@ -264,10 +265,10 @@ class FakeRedis:
         self.kv[key] = value
         self.ttls[key] = ttl
 
-    async def get(self, key: str) -> Optional[str]:
+    async def get(self, key: str) -> str | None:
         return self.kv.get(key)
 
-    async def getdel(self, key: str) -> Optional[str]:
+    async def getdel(self, key: str) -> str | None:
         val = self.kv.pop(key, None)
         self.ttls.pop(key, None)
         return val
@@ -300,7 +301,7 @@ class FakeRedis:
         lst.extend(values)
         return len(lst)
 
-    async def lpop(self, key: str) -> Optional[str]:
+    async def lpop(self, key: str) -> str | None:
         lst = self.lists.get(key, [])
         return lst.pop(0) if lst else None
 
@@ -311,7 +312,7 @@ class FakeRedis:
         timeout: float = 0,
         src: str = "LEFT",
         dest: str = "RIGHT",
-    ) -> Optional[str]:
+    ) -> str | None:
         lst = self.lists.get(first_list, [])
         if not lst:
             return None
@@ -330,7 +331,7 @@ class FakeRedis:
             return 1
         return 0
 
-    async def zadd(self, key: str, mapping: Dict[str, float]) -> int:
+    async def zadd(self, key: str, mapping: dict[str, float]) -> int:
         zs = self.zsets.setdefault(key, {})
         added = 0
         for member, score in mapping.items():
@@ -346,7 +347,7 @@ class FakeRedis:
             del zs[m]
         return len(drop)
 
-    async def zrange(self, key: str, start: int, end: int, withscores: bool = False) -> List[Any]:
+    async def zrange(self, key: str, start: int, end: int, withscores: bool = False) -> list[Any]:
         zs = self.zsets.get(key, {})
         ordered = sorted(zs.items(), key=lambda kv: kv[1])
         slice_end = None if end == -1 else end + 1
@@ -355,7 +356,7 @@ class FakeRedis:
 
     async def zrangebyscore(
         self, key: str, min_score: float, max_score: float, withscores: bool = False
-    ) -> List[Any]:
+    ) -> list[Any]:
         zs = self.zsets.get(key, {})
         ordered = sorted(
             ((m, s) for m, s in zs.items() if min_score <= s <= max_score),
@@ -363,13 +364,13 @@ class FakeRedis:
         )
         return ordered if withscores else [m for m, _ in ordered]
 
-    async def lrange(self, key: str, start: int, end: int) -> List[str]:
+    async def lrange(self, key: str, start: int, end: int) -> list[str]:
         items = self.lists.get(key, [])
         if end == -1:
             return items[start:]
         return items[start : end + 1]
 
-    def pipeline(self, transaction: bool = True) -> "FakeRedisPipeline":
+    def pipeline(self, transaction: bool = True) -> FakeRedisPipeline:
         return FakeRedisPipeline(self)
 
 
@@ -377,7 +378,7 @@ class FakeRedisPipeline:
     def __init__(self, store: FakeRedis) -> None:
         self._store = store
 
-    async def __aenter__(self) -> "FakeRedisPipeline":
+    async def __aenter__(self) -> FakeRedisPipeline:
         return self
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
@@ -394,5 +395,5 @@ class FakeRedisPipeline:
     async def expire(self, key: str, ttl: int) -> None:
         self._store.ttls[key] = ttl
 
-    async def execute(self) -> List[bool]:
+    async def execute(self) -> list[bool]:
         return [True]

@@ -7,7 +7,6 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import List
 
 import httpx
 
@@ -18,8 +17,8 @@ _ARXIV_ID_RE = re.compile(r"^(?:\d{4}\.\d{4,5}(?:v\d+)?|[a-z\-]+/\d{7}(?:v\d+)?)
 _MAX_PDF_BYTES = 50 * 1024 * 1024
 
 
-def load_paper_records(path: Path = PAPERS_FILE) -> List[dict]:
-    records: List[dict] = []
+def load_paper_records(path: Path = PAPERS_FILE) -> list[dict]:
+    records: list[dict] = []
     with path.open("r", encoding="utf-8") as fh:
         for line in fh:
             line = line.strip()
@@ -30,13 +29,13 @@ def load_paper_records(path: Path = PAPERS_FILE) -> List[dict]:
 
 def download_all(
     limit: int | None = None, delay_s: float = 3.0, out_dir: Path = PDF_DIR
-) -> List[Path]:
+) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     records = load_paper_records()
     if limit is not None:
         records = records[:limit]
 
-    saved: List[Path] = []
+    saved: list[Path] = []
     with httpx.Client(
         timeout=30.0, follow_redirects=True, headers={"User-Agent": "AMARIS-Eval/1.0"}
     ) as client:

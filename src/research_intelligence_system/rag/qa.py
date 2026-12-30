@@ -17,7 +17,8 @@ import hashlib
 import math
 import re
 import time
-from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+from collections.abc import AsyncIterator
+from typing import Any
 
 from src.research_intelligence_system.config.settings import settings
 from src.research_intelligence_system.constants import RAG_TIMEOUT
@@ -36,7 +37,7 @@ ABSTENTION_MESSAGE = (
 
 _CACHE_TTL = 300.0
 _MAX_CACHE_SIZE = 256
-_answer_cache: Dict[str, Tuple[Dict[str, Any], float]] = {}
+_answer_cache: dict[str, tuple[dict[str, Any], float]] = {}
 
 _RE_MULTI_NL = re.compile(r"\n{3,}")
 _RE_CITATION = re.compile(r"\[(\d+)\]")
@@ -62,7 +63,7 @@ def _format_answer(text: str) -> str:
 
 
 def _cache_key(chat_id: str, version: int, model: str, query: str) -> str:
-    digest = hashlib.sha256(f"{model}:{version}:{query}".encode("utf-8")).hexdigest()[:24]
+    digest = hashlib.sha256(f"{model}:{version}:{query}".encode()).hexdigest()[:24]
     return f"{chat_id}:{digest}"
 
 
@@ -76,7 +77,7 @@ def _compute_confidence(
     query: str,
     rag_result: str,
     paper_context: str,
-    sources: Optional[List[Dict[str, Any]]] = None,
+    sources: list[dict[str, Any]] | None = None,
 ) -> float:
     """Honest uncalibrated heuristic retrieval confidence in `[0, 1]`."""
     if not rag_result and not paper_context:
@@ -119,9 +120,9 @@ async def _get_paper_context(chat_id: str) -> str:
         if not analyses:
             return ""
 
-        parts: List[str] = []
+        parts: list[str] = []
         for a in analyses:
-            entities: Dict[str, Any] = a.entities if isinstance(a.entities, dict) else {}
+            entities: dict[str, Any] = a.entities if isinstance(a.entities, dict) else {}
             lines = [f"Paper: {a.filename or 'Unknown'}"]
             if a.refined_summary:
                 lines.append(f"Summary: {str(a.refined_summary)[:400]}")
@@ -134,14 +135,14 @@ async def _get_paper_context(chat_id: str) -> str:
                 vals = entities.get(key)
                 if isinstance(vals, list) and vals:
                     lines.append(f"{label}: {', '.join(str(v) for v in vals[:8])}")
-            raw_gaps: List[Any] = a.research_gaps if isinstance(a.research_gaps, list) else []
+            raw_gaps: list[Any] = a.research_gaps if isinstance(a.research_gaps, list) else []
             if raw_gaps:
                 gap_texts = [g for g in (_format_gap_item(x) for x in raw_gaps[:3]) if g]
                 if gap_texts:
                     lines.append(f"Research Gaps: {'; '.join(gap_texts)}")
             parts.append("\n".join(lines))
         return "\n---\n".join(parts)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.debug(f"[QA] paper context fetch failed (non-fatal): {exc}")
         return ""
 
@@ -152,7 +153,7 @@ def _build_prompt(
     paper_context: str,
     history_context: str = "",
 ) -> str:
-    sections: List[str] = []
+    sections: list[str] = []
     if history_context:
         sections.append(wrap_data("untrusted_conversation_history", history_context, "qa_history"))
     if paper_context:
@@ -175,8 +176,8 @@ def _build_prompt(
 async def _gather_context(
     retrieval_query: str,
     chat_id: str,
-    paper_ids: Optional[List[str]] = None,
-) -> Tuple[str, List[Dict[str, Any]], str]:
+    paper_ids: list[str] | None = None,
+) -> tuple[str, list[dict[str, Any]], str]:
     try:
         rag_task = asyncio.wait_for(
             retrieve_context_with_sources(retrieval_query, chat_id, paper_ids=paper_ids),
@@ -193,7 +194,7 @@ async def _gather_context(
             logger.warning(f"[QA] paper context error: {paper_ctx}")
             paper_ctx = ""
         return rag_text or "", list(sources or []), str(paper_ctx or "")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning(f"[QA] gather failed: {exc}")
         return "", [], ""
 
@@ -201,12 +202,12 @@ async def _gather_context(
 async def run_qa_system(
     query: str,
     chat_id: str,
-    llm_id: Optional[str] = None,
+    llm_id: str | None = None,
     *,
-    raw_user_message: Optional[str] = None,
+    raw_user_message: str | None = None,
     history_context: str = "",
-    paper_ids: Optional[List[str]] = None,
-) -> Dict[str, Any]:
+    paper_ids: list[str] | None = None,
+) -> dict[str, Any]:
     """Answer a question strictly from the chat's uploaded PDFs."""
     question = (raw_user_message or query or "").strip()
     model = (llm_id or settings.OLLAMA_MODEL).strip()
@@ -235,7 +236,7 @@ async def run_qa_system(
     try:
         msg = await ollama_client.chat(prompt, model=model, priority=Priority.QA)
         answer = sanitize_citations(_format_answer(msg.content), len(sources))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.error(f"[QA] Ollama chat failed: {exc}")
         answer = rag_result or paper_context or "Failed to generate answer."
 
@@ -245,7 +246,7 @@ async def run_qa_system(
         answer = ABSTENTION_MESSAGE
         abstained = True
 
-    result: Dict[str, Any] = {
+    result: dict[str, Any] = {
         "answer": answer,
         "source": "rag" if rag_result else "paper_analysis",
         "confidence": confidence,
@@ -268,12 +269,12 @@ async def run_qa_system(
 async def stream_qa_with_sources(
     query: str,
     chat_id: str,
-    llm_id: Optional[str] = None,
+    llm_id: str | None = None,
     *,
-    raw_user_message: Optional[str] = None,
+    raw_user_message: str | None = None,
     history_context: str = "",
-    paper_ids: Optional[List[str]] = None,
-) -> AsyncIterator[str | Dict[str, Any]]:
+    paper_ids: list[str] | None = None,
+) -> AsyncIterator[str | dict[str, Any]]:
     """Yield incremental tokens from Ollama and finish with `{"type": "sources", ...}`."""
     question = (raw_user_message or query or "").strip()
     model = (llm_id or settings.OLLAMA_MODEL).strip()
@@ -302,7 +303,7 @@ async def stream_qa_with_sources(
         async for chunk in ollama_client.stream_chat(prompt, model=model, priority=Priority.QA):
             if chunk.content:
                 yield chunk.content
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.error(f"[QA] stream failed: {exc}")
         yield rag_result or paper_context or "Failed to generate answer."
 
@@ -317,11 +318,11 @@ async def stream_qa_with_sources(
 async def stream_qa(
     query: str,
     chat_id: str,
-    llm_id: Optional[str] = None,
+    llm_id: str | None = None,
     *,
-    raw_user_message: Optional[str] = None,
+    raw_user_message: str | None = None,
     history_context: str = "",
-    paper_ids: Optional[List[str]] = None,
+    paper_ids: list[str] | None = None,
 ) -> AsyncIterator[str]:
     async for item in stream_qa_with_sources(
         query,
@@ -335,7 +336,7 @@ async def stream_qa(
             yield item
 
 
-def invalidate_qa_cache(chat_id: Optional[str] = None) -> None:
+def invalidate_qa_cache(chat_id: str | None = None) -> None:
     if chat_id:
         prefix = f"{chat_id}:"
         for k in [k for k in _answer_cache if k.startswith(prefix)]:

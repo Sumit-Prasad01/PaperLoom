@@ -9,7 +9,7 @@ import os
 import re
 import shutil
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import aiofiles
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
@@ -81,7 +81,7 @@ def _sanitize_filename(raw_name: str) -> str:
     return cleaned[:180] or "document.pdf"
 
 
-def _scan_dirs_bytes(base_dir: str, chat_ids: List[str]) -> int:
+def _scan_dirs_bytes(base_dir: str, chat_ids: list[str]) -> int:
     total = 0
     for cid in chat_ids:
         chat_dir = os.path.join(base_dir, cid)
@@ -120,7 +120,7 @@ def _remove_dir_sync(dir_path: str) -> None:
             logger.warning(f"[PAPER] failed removing dir {dir_path}: {exc}")
 
 
-def _resolve_paper_pdf_path(chat_id: str, filename: str) -> Optional[str]:
+def _resolve_paper_pdf_path(chat_id: str, filename: str) -> str | None:
     base_name = os.path.basename((filename or "").replace("\\", "/"))
     if not base_name:
         return None
@@ -138,7 +138,7 @@ def _resolve_paper_pdf_path(chat_id: str, filename: str) -> Optional[str]:
     return None
 
 
-def _render_pdf_page_png(pdf_path: str, page_number: int, highlight: Optional[str] = None) -> bytes:
+def _render_pdf_page_png(pdf_path: str, page_number: int, highlight: str | None = None) -> bytes:
     import pymupdf
 
     with pymupdf.open(pdf_path) as doc:
@@ -277,7 +277,7 @@ async def upload_pdf(
         await finish_job(db, str(job.id), "failed", error=f"Queue unavailable: {exc}")
         await delete_paper_analysis(db, pid, cid)
         await asyncio.to_thread(_remove_file_sync, file_path)
-        raise HTTPException(503, "Job queue is temporarily unavailable.")
+        raise HTTPException(503, "Job queue is temporarily unavailable.") from exc
 
     return {
         "status": "processing",
@@ -354,16 +354,16 @@ async def trigger_analysis(
                 "force": force,
             },
         )
-    except IntegrityError:
+    except IntegrityError as exc:
         await db.rollback()
-        raise HTTPException(409, "An analysis job is already running for this chat.")
+        raise HTTPException(409, "An analysis job is already running for this chat.") from exc
 
     try:
         await enqueue_job(str(job.id), "analyze")
     except Exception as exc:
         logger.error(f"[ANALYZE] Redis enqueue failed for job={job.id}: {exc}")
         await finish_job(db, str(job.id), "failed", error=f"Queue unavailable: {exc}")
-        raise HTTPException(503, "Job queue is temporarily unavailable.")
+        raise HTTPException(503, "Job queue is temporarily unavailable.") from exc
 
     return {
         "status": "running",
@@ -389,7 +389,7 @@ async def cancel_analysis(
     await request_job_cancel(db, str(active.id))
     try:
         await signal_job_cancel(str(active.id))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning(f"[CANCEL] Redis cancel flag failed (DB flag recorded): {exc}")
     return {
         "status": "cancelling" if active.status == "running" else active.status,
@@ -441,7 +441,7 @@ async def get_analysis(
     refs_by_paper = await get_chat_references_grouped(db, cid)
     snapshots = await get_chat_snapshots(db, cid)
 
-    paper_list: List[Dict[str, Any]] = []
+    paper_list: list[dict[str, Any]] = []
     for a in analyses:
         pid = str(a.id)
         refs = refs_by_paper.get(pid, [])
@@ -582,14 +582,14 @@ async def remove_paper(
 
     try:
         await async_delete_by_paper(pid, chat_id=cid)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning(f"[PAPER DELETE] Qdrant cleanup failed for {pid}: {exc}")
 
     try:
         from src.research_intelligence_system.knowledge_graph.neo4j_service import Neo4jService
 
         await asyncio.to_thread(lambda: Neo4jService().delete_paper_graph(pid, chat_id=cid))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning(f"[PAPER DELETE] Neo4j cleanup failed for {pid}: {exc}")
 
     invalidate_retriever_cache(cid)
@@ -607,7 +607,7 @@ async def get_paper_page_image(
     chat_id: uuid.UUID,
     paper_id: uuid.UUID,
     page_number: int,
-    highlight: Optional[str] = Query(default=None, max_length=500),
+    highlight: str | None = Query(default=None, max_length=500),
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -627,7 +627,7 @@ async def get_paper_page_image(
     try:
         png_bytes = await asyncio.to_thread(_render_pdf_page_png, pdf_path, page_number, highlight)
     except ValueError as exc:
-        raise HTTPException(404, str(exc))
+        raise HTTPException(404, str(exc)) from exc
     return Response(
         content=png_bytes,
         media_type="image/png",
@@ -650,19 +650,22 @@ async def get_paper_figure_image(
     if not target or not target.image_path:
         raise HTTPException(404, "Figure image not found.")
 
-    allowed_root = os.path.realpath(os.path.join(BASE_DIR, cid))
-    resolved = os.path.realpath(str(target.image_path))
-    if not resolved.startswith(allowed_root + os.sep) or not os.path.isfile(resolved):
-        raise HTTPException(404, "Figure file not found on disk.")
-
-    def _read_bytes() -> bytes:
+    def _read_figure() -> tuple[bytes, str] | None:
+        allowed_root = os.path.realpath(os.path.join(BASE_DIR, cid))
+        resolved = os.path.realpath(str(target.image_path))
+        if not resolved.startswith(allowed_root + os.sep) or not os.path.isfile(resolved):
+            return None
         with open(resolved, "rb") as fh:
-            return fh.read()
+            data = fh.read()
+        media_type, _ = mimetypes.guess_type(resolved)
+        return data, media_type or "image/png"
 
-    raw_bytes = await asyncio.to_thread(_read_bytes)
-    media_type, _ = mimetypes.guess_type(resolved)
+    result = await asyncio.to_thread(_read_figure)
+    if result is None:
+        raise HTTPException(404, "Figure file not found on disk.")
+    raw_bytes, media_type = result
     return Response(
         content=raw_bytes,
-        media_type=media_type or "image/png",
+        media_type=media_type,
         headers={"Cache-Control": "private, max-age=3600"},
     )

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import List
-
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -75,7 +73,7 @@ class Settings(BaseSettings):
         return self.ENVIRONMENT.strip().lower() == "production"
 
     @property
-    def trusted_proxy_set(self) -> List[str]:
+    def trusted_proxy_set(self) -> list[str]:
         return [ip.strip() for ip in (self.TRUSTED_PROXIES or "").split(",") if ip.strip()]
 
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import html
-from typing import Optional
 
 import streamlit as st
 
@@ -15,7 +14,7 @@ def render_sidebar(
     llm_options: list,
     api_fn,
     on_settings_change=None,
-) -> Optional[str]:
+) -> str | None:
     with st.sidebar:
         st.markdown(
             """

@@ -18,8 +18,9 @@ import re
 import threading
 import time
 from collections import Counter, OrderedDict
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any
 
 from langchain_core.documents import Document
 
@@ -88,12 +89,12 @@ _LEADING_STOPWORDS = frozenset(
 class _BM25Index:
     """Compact deterministic BM25Okapi index with optional `paper_ids` pre-filtering."""
 
-    def __init__(self, docs: List[Document], k1: float = 1.5, b: float = 0.75) -> None:
+    def __init__(self, docs: list[Document], k1: float = 1.5, b: float = 0.75) -> None:
         self.docs = docs
         self.k1 = k1
         self.b = b
-        self._tf: List[Counter[str]] = []
-        self._lengths: List[int] = []
+        self._tf: list[Counter[str]] = []
+        self._lengths: list[int] = []
         df: Counter[str] = Counter()
         for doc in docs:
             toks = _TOKEN_RE.findall((doc.page_content or "").lower())
@@ -112,13 +113,13 @@ class _BM25Index:
         self,
         query: str,
         k: int = BM25_FETCH_K,
-        paper_ids: Optional[List[str]] = None,
-    ) -> List[Document]:
+        paper_ids: list[str] | None = None,
+    ) -> list[Document]:
         q_toks = _TOKEN_RE.findall((query or "").lower())
         if not q_toks or not self.docs:
             return []
         allowed = {str(p) for p in paper_ids} if paper_ids else None
-        scored: List[Tuple[float, int]] = []
+        scored: list[tuple[float, int]] = []
         for idx, doc in enumerate(self.docs):
             if (
                 allowed is not None
@@ -148,12 +149,12 @@ class _BM25Index:
 
 class _BM25Cache:
     def __init__(self, max_size: int = _BM25_MAX_CHATS, ttl_s: float = _BM25_TTL) -> None:
-        self._cache: OrderedDict[str, Tuple[_BM25Index, int, float]] = OrderedDict()
+        self._cache: OrderedDict[str, tuple[_BM25Index, int, float]] = OrderedDict()
         self._max_size = max_size
         self._ttl_s = ttl_s
         self._lock = threading.Lock()
 
-    def get(self, chat_id: str, version: int) -> Optional[_BM25Index]:
+    def get(self, chat_id: str, version: int) -> _BM25Index | None:
         now = time.time()
         with self._lock:
             entry = self._cache.get(chat_id)
@@ -192,7 +193,7 @@ def _build_bm25(chat_id: str) -> _BM25Index:
         must=[FieldCondition(key="metadata.chat_id", match=MatchValue(value=str(chat_id)))]
     )
     col = active_collection_name()
-    docs: List[Document] = []
+    docs: list[Document] = []
     offset: Any = None
     while True:
         batch, offset = _store.client.scroll(
@@ -238,9 +239,9 @@ def _doc_key(doc: Document) -> str:
     return f"{pid}:{pg}:{doc.page_content[:120]}"
 
 
-def _rrf_fuse_lists(ranked_lists: Sequence[Sequence[Document]]) -> List[Document]:
-    scores: Dict[str, float] = {}
-    doc_map: Dict[str, Document] = {}
+def _rrf_fuse_lists(ranked_lists: Sequence[Sequence[Document]]) -> list[Document]:
+    scores: dict[str, float] = {}
+    doc_map: dict[str, Document] = {}
     for lst in ranked_lists:
         for rank, doc in enumerate(lst):
             key = _doc_key(doc)
@@ -249,15 +250,15 @@ def _rrf_fuse_lists(ranked_lists: Sequence[Sequence[Document]]) -> List[Document
     return [doc_map[k] for k in sorted(scores, key=lambda k: scores[k], reverse=True)]
 
 
-def _rrf_fuse(dense: List[Tuple[Document, float]], bm25: List[Document]) -> List[Document]:
+def _rrf_fuse(dense: list[tuple[Document, float]], bm25: list[Document]) -> list[Document]:
     return _rrf_fuse_lists([[d for d, _ in dense], bm25])
 
 
-def _extract_query_entities(query: str) -> List[str]:
+def _extract_query_entities(query: str) -> list[str]:
     """Extract likely entity names from query while excluding leading sentence stopwords."""
     raw_words = query.split()
     cleaned_words = [w.strip("?.,!:;\"'()") for w in raw_words]
-    entities: List[str] = []
+    entities: list[str] = []
     for i, w in enumerate(cleaned_words):
         if not w or w in _LEADING_STOPWORDS:
             continue
@@ -281,7 +282,7 @@ def _get_graph_context(chat_id: str, query: str) -> str:
         if context:
             logger.info(f"[GRAPHRAG] got {len(context.splitlines())} triples from Neo4j")
         return context
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.debug(f"[GRAPHRAG] Neo4j context failed (non-fatal): {exc}")
         return ""
 
@@ -289,8 +290,8 @@ def _get_graph_context(chat_id: str, query: str) -> str:
 async def _hybrid_fetch(
     query: str,
     chat_id: str,
-    paper_ids: Optional[List[str]] = None,
-) -> Tuple[List[Document], str]:
+    paper_ids: list[str] | None = None,
+) -> tuple[list[Document], str]:
     loop = asyncio.get_running_loop()
     try:
         bm25_obj = await _get_bm25(chat_id)
@@ -318,7 +319,7 @@ async def _hybrid_fetch(
     return _rrf_fuse(dense_results, bm25_results), graph_context or ""
 
 
-def _resolve_page_number(meta: Dict[str, Any]) -> int:
+def _resolve_page_number(meta: dict[str, Any]) -> int:
     if meta.get("page_number") is not None:
         try:
             return max(1, int(meta["page_number"]))
@@ -333,12 +334,12 @@ def _resolve_page_number(meta: Dict[str, Any]) -> int:
 
 
 def _build_sources_and_context(
-    ranked_items: List[Tuple[int, str, float]],
-    fused: List[Document],
+    ranked_items: list[tuple[int, str, float]],
+    fused: list[Document],
     graph_context: str,
-) -> Tuple[str, List[Dict[str, Any]]]:
-    sources: List[Dict[str, Any]] = []
-    formatted_chunks: List[str] = []
+) -> tuple[str, list[dict[str, Any]]]:
+    sources: list[dict[str, Any]] = []
+    formatted_chunks: list[str] = []
 
     for cite_idx, (doc_idx, text, score) in enumerate(ranked_items, start=1):
         meta = dict(fused[doc_idx].metadata or {}) if 0 <= doc_idx < len(fused) else {}
@@ -373,8 +374,8 @@ async def retrieve_context_with_sources(
     query: str,
     chat_id: str,
     top_k: int = FINAL_TOP_K,
-    paper_ids: Optional[List[str]] = None,
-) -> Tuple[str, List[Dict[str, Any]]]:
+    paper_ids: list[str] | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
     """Retrieve context string plus structured per-chunk source provenance."""
     logger.info(f"[RETRIEVER] query={query!r} chat_id={chat_id} paper_ids={paper_ids}")
 
@@ -415,7 +416,7 @@ async def retrieve_documents_async(
     query: str,
     chat_id: str,
     top_k: int = FINAL_TOP_K,
-    paper_ids: Optional[List[str]] = None,
+    paper_ids: list[str] | None = None,
 ) -> str:
     context, _ = await retrieve_context_with_sources(
         query=query,
@@ -426,7 +427,7 @@ async def retrieve_documents_async(
     return context
 
 
-def invalidate_retriever_cache(chat_id: Optional[str] = None) -> None:
+def invalidate_retriever_cache(chat_id: str | None = None) -> None:
     if chat_id:
         _bm25_cache.invalidate(chat_id)
     else:

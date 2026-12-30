@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials
@@ -24,10 +23,10 @@ from src.research_intelligence_system.services.auth_service import (
     login_user,
     logout_user,
     register_user,
-    remove_session as revoke_session,
-    restore_session as load_session,
     rotate_refresh_token,
 )
+from src.research_intelligence_system.services.auth_service import remove_session as revoke_session
+from src.research_intelligence_system.services.auth_service import restore_session as load_session
 from src.research_intelligence_system.services.redis_service import (
     clear_login_failures,
     get_login_failures,
@@ -65,7 +64,7 @@ async def register(
         user = await register_user(db, str(req.email), req.username, req.password)
         return {"id": str(user.id), "email": user.email, "username": user.username}
     except ValueError as exc:
-        raise HTTPException(400, str(exc))
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.post("/login")
@@ -77,9 +76,7 @@ async def login(
 ):
     await enforce_rate_limit(request, "auth_login", limit=10, window_seconds=60)
     norm_email = str(req.email).strip().lower()
-    fail_key = hashlib.sha256(f"{norm_email}:{get_client_ip(request)}".encode("utf-8")).hexdigest()[
-        :24
-    ]
+    fail_key = hashlib.sha256(f"{norm_email}:{get_client_ip(request)}".encode()).hexdigest()[:24]
 
     fails, retry_after = await get_login_failures(fail_key)
     if fails >= LOGIN_FAIL_LIMIT:
@@ -91,17 +88,17 @@ async def login(
 
     try:
         tokens = await login_user(db, norm_email, req.password)
-    except ValueError:
+    except ValueError as exc:
         fails = await record_login_failure(fail_key, LOGIN_LOCKOUT_SECONDS)
         if fails >= LOGIN_FAIL_LIMIT:
             raise HTTPException(
                 status_code=429,
                 detail="Too many failed login attempts. Try again later.",
                 headers={"Retry-After": str(LOGIN_LOCKOUT_SECONDS)},
-            )
+            ) from exc
         if fails > 0:
             await asyncio.sleep(min(0.5, 0.05 * (2 ** max(0, fails - 1))))
-        raise HTTPException(401, "Invalid credentials.")
+        raise HTTPException(401, "Invalid credentials.") from exc
 
     await clear_login_failures(fail_key)
     _set_refresh_cookie(response, tokens["refresh_token"])
@@ -126,7 +123,7 @@ async def login(
 async def refresh(
     request: Request,
     response: Response,
-    req: Optional[RefreshRequest] = Body(default=None),
+    req: RefreshRequest | None = Body(default=None),
     db: AsyncSession = Depends(get_db),
 ):
     await enforce_rate_limit(request, "auth_refresh", limit=20, window_seconds=60)
@@ -137,7 +134,7 @@ async def refresh(
         rotated = await rotate_refresh_token(db, raw_refresh)
     except ValueError as exc:
         _clear_refresh_cookie(response)
-        raise HTTPException(401, str(exc))
+        raise HTTPException(401, str(exc)) from exc
     _set_refresh_cookie(response, rotated["refresh_token"])
     return rotated
 
@@ -147,7 +144,7 @@ async def logout(
     request: Request,
     response: Response,
     creds: HTTPAuthorizationCredentials = Depends(security),
-    req: Optional[LogoutRequest] = Body(default=None),
+    req: LogoutRequest | None = Body(default=None),
 ):
     raw_refresh = (req.refresh_token if req else None) or request.cookies.get(_REFRESH_COOKIE)
     await logout_user(creds.credentials, refresh_token=raw_refresh)
