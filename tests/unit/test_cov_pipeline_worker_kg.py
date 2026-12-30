@@ -23,7 +23,6 @@ from src.research_intelligence_system import worker
 from src.research_intelligence_system.config.settings import settings
 from src.research_intelligence_system.domain.schemas import (
     ComparisonOutput,
-    CriticEvaluation,
     CrossPaperGapItem,
     CrossPaperGapOutput,
     ExtractedEntities,
@@ -75,9 +74,8 @@ from src.research_intelligence_system.knowledge_graph.neo4j_service import (
     validate_node_label,
 )
 from src.research_intelligence_system.pipeline import analysis_runner, ingest, stages
-from src.research_intelligence_system.rag import verifier as verifier_mod
 from src.research_intelligence_system.utils.custom_exception import CustomException
-from tests.fakes import FakeCrossEncoder, FakeRedis
+from tests.fakes import FakeRedis
 
 # ---------------------------------------------------------------------------
 # Shared lightweight test doubles
@@ -497,101 +495,260 @@ def test_stages_text_and_year_helpers() -> None:
 async def test_stages_critique_refine_rescore_and_empty_refine(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "CRITIC_MAX_ATTEMPTS", 1)
-    scores = iter([4.5, 8.2])
+    from src.research_intelligence_system.domain.schemas import SummaryPatch, SummaryPatchOutput
 
-    async def _fake_struct(_prompt: str, _schema: Any, **_kw: Any) -> tuple[Any, dict[str, Any]]:
-        val = next(scores)
+    # 1. Verifier unavailable -> returns None quality/validation and skips LLM
+    monkeypatch.setattr(settings, "CRITIC_MAX_ATTEMPTS", 1)
+    monkeypatch.setattr(
+        stages,
+        "verify_summary",
+        lambda *_a, **_kw: {
+            "faithfulness_score": None,
+            "hallucination_score": None,
+            "hallucinated_sentences": [],
+            "sentence_details": [],
+            "verifier_available": False,
+        },
+    )
+    res_unavail = await stages.critique_and_refine("Initial summary text.", {}, [])
+    assert res_unavail["quality_score"] is None
+    assert res_unavail["critic_validated"] is None
+    assert res_unavail["critic_attempts"] == 0
+
+    # 2. Clean verified draft with no missing grounded entities -> skips LLM entirely
+    struct_calls = 0
+
+    async def _fail_if_called(_prompt: str, _schema: Any, **_kw: Any) -> tuple[Any, dict[str, Any]]:
+        nonlocal struct_calls
+        struct_calls += 1
+        raise AssertionError("LLM should not be called on clean draft")
+
+    monkeypatch.setattr(stages.ollama_client, "structured_chat", _fail_if_called)
+    monkeypatch.setattr(
+        stages,
+        "verify_summary",
+        lambda text, *_a, **_kw: {
+            "faithfulness_score": 1.0,
+            "hallucination_score": 0.0,
+            "hallucinated_sentences": [],
+            "sentence_details": [
+                {
+                    "claim": text,
+                    "score": 0.9,
+                    "is_supported": True,
+                    "checks_failed": [],
+                    "best_chunk_id": "c0",
+                    "best_page": 1,
+                }
+            ],
+            "verifier_available": True,
+        },
+    )
+    clean_res = await stages.critique_and_refine(
+        "BERT achieves 90.0 F1 on SciFact.",
+        {"models": ["BERT"], "datasets": ["SciFact"]},
+        [{"chunk_id": "c0", "page": 1, "text": "BERT achieves 90.0 F1 on SciFact."}],
+    )
+    assert struct_calls == 0
+    assert clean_res["critic_attempts"] == 0
+    assert clean_res["critic_validated"] is True
+    assert clean_res["quality_score"] == 10.0
+
+    # 3. Evidence retrieval reaches chunk beyond chunks[:4] and surgical patch improves faithfulness
+    chunks = [
+        {"chunk_id": f"c{i}", "page": i + 1, "text": f"Background filler paragraph number {i}."}
+        for i in range(6)
+    ]
+    chunks.append(
+        {
+            "chunk_id": "c6",
+            "page": 7,
+            "text": "Results table: SparseBERT achieves 84.5 F1 on SciFact benchmark.",
+        }
+    )
+    seen_prompts: list[str] = []
+
+    def _mock_verify(text: str, *_a: Any, **_kw: Any) -> dict[str, Any]:
+        if "99.9" in text:
+            return {
+                "faithfulness_score": 0.5,
+                "hallucination_score": 0.5,
+                "hallucinated_sentences": ["SparseBERT achieves 99.9 F1."],
+                "sentence_details": [
+                    {
+                        "claim": "SparseBERT achieves 99.9 F1.",
+                        "score": 0.2,
+                        "is_supported": False,
+                        "checks_failed": ["numeric_mismatch:99.9"],
+                        "best_chunk_id": "c6",
+                        "best_page": 7,
+                    }
+                ],
+                "verifier_available": True,
+            }
+        return {
+            "faithfulness_score": 1.0,
+            "hallucination_score": 0.0,
+            "hallucinated_sentences": [],
+            "sentence_details": [
+                {
+                    "claim": text,
+                    "score": 0.92,
+                    "is_supported": True,
+                    "checks_failed": [],
+                    "best_chunk_id": "c6",
+                    "best_page": 7,
+                }
+            ],
+            "verifier_available": True,
+        }
+
+    async def _patch_struct(prompt: str, _schema: Any, **_kw: Any) -> tuple[Any, dict[str, Any]]:
+        seen_prompts.append(prompt)
         return (
-            CriticEvaluation(
-                quality_score=val,
-                is_complete=val >= 7.0,
-                missing_entities=["SciFact"] if val < 7.0 else [],
-                feedback="Add dataset",
+            SummaryPatchOutput(
+                patches=[
+                    SummaryPatch(
+                        old="SparseBERT achieves 99.9 F1.",
+                        new="SparseBERT achieves 84.5 F1 on SciFact.",
+                    )
+                ],
+                missing_additions=["Evaluation was performed on the SciFact benchmark."],
             ),
             {"attempts": 1, "repaired": False},
         )
 
-    async def _fake_chat(_prompt: str, **_kw: Any) -> ChatMessage:
-        return ChatMessage(content="Refined summary covering SciFact.")
-
-    fake_ce = FakeCrossEncoder(fixed_score=2.0)
-    monkeypatch.setattr(
-        verifier_mod,
-        "score_pairs",
-        lambda pairs, **_kw: [float(s) for s in fake_ce.predict(pairs)],
+    monkeypatch.setattr(stages, "verify_summary", _mock_verify)
+    monkeypatch.setattr(stages.ollama_client, "structured_chat", _patch_struct)
+    res_ok = await stages.critique_and_refine(
+        "Intro sentence. SparseBERT achieves 99.9 F1.",
+        {"models": ["SparseBERT"], "datasets": ["SciFact"]},
+        chunks,
     )
-    monkeypatch.setattr(stages.ollama_client, "structured_chat", _fake_struct)
-    monkeypatch.setattr(stages.ollama_client, "chat", _fake_chat)
+    assert "chunk=c6" in seen_prompts[0]
+    assert "84.5 F1 on SciFact" in res_ok["refined_summary"]
+    assert res_ok["accepted_patches"] >= 1
+    assert res_ok["rolled_back"] is False
+    assert res_ok["faithfulness_score"] == 1.0
+    assert res_ok["critic_attempts"] == 1
+    assert res_ok["refine_prompt_version"] is not None
 
-    res = await stages.critique_and_refine(
-        "Initial summary.",
-        {"models": ["BERT"], "datasets": ["SciFact"]},
-        [{"text": "Refined summary covering SciFact.", "page": 1}],
-    )
-    assert res["refined_summary"] == "Refined summary covering SciFact."
-    assert res["quality_score"] == 8.2
-    assert res["critic_validated"] is True
+    # 4. Rollback gate rejects a patch that lowers faithfulness
+    def _mock_verify_regress(text: str, *_a: Any, **_kw: Any) -> dict[str, Any]:
+        if "BAD_CLAIM" in text:
+            return {
+                "faithfulness_score": 0.0,
+                "hallucination_score": 1.0,
+                "hallucinated_sentences": ["BAD_CLAIM"],
+                "sentence_details": [
+                    {
+                        "claim": "BAD_CLAIM",
+                        "score": 0.1,
+                        "is_supported": False,
+                        "checks_failed": [],
+                        "best_chunk_id": "c6",
+                        "best_page": 7,
+                    }
+                ],
+                "verifier_available": True,
+            }
+        return _mock_verify("SparseBERT achieves 99.9 F1.")
 
-    # Empty refined response keeps original summary with quality_score=None
-    scores_empty = iter([3.0])
-
-    async def _fake_struct_low(
-        _prompt: str, _schema: Any, **_kw: Any
-    ) -> tuple[Any, dict[str, Any]]:
+    async def _bad_patch(_prompt: str, _schema: Any, **_kw: Any) -> tuple[Any, dict[str, Any]]:
         return (
-            CriticEvaluation(quality_score=next(scores_empty), feedback="Expand"),
+            SummaryPatchOutput(
+                patches=[SummaryPatch(old="SparseBERT achieves 99.9 F1.", new="BAD_CLAIM")]
+            ),
             {"attempts": 1, "repaired": False},
         )
 
-    async def _empty_chat(_prompt: str, **_kw: Any) -> ChatMessage:
-        return ChatMessage(content="   ")
+    monkeypatch.setattr(stages, "verify_summary", _mock_verify_regress)
+    monkeypatch.setattr(stages.ollama_client, "structured_chat", _bad_patch)
+    res_rb = await stages.critique_and_refine(
+        "Intro sentence. SparseBERT achieves 99.9 F1.",
+        {"models": ["SparseBERT"]},
+        chunks,
+    )
+    assert res_rb["refined_summary"] == "Intro sentence. SparseBERT achieves 99.9 F1."
+    assert res_rb["rolled_back"] is True
+    assert res_rb["accepted_patches"] == 0
 
-    monkeypatch.setattr(stages.ollama_client, "structured_chat", _fake_struct_low)
-    monkeypatch.setattr(stages.ollama_client, "chat", _empty_chat)
-    res_empty = await stages.critique_and_refine("Draft", {"models": []}, [])
-    assert res_empty["refined_summary"] == "Draft"
-    assert res_empty["quality_score"] is None
-    assert res_empty["critic_validated"] is None
+    # 5. CRITIC_MAX_ATTEMPTS=0 skips LLM even when draft has flagged sentence
+    calls_zero = 0
 
-    # Critic error propagates
+    async def _count_struct(_prompt: str, _schema: Any, **_kw: Any) -> tuple[Any, dict[str, Any]]:
+        nonlocal calls_zero
+        calls_zero += 1
+        return SummaryPatchOutput(patches=[]), {"attempts": 1, "repaired": False}
+
+    monkeypatch.setattr(settings, "CRITIC_MAX_ATTEMPTS", 0)
+    monkeypatch.setattr(stages, "verify_summary", _mock_verify)
+    monkeypatch.setattr(stages.ollama_client, "structured_chat", _count_struct)
+    res_zero = await stages.critique_and_refine(
+        "SparseBERT achieves 99.9 F1.", {"models": ["SparseBERT"]}, chunks
+    )
+    assert calls_zero == 0
+    assert res_zero["critic_attempts"] == 0
+    assert res_zero["refine_prompt_version"] is None
+
+    # 6. LLM error propagates
     async def _boom(_prompt: str, _schema: Any, **_kw: Any) -> tuple[Any, dict[str, Any]]:
         raise RuntimeError("critic down")
 
+    monkeypatch.setattr(settings, "CRITIC_MAX_ATTEMPTS", 1)
     monkeypatch.setattr(stages.ollama_client, "structured_chat", _boom)
     with pytest.raises(RuntimeError, match="critic down"):
-        await stages.critique_and_refine("Draft", {}, [])
-
-    # CRITIC_MAX_ATTEMPTS=0 skips refinement completely
-    chat_calls = 0
-
-    async def _count_chat(_prompt: str, **_kw: Any) -> ChatMessage:
-        nonlocal chat_calls
-        chat_calls += 1
-        return ChatMessage(content=f"Refined v{chat_calls}")
-
-    async def _always_low(_prompt: str, _schema: Any, **_kw: Any) -> tuple[Any, dict[str, Any]]:
-        return (
-            CriticEvaluation(quality_score=4.0, feedback="Add metrics"),
-            {"attempts": 1, "repaired": False},
+        await stages.critique_and_refine(
+            "SparseBERT achieves 99.9 F1.", {"models": ["SparseBERT"]}, chunks
         )
 
-    monkeypatch.setattr(settings, "CRITIC_MAX_ATTEMPTS", 0)
-    monkeypatch.setattr(stages.ollama_client, "structured_chat", _always_low)
-    monkeypatch.setattr(stages.ollama_client, "chat", _count_chat)
-    res_zero = await stages.critique_and_refine("Draft", {}, [])
-    assert chat_calls == 0
-    assert res_zero["critic_attempts"] == 0
-    assert res_zero["refine_prompt_version"] is None
-    assert res_zero["refined_summary"] == "Draft"
+    # 7. max_attempts=2 loops up to 2 attempts while improving step-by-step
+    step_calls = 0
 
-    # CRITIC_MAX_ATTEMPTS=2 runs up to 2 refine iterations when score stays < 7.0
-    monkeypatch.setattr(settings, "CRITIC_MAX_ATTEMPTS", 2)
-    res_two = await stages.critique_and_refine("Draft", {}, [])
-    assert chat_calls == 2
+    def _mock_two_steps(text: str, *_a: Any, **_kw: Any) -> dict[str, Any]:
+        bad = []
+        details = []
+        for s in ("Claim one bad.", "Claim two bad."):
+            if s in text:
+                bad.append(s)
+                details.append(
+                    {
+                        "claim": s,
+                        "score": 0.1,
+                        "is_supported": False,
+                        "checks_failed": [],
+                        "best_chunk_id": "c6",
+                        "best_page": 7,
+                    }
+                )
+        faith = 1.0 - 0.5 * len(bad)
+        return {
+            "faithfulness_score": faith,
+            "hallucination_score": 1.0 - faith,
+            "hallucinated_sentences": bad,
+            "sentence_details": details,
+            "verifier_available": True,
+        }
+
+    async def _two_step_patch(_prompt: str, _schema: Any, **_kw: Any) -> tuple[Any, dict[str, Any]]:
+        nonlocal step_calls
+        step_calls += 1
+        old = "Claim one bad." if step_calls == 1 else "Claim two bad."
+        return SummaryPatchOutput(patches=[SummaryPatch(old=old, new="")]), {
+            "attempts": 1,
+            "repaired": False,
+        }
+
+    monkeypatch.setattr(stages, "verify_summary", _mock_two_steps)
+    monkeypatch.setattr(stages.ollama_client, "structured_chat", _two_step_patch)
+    res_two = await stages.critique_and_refine(
+        "Good intro sentence. Claim one bad. Claim two bad.", {}, chunks, max_attempts=2
+    )
+    assert step_calls == 2
     assert res_two["critic_attempts"] == 2
-    assert res_two["refined_summary"] == "Refined v2"
-    assert res_two["refine_prompt_version"] is not None
+    assert res_two["accepted_patches"] == 2
+    assert res_two["refined_summary"] == "Good intro sentence."
+    assert res_two["faithfulness_score"] == 1.0
 
 
 @pytest.mark.asyncio

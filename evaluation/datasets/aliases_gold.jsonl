@@ -1,0 +1,16 @@
+{"a":"BERT","b":"bert","entity_type":"Model","is_alias":true}
+{"a":"BERT (Devlin et al., 2019)","b":"BERT","entity_type":"Model","is_alias":true}
+{"a":"Sci-BERT","b":"SciBERT","entity_type":"Model","is_alias":true}
+{"a":"WMT-14","b":"WMT14","entity_type":"Dataset","is_alias":true}
+{"a":"SQuAD_v1.1","b":"SQuAD v1.1","entity_type":"Dataset","is_alias":true}
+{"a":"Cross-Entropy Loss","b":"Cross Entropy Loss","entity_type":"Metric","is_alias":true}
+{"a":"Multi-Head Attention","b":"Multi Head Attention","entity_type":"Method","is_alias":true}
+{"a":"Retrieval-Augmented Generation","b":"Retrieval Augmented Generation","entity_type":"Method","is_alias":true}
+{"a":"BERT","b":"RoBERTa","entity_type":"Model","is_alias":false}
+{"a":"GPT-2","b":"GPT-3","entity_type":"Model","is_alias":false}
+{"a":"BERT-base","b":"BERT-large","entity_type":"Model","is_alias":false}
+{"a":"ResNet-50","b":"ResNet-101","entity_type":"Model","is_alias":false}
+{"a":"SQuAD v1.1","b":"SQuAD v2.0","entity_type":"Dataset","is_alias":false}
+{"a":"Llama-2-7B","b":"Llama-2-70B","entity_type":"Model","is_alias":false}
+{"a":"BLEU","b":"ROUGE","entity_type":"Metric","is_alias":false}
+{"a":"ImageNet","b":"CIFAR-10","entity_type":"Dataset","is_alias":false}

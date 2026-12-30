@@ -58,6 +58,24 @@ def render_evaluation_doc(report: dict[str, Any]) -> str:
             if extra_note:
                 lines.extend([extra_note, ""])
             lines.extend([s["markdown"], ""])
+            if key == "triples" and s.get("per_relation_markdown"):
+                lines.extend(
+                    [
+                        "### Per-Relation Triple Audit",
+                        "",
+                        s["per_relation_markdown"],
+                        "",
+                    ]
+                )
+            if key == "triples" and s.get("alias_metrics"):
+                am = s["alias_metrics"]
+                lines.extend(
+                    [
+                        f"*Alias canonicalization (`aliases_gold.jsonl`): "
+                        f"P={am['precision']:.3f}, R={am['recall']:.3f}, F1={am['f1']:.3f}*",
+                        "",
+                    ]
+                )
             if key == "summary" and s.get("structured_output_markdown"):
                 lines.extend(
                     [

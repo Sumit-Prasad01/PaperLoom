@@ -47,6 +47,7 @@ class GraphNode(BaseModel):
     type: str = "Entity"
     paper_id: str | None = None
     filename: str | None = None
+    aliases: list[str] = Field(default_factory=list)
 
 
 class GraphEdge(BaseModel):
@@ -56,6 +57,8 @@ class GraphEdge(BaseModel):
     paper_id: str | None = None
     confidence: float | None = 1.0
     faithfulness_score: float | None = None
+    metric: str | None = None
+    score: float | None = None
 
 
 class GraphResponse(BaseModel):

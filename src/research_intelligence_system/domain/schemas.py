@@ -8,6 +8,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # ── Canonical knowledge-graph relation taxonomy (single source of truth) ──────
+# Phase 18 relation audit: 9 crisp high-signal relations + alias normalization.
 VALID_RELATIONS: frozenset[str] = frozenset(
     {
         "TRAINED_ON",
@@ -15,16 +16,25 @@ VALID_RELATIONS: frozenset[str] = frozenset(
         "ACHIEVES",
         "USES",
         "IMPROVES_OVER",
+        "OUTPERFORMS",
         "PROPOSED_BY",
         "APPLIED_TO",
-        "COMPARED_WITH",
         "BASED_ON",
-        "REPLACES",
-        "OUTPERFORMS",
-        "BOUNDED_BY",
-        "EXTENDS",
     }
 )
+
+RELATION_ALIASES: dict[str, str] = {
+    "COMBINES": "USES",
+    "EXTENDS": "BASED_ON",
+    "COMPARED_WITH": "EVALUATED_ON",
+    "REPLACES": "IMPROVES_OVER",
+    "BOUNDED_BY": "USES",
+    "BUILDS_ON": "BASED_ON",
+    "TESTED_ON": "EVALUATED_ON",
+    "FINE_TUNED_ON": "TRAINED_ON",
+    "FINETUNED_ON": "TRAINED_ON",
+    "INTRODUCED_BY": "PROPOSED_BY",
+}
 
 RELATION_TEMPLATES: dict[str, str] = {
     "EVALUATED_ON": "{s} is evaluated on {o}.",
@@ -35,11 +45,7 @@ RELATION_TEMPLATES: dict[str, str] = {
     "OUTPERFORMS": "{s} outperforms {o}.",
     "PROPOSED_BY": "{s} is proposed by {o}.",
     "APPLIED_TO": "{s} is applied to {o}.",
-    "COMPARED_WITH": "{s} is compared with {o}.",
     "BASED_ON": "{s} is based on {o}.",
-    "REPLACES": "{s} replaces {o}.",
-    "BOUNDED_BY": "{s} is bounded by {o}.",
-    "EXTENDS": "{s} extends {o}.",
 }
 
 # ── Canonical paper-section classifier (single source of truth) ───────────────
@@ -142,6 +148,30 @@ class CriticEvaluation(BaseModel):
         return "" if value is None else str(value).strip()
 
 
+class SummaryPatch(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    old: str = ""
+    new: str = ""  # empty string deletes an unsupported sentence
+
+    @field_validator("old", "new", mode="before")
+    @classmethod
+    def _strip_text(cls, value: Any) -> str:
+        return "" if value is None else str(value).strip()
+
+
+class SummaryPatchOutput(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    patches: list[SummaryPatch] = Field(default_factory=list)
+    missing_additions: list[str] = Field(default_factory=list)
+
+    @field_validator("missing_additions", mode="before")
+    @classmethod
+    def _clean_additions(cls, value: Any) -> list[str]:
+        return _coerce_str_list(value)[:2]
+
+
 class KnowledgeTriple(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -159,6 +189,7 @@ class KnowledgeTriple(BaseModel):
     @classmethod
     def _validate_rel(cls, value: Any) -> str:
         rel = str(value or "").strip().upper().replace(" ", "_").replace("-", "_")
+        rel = RELATION_ALIASES.get(rel, rel)
         if rel not in VALID_RELATIONS:
             raise ValueError(f"Unsupported relation: {rel!r}")
         return rel

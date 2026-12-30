@@ -25,13 +25,14 @@ class GraphBuilder:
         filename: str,
         entities: dict[str, Any],
         triples: list[dict[str, Any]],
+        alias_lookup: dict[str, dict[str, Any]] | None = None,
     ) -> None:
-        """Build paper node, entity nodes, paper-entity links, and triples synchronously."""
+        """Build paper node, canonical typed entity nodes, links, and typed triples."""
         self.neo4j.create_paper_node(chat_id, paper_id, filename)
-        self.neo4j.create_entity_nodes(chat_id, paper_id, entities)
+        self.neo4j.create_entity_nodes(chat_id, paper_id, entities, alias_lookup=alias_lookup)
         self.neo4j.link_paper_entities(chat_id, paper_id, entities)
         if triples:
-            self.neo4j.create_triples_batch(chat_id, paper_id, triples)
+            self.neo4j.create_triples_batch(chat_id, paper_id, triples, alias_lookup=alias_lookup)
         logger.info(
             f"[GRAPH] built: paper_id={paper_id} "
             f"entities={sum(len(v) for v in entities.values() if isinstance(v, list))} "

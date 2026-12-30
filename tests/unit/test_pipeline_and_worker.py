@@ -12,11 +12,11 @@ import pytest
 from src.research_intelligence_system import worker
 from src.research_intelligence_system.domain.schemas import (
     ComparisonOutput,
-    CriticEvaluation,
     ExtractedEntities,
     GapInterpretationOutput,
     KnowledgeTriple,
     ResearchGapItem,
+    SummaryPatchOutput,
     TripleListOutput,
 )
 from src.research_intelligence_system.infra.ollama_client import ChatMessage
@@ -57,13 +57,11 @@ async def test_pipeline_stages_no_recursion_and_re_scores(monkeypatch):
             return ExtractedEntities(
                 models=["SparseSciBERT"], datasets=["SciFact"], metrics=["F1"], year="2024"
             ), {"attempts": 1, "repaired": False}
-        if schema is CriticEvaluation:
-            return CriticEvaluation(
-                quality_score=5.0,
-                is_complete=False,
-                missing_entities=["PubMedQA"],
-                feedback="Add details",
-            ), {"attempts": 1, "repaired": False}
+        if schema is SummaryPatchOutput:
+            return SummaryPatchOutput(patches=[], missing_additions=[]), {
+                "attempts": 1,
+                "repaired": False,
+            }
         if schema is TripleListOutput:
             return TripleListOutput(
                 triples=[

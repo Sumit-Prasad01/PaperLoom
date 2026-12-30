@@ -127,7 +127,7 @@ def run_deterministic_checks(
 
 def _normalize_chunks(
     chunks: Sequence[str | dict[str, Any]],
-    max_chunks: int = 24,
+    max_chunks: int = 48,
 ) -> list[dict[str, Any]]:
     norm: list[dict[str, Any]] = []
     for idx, item in enumerate(chunks[:max_chunks]):
@@ -158,7 +158,7 @@ def verify_claims(
     threshold: float,
     known_entities: Sequence[str] | None = None,
     model: Any | None = None,
-    max_chunks: int = 24,
+    max_chunks: int = 48,
     priority: Priority = Priority.ANALYSIS,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Score each claim against all candidate chunks via one batched reranker pass.

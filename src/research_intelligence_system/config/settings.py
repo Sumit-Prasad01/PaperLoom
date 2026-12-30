@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     OLLAMA_TIMEOUT_SECONDS: int = 180
     CRITIC_MODEL: str = ""
     CRITIC_MAX_ATTEMPTS: int = (
-        0  # Disabled by default per Phase 17 non-leaked eval (opt-in: 1 or 2)
+        1  # Verifier-driven surgical critic enabled (+3.6% faith, 1.46x latency)
     )
 
     # Vector store & retrieval
@@ -65,7 +65,7 @@ class Settings(BaseSettings):
     GPU_BUDGET_GB: float = 3.3
     FORCE_CPU: bool = False
     VERIFIER_SUMMARY_THRESHOLD: float = 0.50
-    VERIFIER_TRIPLE_THRESHOLD: float = 0.40
+    VERIFIER_TRIPLE_THRESHOLD: float = 0.55
     VERIFIER_GAP_THRESHOLD: float = 0.45
     QA_CONFIDENCE_ABSTAIN_ENABLED: bool = False
     QA_ABSTENTION_THRESHOLD: float = 0.25

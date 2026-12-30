@@ -28,7 +28,7 @@ flowchart TB
 - **Multi-user auth:** direct `bcrypt` password hashing, short-lived `PyJWT` HS256 access tokens (30 min), single-use rotating refresh tokens in Redis + `HttpOnly; SameSite=Lax` cookie, proxy-safe rate limiting (`TRUSTED_PROXIES`).
 - **PDF parsing:** Docling on CPU (`DOCLING_ENABLE_OCR=false` default for born-digital papers; opt-in `RapidOcrOptions(backend="onnxruntime")` for scanned PDFs) with automatic PyMuPDF fallback, pre-parse page limit check, escaped Markdown tables, figure cropping, and sequential `qwen3.5:4b` figure descriptions.
 - **Retrieval & QA:** Qdrant dense (`embeddinggemma-2:740m` 768d, model-scoped collection) + built-in `BM25Okapi` (Redis `chat_version` invalidated) + RRF fusion + `BAAI/bge-reranker-v2-m3` + Neo4j subgraph context + true incremental Ollama NDJSON streaming with inline `[n]` citations and PDF page preview.
-- **Analysis pipeline (`pipeline/stages.py` + `pipeline/analysis_runner.py`):** entity extraction, `qwen3.5:4b` synthesis, critic reflection + post-refine re-scoring, unified reranker faithfulness & full-chunk numeric checks, JSON-Schema-enforced triple extraction, Neo4j graph building (`paper_ids` ownership tracking), offline local reference cross-linking, gap detection, year-ordered graph evolution snapshots, comparison (`ranking: List[str]`), cross-paper gaps, and literature review.
+- **Analysis pipeline (`pipeline/stages.py` + `pipeline/analysis_runner.py`):** entity extraction + canonicalization (`entity_aliases`), `qwen3.5:4b` synthesis, verifier-driven surgical JSON-patch critic (`CRITIC_MAX_ATTEMPTS=1` default with rollback gate), unified reranker faithfulness & full-chunk numeric checks, chunked JSON-Schema-enforced triple extraction (9 crisp `VALID_RELATIONS` + `RELATION_ALIASES`), typed Neo4j graph building (`paper_ids` + `aliases` + materialized `EVALUATED_ON {metric, score}`), offline local reference cross-linking, gap detection, year-ordered graph evolution snapshots, comparison (`ranking: List[str]`), cross-paper gaps, and literature review.
 - **Exports:** content-hashed ZIP bundle (JSON, CSV, BibTeX, RIS, Markdown, DOCX, LaTeX, GraphML/JSON, evolution CSV, manifest) + local `.bib`/`.csv` import.
 
 ## Repository Map
@@ -37,18 +37,18 @@ flowchart TB
 | --- | --- |
 | `api/` | FastAPI app (`main.py`), shared deps (`deps.py`), bounded schemas (`schemas.py`), routers (`auth`, `chat`, `graph`, `paper`, `health`). |
 | `frontend/` | Streamlit UI (`app.py`, `api_client.py`, `auth_ui.py`, `sidebar_ui.py`, `analysis_ui.py`, `graph_ui.py`, `export_ui.py`, `page_viewer.py`, `state.py`, `styles.py`). |
-| `src/research_intelligence_system/domain/` | Canonical `VALID_RELATIONS`, `classify_section`, strict Pydantic v2 LLM schemas, and versioned prompts (`PROMPT_VERSIONS` v3). |
+| `src/research_intelligence_system/domain/` | Canonical `VALID_RELATIONS` (9 relations + `RELATION_ALIASES`), `classify_section`, strict Pydantic v2 LLM schemas (`SummaryPatchOutput`, `TripleListOutput`), and versioned prompts (`PROMPT_VERSIONS` v3/v4). |
 | `src/research_intelligence_system/infra/` | Unified `ResourceCoordinator` GPU lane and shared async `ollama_client`. |
 | `src/research_intelligence_system/pipeline/` | `stages.py` (plain async stages), `ingest.py`, and `analysis_runner.py`. |
 | `src/research_intelligence_system/rag/` | `pdf_backends.py`, `pdf_parser.py`, `chunking.py`, `vector_store.py`, `retriever.py`, `reranker.py`, `verifier.py`, `qa.py`. |
-| `src/research_intelligence_system/knowledge_graph/` | `neo4j_service.py`, `graph_builder.py`, `graph_evolution_tracker.py`. |
+| `src/research_intelligence_system/knowledge_graph/` | `canonicalize.py`, `neo4j_service.py`, `graph_builder.py`, `graph_evolution_tracker.py`. |
 | `src/research_intelligence_system/database/` | Consolidated SQLAlchemy 2.0 models (`jobs` + `job_stages`), lazy engine, scoped/batched repositories. |
 | `src/research_intelligence_system/services/` | `auth_service.py`, `chat_service.py`, `redis_service.py`. |
 | `src/research_intelligence_system/tools/` | `local_references.py` (offline bibliography parser + sibling-paper cross-linker). |
 | `src/research_intelligence_system/worker.py` | Durable Redis + PostgreSQL worker with startup processing-queue drain & stranded-job recovery. |
-| `alembic/` | Single clean baseline migration (`0001_initial_schema.py`). |
+| `alembic/` | Alembic migrations (`0001_initial_schema.py`, `0002_entity_aliases.py`). |
 | `evaluation/` | Offline/live harness (`parser`, `retrieval`, `answer`, `triples`, `summary`, `cost`, `all`) and `artifacts/corpus/` loader. |
-| `scripts/` | `smoke_test.py`, `gpu_benchmark.py`, `reindex_embeddings.py`, `backfill_paper_id.py`, `find_orphans.py`. |
+| `scripts/` | `smoke_test.py`, `gpu_benchmark.py`, `canonicalize_existing_graphs.py`, `reindex_embeddings.py`, `backfill_paper_id.py`, `find_orphans.py`. |
 | `tests/` | Unit & integration tests plus deterministic fakes (`tests/fakes.py`). |
 
 ## Prerequisites & Setup (Windows / PowerShell)

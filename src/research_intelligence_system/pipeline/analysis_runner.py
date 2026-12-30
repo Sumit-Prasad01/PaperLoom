@@ -38,12 +38,17 @@ from src.research_intelligence_system.database.paper_repository import (
     get_paper_tables,
     get_paper_triples,
     save_comparison,
+    save_entity_aliases,
     save_literature_review,
     save_paper_references,
     save_triples,
     update_paper_analysis,
 )
 from src.research_intelligence_system.domain.prompts import PROMPT_VERSIONS
+from src.research_intelligence_system.knowledge_graph.canonicalize import (
+    canonicalize_entities,
+    canonicalize_triples,
+)
 from src.research_intelligence_system.knowledge_graph.graph_builder import GraphBuilder
 from src.research_intelligence_system.knowledge_graph.graph_evolution_tracker import (
     GraphEvolutionTracker,
@@ -314,12 +319,14 @@ async def run_full_analysis(
                     fn=functools.partial(extract_entities, sections, model=model),
                     on_skip=functools.partial(_reload_field, pid, "entities", {}),
                 )
-                entities = entities or {}
+                entities, alias_records, alias_lookup = canonicalize_entities(entities or {})
                 year = extract_paper_year(entities, sections.get("abstract", ""))
                 async with AsyncSessionLocal() as db:
                     await update_paper_analysis(
                         db, pid, chat_id=chat_id, entities=entities, paper_year=year
                     )
+                    if alias_records:
+                        await save_entity_aliases(db, chat_id, alias_records)
 
                 # 2. Summarization (single-stage Ollama qwen3.5:4b)
                 summaries = await _run_stage(
@@ -379,8 +386,12 @@ async def run_full_analysis(
                     _pid: str = pid,
                     _sections: dict[str, str] = sections,
                     _entities: dict[str, Any] = entities,
+                    _lookup: dict[str, dict[str, Any]] = alias_lookup,
                 ) -> list[dict[str, Any]]:
-                    extracted = await extract_triples(_sections, _entities, model=model)
+                    extracted = await extract_triples(
+                        _sections, _entities, model=model, alias_lookup=_lookup
+                    )
+                    extracted = canonicalize_triples(extracted, _lookup)
                     async with AsyncSessionLocal() as db:
                         await save_triples(
                             db, _pid, chat_id, [{**t, "is_supported": None} for t in extracted]
@@ -442,6 +453,7 @@ async def run_full_analysis(
                     _filename: str = str(paper.filename),
                     _entities: dict[str, Any] = entities,
                     _triples: list[dict[str, Any]] = supported_triples,
+                    _lookup: dict[str, dict[str, Any]] = alias_lookup,
                 ) -> bool:
                     def _sync_build() -> None:
                         neo = Neo4jService()
@@ -452,6 +464,7 @@ async def run_full_analysis(
                             filename=clean_paper_title(_filename),
                             entities=_entities,
                             triples=_triples,
+                            alias_lookup=_lookup,
                         )
 
                     await asyncio.to_thread(_sync_build)

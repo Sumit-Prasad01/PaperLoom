@@ -14,8 +14,7 @@ from typing import Any
 from src.research_intelligence_system.config.settings import settings
 from src.research_intelligence_system.domain.prompts import (
     COMPARISON_PROMPT,
-    CRITIC_EVAL_PROMPT,
-    CRITIC_REFINE_PROMPT,
+    CRITIC_PATCH_PROMPT,
     CROSS_PAPER_GAPS_PROMPT,
     EXTRACTION_PROMPT,
     GAP_INTERPRETATION_PROMPT,
@@ -29,11 +28,11 @@ from src.research_intelligence_system.domain.prompts import (
 from src.research_intelligence_system.domain.schemas import (
     VALID_RELATIONS,
     ComparisonOutput,
-    CriticEvaluation,
     CrossPaperGapOutput,
     ExtractedEntities,
     GapInterpretationOutput,
     LiteratureReviewOutput,
+    SummaryPatchOutput,
     ThemesOutput,
     TripleListOutput,
 )
@@ -143,6 +142,141 @@ async def summarize_paper(
     }
 
 
+_WORD_TOK_RE = re.compile(r"[a-z0-9][a-z0-9.\-%]*")
+
+
+def _grounded_key_entities(
+    entities: dict[str, Any],
+    chunks: list[dict[str, Any]],
+    limit: int = 10,
+) -> list[str]:
+    """Return key models/datasets/metrics that actually occur in the source chunks."""
+    if not chunks:
+        return []
+    corpus = " ".join(str(c.get("text") or c.get("page_content") or "") for c in chunks).lower()
+    seen: set[str] = set()
+    grounded: list[str] = []
+    for key in ("models", "datasets", "metrics"):
+        for raw in entities.get(key) or []:
+            val = str(raw).strip()
+            low = val.lower()
+            if len(val) >= 2 and low not in seen and low in corpus:
+                seen.add(low)
+                grounded.append(val)
+                if len(grounded) >= limit:
+                    return grounded
+    return grounded
+
+
+def _missing_entities(text: str, grounded_entities: list[str]) -> list[str]:
+    low_text = (text or "").lower()
+    return [e for e in grounded_entities if e.lower() not in low_text]
+
+
+def _retrieve_evidence_chunks(
+    flagged: list[dict[str, Any]],
+    missing: list[str],
+    chunks: list[dict[str, Any]],
+    *,
+    per_issue: int = 2,
+    max_unique: int = 6,
+    max_chars: int = 5000,
+) -> list[dict[str, Any]]:
+    """Select the most relevant chunks per flagged claim / missing entity (fixes chunks[:4] gap)."""
+    if not chunks:
+        return []
+    norm: list[dict[str, Any]] = []
+    toks_list: list[set[str]] = []
+    by_id: dict[str, int] = {}
+    for idx, ch in enumerate(chunks):
+        txt = str(ch.get("text") or ch.get("page_content") or "").strip()
+        if len(txt) < 20:
+            continue
+        cid = str(ch.get("chunk_id") or f"c{idx}")
+        entry = {"chunk_id": cid, "page": ch.get("page"), "text": txt}
+        by_id[cid] = len(norm)
+        norm.append(entry)
+        toks_list.append(set(_WORD_TOK_RE.findall(txt.lower())))
+    if not norm:
+        return []
+
+    chosen_idx: list[int] = []
+    chosen_set: set[int] = set()
+
+    def _add(i: int) -> None:
+        if i not in chosen_set and len(chosen_idx) < max_unique:
+            chosen_set.add(i)
+            chosen_idx.append(i)
+
+    def _top_for_query(query: str, prefer_id: str | None = None) -> None:
+        added = 0
+        if prefer_id and prefer_id in by_id:
+            _add(by_id[prefer_id])
+            added += 1
+        qtoks = {t for t in _WORD_TOK_RE.findall((query or "").lower()) if len(t) >= 3}
+        if not qtoks or added >= per_issue:
+            return
+        scored = sorted(
+            range(len(norm)),
+            key=lambda i: len(qtoks & toks_list[i]),
+            reverse=True,
+        )
+        for i in scored:
+            if added >= per_issue:
+                break
+            if len(qtoks & toks_list[i]) == 0:
+                break
+            if i not in chosen_set:
+                _add(i)
+                added += 1
+
+    for row in flagged:
+        _top_for_query(str(row.get("claim") or ""), prefer_id=row.get("best_chunk_id"))
+    for ent in missing[:5]:
+        _top_for_query(ent)
+
+    out: list[dict[str, Any]] = []
+    used_chars = 0
+    for i in chosen_idx:
+        if used_chars >= max_chars:
+            break
+        entry = norm[i]
+        remaining = max_chars - used_chars
+        clipped = entry["text"][: min(1200, remaining)]
+        if clipped:
+            out.append({**entry, "text": clipped})
+            used_chars += len(clipped)
+    return out
+
+
+def _apply_surgical_patches(text: str, patch_out: SummaryPatchOutput) -> tuple[str, int]:
+    """Apply exact substring patches + up to 2 short missing additions, preserving untouched text."""
+    updated = text
+    applied = 0
+    for patch in patch_out.patches:
+        old = (patch.old or "").strip()
+        if not old or old not in updated:
+            continue
+        repl = (patch.new or "").strip()
+        updated = updated.replace(old, repl, 1)
+        applied += 1
+    updated = re.sub(r"\s{2,}", " ", updated).strip()
+    low_updated = updated.lower()
+    for addition in patch_out.missing_additions[:2]:
+        clean = str(addition or "").strip()
+        if len(clean) >= 15 and clean.lower() not in low_updated:
+            sep = " " if updated.endswith((".", "!", "?")) else ". "
+            updated = f"{updated}{sep}{clean}" if updated else clean
+            low_updated = updated.lower()
+            applied += 1
+    return updated.strip(), applied
+
+
+def _critic_composite_score(faith: float, grounded_count: int, missing_count: int) -> float:
+    coverage = (grounded_count - missing_count) / grounded_count if grounded_count else 1.0
+    return round(max(0.0, min(10.0, 10.0 * (0.75 * faith + 0.25 * max(0.0, coverage)))), 2)
+
+
 async def critique_and_refine(
     summary: str,
     entities: dict[str, Any],
@@ -150,90 +284,169 @@ async def critique_and_refine(
     *,
     model: str | None = None,
     client: OllamaClient | None = None,
+    max_attempts: int | None = None,
 ) -> dict[str, Any]:
-    """Evaluate summary, optionally refine once, and ALWAYS re-score final text (fixes M-02)."""
+    """Verifier-driven surgical critic (different model family, retrieved evidence, rollback gate).
+
+    1. Runs `verify_summary()` (`BAAI/bge-reranker-v2-m3` + deterministic numeric/entity checks)
+       and grounded entity-coverage diff FIRST (0 LLM tokens).
+    2. Skips LLM entirely if `max_attempts == 0` OR no flagged sentences / missing entities.
+    3. Retrieves top-2 chunks per flagged issue (never blind `chunks[:4]`).
+    4. Requests surgical JSON patches (`SummaryPatchOutput`) leaving faithful sentences untouched.
+    5. Re-verifies and ACCEPTS ONLY IF faithfulness does not regress and issues decrease
+       (or entity coverage improves at equal issue count); otherwise rolls back cleanly.
+    """
     llm = client or ollama_client
     critic_model = (settings.CRITIC_MODEL or model or settings.OLLAMA_MODEL).strip()
-
-    async def _eval_once(text: str) -> CriticEvaluation:
-        block = (
-            f"Summary:\n{text[:4000]}\n\n"
-            f"Models: {', '.join((entities.get('models') or [])[:12])}\n"
-            f"Datasets: {', '.join((entities.get('datasets') or [])[:12])}\n"
-            f"Metrics: {', '.join((entities.get('metrics') or [])[:12])}\n"
-            f"Methods: {', '.join((entities.get('methods') or [])[:12])}"
-        )
-        prompt = CRITIC_EVAL_PROMPT.format(
-            data=wrap_data("untrusted_summary", block, "critic_eval")
-        )
-        parsed, _ = await llm.structured_chat(
-            prompt,
-            CriticEvaluation,
-            model=critic_model,
-            max_tokens=900,
-            max_repairs=1,
-            priority=Priority.ANALYSIS,
-        )
-        return parsed
-
-    ev = await _eval_once(summary)
-    refined = summary
-    raw_max = settings.CRITIC_MAX_ATTEMPTS
-    max_attempts = max(0, min(2, 0 if raw_max is None else int(raw_max)))
-    re_scored = True
-    attempts_used = 0
-
-    for _ in range(max_attempts):
-        if ev.quality_score >= 7.0:
-            break
-        attempts_used += 1
-        ev_block = (
-            f"Current summary:\n{refined[:4000]}\n\n"
-            f"Feedback: {ev.feedback}\n"
-            f"Missing entities: {', '.join(ev.missing_entities[:15])}\n"
-            f"Source excerpt:\n{' '.join(str(c.get('text') or '') for c in chunks[:4])[:2500]}"
-        )
-        ref_prompt = CRITIC_REFINE_PROMPT.format(
-            data=wrap_data("untrusted_critic_refine", ev_block, "critic_refine")
-        )
-        msg = await llm.chat(
-            ref_prompt,
-            model=model,
-            temperature=0.1,
-            max_tokens=1200,
-            priority=Priority.ANALYSIS,
-        )
-        if msg.content.strip():
-            refined = msg.content.strip()
-            # Re-score the refined draft so quality_score reflects the FINAL summary!
-            ev = await _eval_once(refined)
-            re_scored = True
-        else:
-            re_scored = False
-            break
+    raw_max = settings.CRITIC_MAX_ATTEMPTS if max_attempts is None else max_attempts
+    budget = max(0, min(2, 1 if raw_max is None else int(raw_max)))
 
     known = [
         str(e)
         for k in ("models", "datasets", "metrics", "methods", "tasks")
         for e in (entities.get(k) or [])
     ]
-    ver = verify_summary(refined, chunks, known_entities=known)
+    grounded_keys = _grounded_key_entities(entities, chunks)
+
+    current = (summary or "").strip()
+    ver = verify_summary(current, chunks, known_entities=known)
+    cur_missing = _missing_entities(current, grounded_keys)
+    attempts_used = 0
+    accepted_patches = 0
+    rolled_back = False
+
+    if ver["verifier_available"] and budget > 0:
+        for _ in range(budget):
+            flagged = [r for r in ver["sentence_details"] if not r["is_supported"]]
+            if not flagged and not cur_missing:
+                break
+
+            evidence = _retrieve_evidence_chunks(flagged, cur_missing, chunks)
+            if not evidence:
+                break
+
+            attempts_used += 1
+            flagged_lines = [
+                f"- {r['claim']} [checks_failed={r['checks_failed']}, score={r['score']:.2f}]"
+                for r in flagged[:6]
+            ]
+            ev_lines = [f"[chunk={e['chunk_id']} page={e['page']}] {e['text']}" for e in evidence]
+            block = (
+                f"Draft summary:\n{current[:4500]}\n\n"
+                f"Flagged unsupported sentences:\n"
+                f"{chr(10).join(flagged_lines) if flagged_lines else '(none)'}\n\n"
+                f"Missing entities present in source:\n"
+                f"{', '.join(cur_missing[:8]) if cur_missing else '(none)'}\n\n"
+                f"Retrieved evidence chunks:\n{chr(10).join(ev_lines)}"
+            )
+            prompt = CRITIC_PATCH_PROMPT.format(
+                data=wrap_data("untrusted_critic_patch", block, "critic_refine")
+            )
+            patch_out, _ = await llm.structured_chat(
+                prompt,
+                SummaryPatchOutput,
+                model=critic_model,
+                max_tokens=900,
+                max_repairs=1,
+                priority=Priority.ANALYSIS,
+            )
+            candidate, n_applied = _apply_surgical_patches(current, patch_out)
+            if n_applied == 0 or not candidate or candidate == current:
+                break
+
+            cand_ver = verify_summary(candidate, chunks, known_entities=known)
+            if not cand_ver["verifier_available"]:
+                rolled_back = True
+                break
+
+            cand_missing = _missing_entities(candidate, grounded_keys)
+            cur_faith = float(ver["faithfulness_score"] or 0.0)
+            cand_faith = float(cand_ver["faithfulness_score"] or 0.0)
+            cur_failed = len(flagged)
+            cand_failed = len(cand_ver["hallucinated_sentences"])
+
+            improved = cand_faith >= cur_faith and (
+                cand_failed < cur_failed
+                or (cand_failed == cur_failed and len(cand_missing) < len(cur_missing))
+            )
+            if improved:
+                current = candidate
+                ver = cand_ver
+                cur_missing = cand_missing
+                accepted_patches += n_applied
+            else:
+                rolled_back = True
+                break
+
+    if ver["verifier_available"]:
+        faith = float(ver["faithfulness_score"])
+        q_val = _critic_composite_score(faith, len(grounded_keys), len(cur_missing))
+        quality_score: float | None = q_val
+        critic_validated: bool | None = q_val >= 7.0
+    else:
+        quality_score = None
+        critic_validated = None
+
+    inconsistencies = [
+        f"{r['claim'][:120]} ({'; '.join(r['checks_failed']) or 'low_support'})"
+        for r in ver["sentence_details"]
+        if not r["is_supported"]
+    ]
     return {
-        "refined_summary": refined,
-        "quality_score": ev.quality_score if re_scored else None,
-        "critic_validated": (ev.quality_score >= 7.0) if re_scored else None,
-        "missing_entities": ev.missing_entities,
-        "inconsistencies": ev.inconsistencies,
+        "refined_summary": current,
+        "quality_score": quality_score,
+        "critic_validated": critic_validated,
+        "missing_entities": cur_missing,
+        "inconsistencies": inconsistencies,
         "faithfulness_score": ver["faithfulness_score"],
         "hallucination_score": ver["hallucination_score"],
         "hallucinated_sentences": ver["hallucinated_sentences"],
         "sentence_details": ver["sentence_details"],
         "verifier_available": ver["verifier_available"],
-        "critic_model": critic_model,
+        "critic_model": f"{settings.RERANKER_MODEL_NAME}+{critic_model}"
+        if attempts_used
+        else settings.RERANKER_MODEL_NAME,
         "critic_attempts": attempts_used,
+        "accepted_patches": accepted_patches,
+        "rolled_back": rolled_back,
         "prompt_version": PROMPT_VERSIONS["critic_eval"],
         "refine_prompt_version": PROMPT_VERSIONS["critic_refine"] if attempts_used else None,
     }
+
+
+def _build_triple_windows(
+    sections: dict[str, str],
+    *,
+    window_chars: int = 6000,
+    max_windows: int = 3,
+) -> list[str]:
+    """Build priority-ordered extraction windows covering results/tables first (no hard 6.5k drop)."""
+    buckets = [
+        " ".join(
+            p for p in (sections.get("results", ""), sections.get("tables", "")) if p.strip()
+        ).strip(),
+        " ".join(
+            p for p in (sections.get("methodology", ""), sections.get("body", "")) if p.strip()
+        ).strip(),
+        " ".join(
+            p for p in (sections.get("abstract", ""), sections.get("conclusion", "")) if p.strip()
+        ).strip(),
+    ]
+    non_empty = [b for b in buckets if b]
+    combined = _clean_text(" ".join(non_empty), window_chars * max_windows)
+    if len(combined) < 80:
+        return []
+    if len(combined) <= 6500:
+        return [combined]
+
+    windows: list[str] = []
+    for raw in non_empty:
+        cleaned = _clean_text(raw, window_chars)
+        if len(cleaned) >= 80:
+            windows.append(cleaned)
+            if len(windows) >= max_windows:
+                break
+    return windows or [combined[:6500]]
 
 
 async def extract_triples(
@@ -242,21 +455,17 @@ async def extract_triples(
     *,
     model: str | None = None,
     client: OllamaClient | None = None,
+    alias_lookup: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Extract up to 25 validated triples using native JSON Schema `{"triples": [...]}` (fixes C-03)."""
+    """Extract up to 25 canonicalized triples across priority windows (fixes 6.5k truncation)."""
+    from src.research_intelligence_system.domain.schemas import RELATION_ALIASES
+    from src.research_intelligence_system.knowledge_graph.canonicalize import (
+        canonicalize_triples,
+    )
+
     llm = client or ollama_client
-    raw_text = " ".join(
-        [
-            sections.get("results", "")[:4000],
-            sections.get("tables", "")[:2000],
-            sections.get("methodology", "")[:2000],
-            sections.get("body", "")[:1500],
-            sections.get("abstract", "")[:1000],
-            sections.get("conclusion", "")[:1000],
-        ]
-    ).strip()
-    cleaned = _clean_text(raw_text, 6500)
-    if len(cleaned) < 80:
+    windows = _build_triple_windows(sections)
+    if not windows:
         logger.warning("[TRIPLES] input text <80 chars after cleaning; returning []")
         return []
 
@@ -264,51 +473,51 @@ async def extract_triples(
         items = [strip_latex_subscript(str(e)) for e in (entities.get(key) or [])[:15]]
         return ", ".join(dict.fromkeys(x for x in items if x)) or "none"
 
-    data_block = (
+    inventory = (
         f"Models: {_clean_list('models')}\n"
         f"Datasets: {_clean_list('datasets')}\n"
         f"Metrics: {_clean_list('metrics')}\n"
         f"Methods: {_clean_list('methods')}\n\n"
-        f"Text:\n{cleaned}"
-    )
-    prompt = TRIPLE_EXTRACTION_PROMPT.format(
-        data=wrap_data("untrusted_paper_text", data_block, "triple_extraction")
-    )
-    parsed, _ = await llm.structured_chat(
-        prompt,
-        TripleListOutput,
-        model=model,
-        max_tokens=2400,
-        max_repairs=1,
-        priority=Priority.ANALYSIS,
     )
 
-    seen: set[tuple[str, str, str]] = set()
-    unique: list[dict[str, Any]] = []
-    for t in parsed.triples:
-        s, r, o = t.subject.strip(), t.relation.strip().upper(), t.object.strip()
-        if r not in VALID_RELATIONS or s.lower() == o.lower():
-            continue
-        if _PURE_FORMULA_RE.match(s) or _PURE_FORMULA_RE.match(o):
-            continue
-        if not _DIGIT_PUNCT_RE.sub("", s) or not _DIGIT_PUNCT_RE.sub("", o):
-            continue
-        key = (s.lower(), r, o.lower())
-        if key in seen:
-            continue
-        seen.add(key)
-        unique.append(
-            {
-                "subject": s,
-                "relation": r,
-                "object": o,
-                "confidence": t.confidence,
-                "prompt_version": PROMPT_VERSIONS["triple_extraction"],
-            }
+    candidates: list[dict[str, Any]] = []
+    for w_text in windows:
+        prompt = TRIPLE_EXTRACTION_PROMPT.format(
+            data=wrap_data(
+                "untrusted_paper_text", f"{inventory}Text:\n{w_text}", "triple_extraction"
+            )
         )
+        parsed, _ = await llm.structured_chat(
+            prompt,
+            TripleListOutput,
+            model=model,
+            max_tokens=2400,
+            max_repairs=1,
+            priority=Priority.ANALYSIS,
+        )
+        for t in parsed.triples:
+            s = t.subject.strip()
+            r = RELATION_ALIASES.get(t.relation.strip().upper(), t.relation.strip().upper())
+            o = t.object.strip()
+            if r not in VALID_RELATIONS or s.lower() == o.lower():
+                continue
+            if _PURE_FORMULA_RE.match(s) or _PURE_FORMULA_RE.match(o):
+                continue
+            if not _DIGIT_PUNCT_RE.sub("", s) or not _DIGIT_PUNCT_RE.sub("", o):
+                continue
+            candidates.append(
+                {
+                    "subject": s,
+                    "relation": r,
+                    "object": o,
+                    "confidence": t.confidence,
+                    "prompt_version": PROMPT_VERSIONS["triple_extraction"],
+                }
+            )
 
-    unique.sort(key=lambda x: (0 if x["relation"] == "ACHIEVES" else 1, -x["confidence"]))
-    return unique[:25]
+    canonical = canonicalize_triples(candidates, alias_lookup)
+    canonical.sort(key=lambda x: (0 if x["relation"] == "ACHIEVES" else 1, -x["confidence"]))
+    return canonical[:25]
 
 
 async def detect_paper_gaps(

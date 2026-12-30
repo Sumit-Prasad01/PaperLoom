@@ -612,3 +612,62 @@ async def get_chat_snapshots(db: AsyncSession, chat_id: str) -> list[GraphSnapsh
         .order_by(GraphSnapshot.snapshot_order.asc())
     )
     return list((await db.execute(stmt)).scalars().all())
+
+
+async def save_entity_aliases(
+    db: AsyncSession,
+    chat_id: str,
+    aliases: list[dict[str, Any]],
+) -> int:
+    """Upsert entity canonicalization alias records for a chat (Phase 18)."""
+    if not aliases:
+        return 0
+    from src.research_intelligence_system.database.models import EntityAlias
+
+    cid = uuid.UUID(str(chat_id))
+    saved = 0
+    for row in aliases:
+        etype = str(row.get("entity_type") or "Entity")[:40]
+        aname = str(row.get("alias_name") or "").strip()[:255]
+        cname = str(row.get("canonical_name") or "").strip()[:255]
+        if not aname or not cname or aname == cname:
+            continue
+        existing = (
+            await db.execute(
+                select(EntityAlias).where(
+                    EntityAlias.chat_id == cid,
+                    EntityAlias.entity_type == etype,
+                    EntityAlias.alias_name == aname,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing:
+            existing.canonical_name = cname  # type: ignore[assignment]
+            existing.confidence = float(row.get("confidence", 1.0))  # type: ignore[assignment]
+            existing.method = str(row.get("method") or "exact_norm")[:40]  # type: ignore[assignment]
+        else:
+            db.add(
+                EntityAlias(
+                    chat_id=cid,
+                    entity_type=etype,
+                    alias_name=aname,
+                    canonical_name=cname,
+                    confidence=float(row.get("confidence", 1.0)),
+                    method=str(row.get("method") or "exact_norm")[:40],
+                )
+            )
+        saved += 1
+    if saved:
+        await db.commit()
+    return saved
+
+
+async def get_chat_entity_aliases(db: AsyncSession, chat_id: str) -> list[Any]:
+    from src.research_intelligence_system.database.models import EntityAlias
+
+    stmt = (
+        select(EntityAlias)
+        .where(EntityAlias.chat_id == uuid.UUID(str(chat_id)))
+        .order_by(EntityAlias.entity_type.asc(), EntityAlias.canonical_name.asc())
+    )
+    return list((await db.execute(stmt)).scalars().all())

@@ -345,3 +345,25 @@ class JobStage(Base):
         Index("ix_job_stages_chat_stage_status", "chat_id", "stage_name", "status"),
         Index("ix_job_stages_job_id", "job_id"),
     )
+
+
+class EntityAlias(Base):
+    """Inspectable, reversible entity canonicalization decisions (Phase 18)."""
+
+    __tablename__ = "entity_aliases"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    chat_id = Column(UUID(as_uuid=True), ForeignKey("chats.id", ondelete="CASCADE"), nullable=False)
+    entity_type = Column(String(40), nullable=False)
+    alias_name = Column(String(255), nullable=False)
+    canonical_name = Column(String(255), nullable=False)
+    confidence = Column(Float, nullable=False, default=1.0)
+    method = Column(String(40), nullable=False, default="exact_norm")
+    created_at = Column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "chat_id", "entity_type", "alias_name", name="uq_entity_alias_chat_type_alias"
+        ),
+        Index("ix_entity_aliases_chat_canonical", "chat_id", "canonical_name"),
+    )

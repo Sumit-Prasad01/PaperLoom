@@ -9,11 +9,11 @@ from evaluation.datasets import load_jsonl
 from evaluation.metrics import build_provenance_metadata, format_markdown_table, mean
 from src.research_intelligence_system.config.settings import settings
 from src.research_intelligence_system.domain.schemas import (
-    CriticEvaluation,
     ExtractedEntities,
     GapInterpretationOutput,
     KnowledgeTriple,
     ResearchGapItem,
+    SummaryPatchOutput,
     TripleListOutput,
 )
 from src.research_intelligence_system.infra.ollama_client import ChatMessage, ollama_client
@@ -50,8 +50,8 @@ async def run_cost_eval(
                 return ExtractedEntities(
                     models=["Transformer"], datasets=["WMT14"], metrics=["BLEU"]
                 ), {"attempts": 1, "repaired": False}
-            if schema is CriticEvaluation:
-                return CriticEvaluation(quality_score=8.0, is_complete=True), {
+            if schema is SummaryPatchOutput:
+                return SummaryPatchOutput(patches=[], missing_additions=[]), {
                     "attempts": 1,
                     "repaired": False,
                 }

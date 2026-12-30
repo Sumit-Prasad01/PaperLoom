@@ -17,8 +17,8 @@ from evaluation.metrics import (
 )
 from src.research_intelligence_system.config.settings import settings
 from src.research_intelligence_system.domain.schemas import (
-    CriticEvaluation,
     ExtractedEntities,
+    SummaryPatchOutput,
     TripleListOutput,
 )
 from src.research_intelligence_system.infra.ollama_client import ChatMessage, ollama_client
@@ -106,7 +106,7 @@ async def run_summary_eval(
 
     schema_stats: dict[str, dict[str, int]] = {
         cls.__name__: {"total": 0, "first_pass_ok": 0, "repaired_ok": 0, "failed": 0}
-        for cls in (ExtractedEntities, CriticEvaluation, TripleListOutput)
+        for cls in (ExtractedEntities, SummaryPatchOutput, TripleListOutput)
     }
 
     if mode == "fake":
@@ -130,13 +130,11 @@ async def run_summary_eval(
                     methods=["self-attention"],
                     tasks=["translation"],
                 ), {"attempts": 1, "repaired": False}
-            if schema is CriticEvaluation:
-                return CriticEvaluation(
-                    quality_score=6.5,
-                    is_complete=False,
-                    missing_entities=["benchmark metrics"],
-                    feedback="Include key quantitative metrics.",
-                ), {"attempts": 1, "repaired": False}
+            if schema is SummaryPatchOutput:
+                return SummaryPatchOutput(patches=[], missing_additions=[]), {
+                    "attempts": 1,
+                    "repaired": False,
+                }
             if schema is TripleListOutput:
                 return TripleListOutput(triples=[]), {"attempts": 1, "repaired": False}
             raise ValueError(f"Unexpected schema: {schema}")
@@ -223,7 +221,9 @@ async def run_summary_eval(
             _reset_and_read_vram()
             tok_crit = begin_stage_usage()
             t1 = time.perf_counter()
-            crit_out = await stages.critique_and_refine(draft_text, entities, chunks, model=model)
+            crit_out = await stages.critique_and_refine(
+                draft_text, entities, chunks, model=model, max_attempts=1
+            )
             refined_text = crit_out["refined_summary"]
             t_crit = t_draft + (time.perf_counter() - t1) * 1000.0
             crit_usage = end_stage_usage(tok_crit)

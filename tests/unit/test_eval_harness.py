@@ -44,7 +44,7 @@ async def test_all_eval_suites_run_in_fake_mode(tmp_path: Path):
     sum_suite = parsed["suites"]["summary"]
     assert "structured_output_metrics" in sum_suite
     assert sum_suite["structured_output_metrics"]["ExtractedEntities"]["total"] >= 1
-    assert sum_suite["structured_output_metrics"]["CriticEvaluation"]["total"] >= 1
+    assert sum_suite["structured_output_metrics"]["SummaryPatchOutput"]["total"] >= 1
     assert sum_suite["structured_output_metrics"]["TripleListOutput"]["total"] >= 1
     assert sum_suite["metadata"]["exclude_abstract"] is False
 

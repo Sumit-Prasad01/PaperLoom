@@ -126,8 +126,14 @@ class Neo4jService:
             filename=filename,
         )
 
-    def create_entity_nodes(self, chat_id: str, paper_id: str, entities: dict[str, Any]) -> None:
-        """Create/update entity nodes tracking all owning `paper_ids`."""
+    def create_entity_nodes(
+        self,
+        chat_id: str,
+        paper_id: str,
+        entities: dict[str, Any],
+        alias_lookup: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
+        """Create/update typed entity nodes tracking owning `paper_ids` and `aliases`."""
         type_map = {
             "models": "Model",
             "datasets": "Dataset",
@@ -137,6 +143,7 @@ class Neo4jService:
         }
         pid = str(paper_id)
         cid = str(chat_id)
+        lmap = alias_lookup or {}
         with self.driver.session() as session, session.begin_transaction() as tx:
             for entity_type, raw_label in type_map.items():
                 label = validate_node_label(raw_label)
@@ -144,6 +151,7 @@ class Neo4jService:
                     clean_name = str(name or "").strip()
                     if len(clean_name) < 2:
                         continue
+                    aliases = list((lmap.get(clean_name.lower()) or {}).get("aliases") or [])
                     tx.run(
                         f"""
                             MERGE (n:{label} {{name: $name, chat_id: $chat_id}})
@@ -152,11 +160,17 @@ class Neo4jService:
                                     WHEN n.paper_ids IS NULL THEN [$paper_id]
                                     WHEN $paper_id IN n.paper_ids THEN n.paper_ids
                                     ELSE n.paper_ids + $paper_id
+                                END,
+                                n.aliases = CASE
+                                    WHEN size($aliases) = 0 THEN coalesce(n.aliases, [])
+                                    ELSE reduce(acc = coalesce(n.aliases, []), a IN $aliases |
+                                        CASE WHEN a IN acc THEN acc ELSE acc + a END)
                                 END
                             """,
                         name=clean_name,
                         chat_id=cid,
                         paper_id=pid,
+                        aliases=aliases,
                     )
             tx.commit()
         logger.debug(f"[NEO4J] entity nodes created for paper_id={pid}")
@@ -203,10 +217,23 @@ class Neo4jService:
         chat_id: str,
         paper_id: str,
         triples: list[dict[str, Any]],
+        alias_lookup: dict[str, dict[str, Any]] | None = None,
     ) -> None:
-        """Batch create allowlisted triples while tracking `paper_ids` on endpoint nodes."""
+        """Batch create allowlisted triples with typed node labels & structured ACHIEVES edges."""
+        from src.research_intelligence_system.knowledge_graph.canonicalize import (
+            parse_achieves_object,
+        )
+
         pid = str(paper_id)
         cid = str(chat_id)
+        lmap = alias_lookup or {}
+
+        def _label_clause(name: str) -> str:
+            info = lmap.get(name.lower())
+            if info and info.get("entity_type") in _ALLOWED_NODE_LABELS:
+                return f":{validate_node_label(str(info['entity_type']))}"
+            return ""
+
         with self.driver.session() as session, session.begin_transaction() as tx:
             for t in triples:
                 subject = str(t.get("subject") or "").strip()
@@ -217,20 +244,34 @@ class Neo4jService:
                 faithfulness_score = float(raw_faith) if raw_faith is not None else None
                 if not subject or not obj:
                     continue
+                s_lbl = _label_clause(subject)
+                o_lbl = _label_clause(obj)
+                s_aliases = list((lmap.get(subject.lower()) or {}).get("aliases") or [])
+                o_aliases = list((lmap.get(obj.lower()) or {}).get("aliases") or [])
                 try:
                     tx.run(
                         f"""
-                            MERGE (s {{name: $subject, chat_id: $chat_id}})
+                            MERGE (s{s_lbl} {{name: $subject, chat_id: $chat_id}})
                             SET s.paper_ids = CASE
                                 WHEN s.paper_ids IS NULL THEN [$paper_id]
                                 WHEN $paper_id IN s.paper_ids THEN s.paper_ids
                                 ELSE s.paper_ids + $paper_id
+                            END,
+                                s.aliases = CASE
+                                WHEN size($s_aliases) = 0 THEN coalesce(s.aliases, [])
+                                ELSE reduce(acc = coalesce(s.aliases, []), a IN $s_aliases |
+                                    CASE WHEN a IN acc THEN acc ELSE acc + a END)
                             END
-                            MERGE (o {{name: $obj, chat_id: $chat_id}})
+                            MERGE (o{o_lbl} {{name: $obj, chat_id: $chat_id}})
                             SET o.paper_ids = CASE
                                 WHEN o.paper_ids IS NULL THEN [$paper_id]
                                 WHEN $paper_id IN o.paper_ids THEN o.paper_ids
                                 ELSE o.paper_ids + $paper_id
+                            END,
+                                o.aliases = CASE
+                                WHEN size($o_aliases) = 0 THEN coalesce(o.aliases, [])
+                                ELSE reduce(acc = coalesce(o.aliases, []), a IN $o_aliases |
+                                    CASE WHEN a IN acc THEN acc ELSE acc + a END)
                             END
                             MERGE (s)-[r:{relation} {{paper_id: $paper_id}}]->(o)
                             SET r.confidence = $confidence,
@@ -242,7 +283,38 @@ class Neo4jService:
                         confidence=confidence,
                         paper_id=pid,
                         faithfulness_score=faithfulness_score,
+                        s_aliases=s_aliases,
+                        o_aliases=o_aliases,
                     )
+                    # Also materialize structured (Model)-[:EVALUATED_ON {metric, score}]->(Dataset)
+                    if relation == "ACHIEVES":
+                        parsed_ach = parse_achieves_object(obj)
+                        if parsed_ach is not None:
+                            ds_name = str(parsed_ach["dataset"])
+                            tx.run(
+                                f"""
+                                    MERGE (s{s_lbl} {{name: $subject, chat_id: $chat_id}})
+                                    MERGE (d:Dataset {{name: $dataset, chat_id: $chat_id}})
+                                    SET d.paper_ids = CASE
+                                        WHEN d.paper_ids IS NULL THEN [$paper_id]
+                                        WHEN $paper_id IN d.paper_ids THEN d.paper_ids
+                                        ELSE d.paper_ids + $paper_id
+                                    END
+                                    MERGE (s)-[ev:EVALUATED_ON {{paper_id: $paper_id}}]->(d)
+                                    SET ev.metric = $metric,
+                                        ev.score = $score,
+                                        ev.confidence = $confidence,
+                                        ev.faithfulness_score = $faithfulness_score
+                                    """,
+                                subject=subject,
+                                dataset=ds_name,
+                                metric=str(parsed_ach["metric"]),
+                                score=float(parsed_ach["score"]),
+                                chat_id=cid,
+                                paper_id=pid,
+                                confidence=confidence,
+                                faithfulness_score=faithfulness_score,
+                            )
                 except Exception as exc:  # noqa: BLE001
                     logger.warning(f"[NEO4J] batch triple failed ({relation}): {exc}")
             tx.commit()
@@ -437,7 +509,8 @@ class Neo4jService:
                 coalesce(n.name, n.filename, n.paper_id, 'Unknown') AS name,
                 labels(n) AS labels,
                 n.paper_id AS paper_id,
-                n.filename AS filename
+                n.filename AS filename,
+                coalesce(n.aliases, []) AS aliases
             ORDER BY CASE WHEN 'Paper' IN labels(n) THEN 0 ELSE 1 END, name ASC
             LIMIT $limit
             """,
@@ -458,6 +531,7 @@ class Neo4jService:
                     "type": node_type,
                     "paper_id": str(row["paper_id"]) if row.get("paper_id") else None,
                     "filename": str(row["filename"]) if row.get("filename") else None,
+                    "aliases": list(row.get("aliases") or []),
                 }
             )
 
@@ -487,7 +561,9 @@ class Neo4jService:
                 type(r) AS relation,
                 r.paper_id AS paper_id,
                 coalesce(r.confidence, 1.0) AS confidence,
-                r.faithfulness_score AS faithfulness_score
+                r.faithfulness_score AS faithfulness_score,
+                r.metric AS metric,
+                r.score AS score
             ORDER BY confidence DESC
             LIMIT $edge_limit
             """,
@@ -506,6 +582,8 @@ class Neo4jService:
                     "paper_id": str(row["paper_id"]) if row.get("paper_id") else None,
                     "confidence": float(raw_conf) if raw_conf is not None else 1.0,
                     "faithfulness_score": float(raw_faith) if raw_faith is not None else None,
+                    "metric": str(row["metric"]) if row.get("metric") else None,
+                    "score": float(row["score"]) if row.get("score") is not None else None,
                 }
             )
 
