@@ -19,8 +19,13 @@ from evaluation.metrics import (
 )
 from src.research_intelligence_system.config.settings import settings
 from src.research_intelligence_system.constants import DENSE_FETCH_K, FINAL_TOP_K
+from src.research_intelligence_system.knowledge_graph.graphrag import (
+    detect_communities,
+    personalized_pagerank_triples,
+)
 from src.research_intelligence_system.rag.reranker import get_reranker
 from src.research_intelligence_system.rag.retriever import _BM25Index, _rrf_fuse
+from src.research_intelligence_system.rag.router import route_query
 from src.research_intelligence_system.rag.vector_store import (
     active_embedding_dim,
     active_embedding_model,
@@ -66,10 +71,14 @@ async def run_retrieval_eval(
     reranker, reranker_name = _get_reranker(mode)
 
     docs: list[Document] = []
+    all_triples: list[dict[str, Any]] = []
     graph_triples_by_paper: dict[str, list[dict[str, str]]] = {}
     for p in papers:
         pid = p["paper_id"]
-        graph_triples_by_paper[pid] = p.get("graph_triples", [])
+        p_triples = p.get("graph_triples", [])
+        graph_triples_by_paper[pid] = p_triples
+        for tr in p_triples:
+            all_triples.append({**tr, "paper_id": pid})
         for ch in p["chunks"]:
             docs.append(
                 Document(
@@ -84,6 +93,7 @@ async def run_retrieval_eval(
                 )
             )
 
+    communities = detect_communities(all_triples, min_size=2, max_communities=8)
     doc_texts = [d.page_content for d in docs]
     doc_vecs = embedder.embed_documents(doc_texts)
     bm25_idx = _BM25Index(docs)
@@ -94,11 +104,22 @@ async def run_retrieval_eval(
         "hybrid_rrf",
         "hybrid_rerank",
         "hybrid_rerank_graph",
+        "hybrid_rerank_ppr",
     )
     per_strategy: dict[str, dict[str, list[float]]] = {
         s: {"recall": [], "mrr": [], "ndcg": [], "page_recall": [], "latency_ms": []}
         for s in strategies
     }
+    by_type_mrr: dict[str, dict[str, list[float]]] = {}
+    router_total = 0
+    router_ok = 0
+    for q in questions:
+        expected_type = q.get("query_type") or "factual"
+        if "query_type" in q or expected_type == "factual":
+            router_total += 1
+            if route_query(q["question"]).query_type == expected_type:
+                router_ok += 1
+    router_acc = (router_ok / float(router_total)) if router_total > 0 else 0.0
 
     for q in questions:
         query = q["question"]
@@ -154,22 +175,45 @@ async def run_retrieval_eval(
         graph_ranked = [d for d, _ in sorted(graph_boosted, key=lambda x: x[1], reverse=True)]
         graph_ms = rerank_ms + (time.perf_counter() - t_graph0) * 1000.0
 
+        t_ppr0 = time.perf_counter()
+        q_type = q.get("query_type") or route_query(query).query_type
+        ppr_triples = personalized_pagerank_triples(all_triples, list(q_toks), top_k=10)
+        ppr_paper_scores: dict[str, float] = {}
+        for tr in ppr_triples:
+            tpid = str(tr.get("paper_id") or "")
+            if tpid:
+                ppr_paper_scores[tpid] = max(
+                    ppr_paper_scores.get(tpid, 0.0), float(tr.get("ppr_score") or 0.0)
+                )
+        ppr_boosted = []
+        for rank, d in enumerate(reranked):
+            pid = d.metadata["paper_id"]
+            raw_ppr = ppr_paper_scores.get(pid, 0.0)
+            # Keep PPR as a subtle tie-breaker so paper-level triples never clobber top-1 factual chunks
+            ppr_b = 0.0 if q_type == "factual" else min(0.05, raw_ppr * 0.08)
+            ppr_boosted.append((d, (len(reranked) - rank) / max(1, len(reranked)) + ppr_b))
+        ppr_ranked = [d for d, _ in sorted(ppr_boosted, key=lambda x: x[1], reverse=True)]
+        ppr_ms = rerank_ms + (time.perf_counter() - t_ppr0) * 1000.0
+
         runs: list[tuple[str, list[Document], float]] = [
             ("dense", [d for d, _ in dense_scored], dense_ms),
             ("bm25", bm25_docs, bm25_ms),
             ("hybrid_rrf", fused, rrf_ms),
             ("hybrid_rerank", reranked, rerank_ms),
             ("hybrid_rerank_graph", graph_ranked, graph_ms),
+            ("hybrid_rerank_ppr", ppr_ranked, ppr_ms),
         ]
 
         for name, ranked_docs, lat_ms in runs:
             ret_ids = [d.metadata["chunk_id"] for d in ranked_docs]
             ret_pages = [str(d.metadata["page"]) for d in ranked_docs]
+            q_mrr = mrr(ret_ids, rel_chunks)
             per_strategy[name]["recall"].append(recall_at_k(ret_ids, rel_chunks, top_k))
-            per_strategy[name]["mrr"].append(mrr(ret_ids, rel_chunks))
+            per_strategy[name]["mrr"].append(q_mrr)
             per_strategy[name]["ndcg"].append(ndcg_at_k(ret_ids, rel_chunks, top_k))
             per_strategy[name]["page_recall"].append(recall_at_k(ret_pages, rel_pages, top_k))
             per_strategy[name]["latency_ms"].append(lat_ms)
+            by_type_mrr.setdefault(q_type, {}).setdefault(name, []).append(q_mrr)
 
     summary_rows = []
     aggregates: dict[str, dict[str, float]] = {}
@@ -215,8 +259,15 @@ async def run_retrieval_eval(
                 "top_k": top_k,
                 "query_count": len(questions),
                 "corpus_chunks": len(docs),
+                "community_count": len(communities),
+                "router_accuracy": round(router_acc, 4),
             },
         ),
         "metrics": aggregates,
+        "by_query_type_mrr": {
+            qt: {strat: round(mean(vals), 4) for strat, vals in smap.items()}
+            for qt, smap in by_type_mrr.items()
+        },
+        "router_accuracy": round(router_acc, 4),
         "markdown": table_md,
     }

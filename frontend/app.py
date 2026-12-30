@@ -388,6 +388,9 @@ def _read_sse_stream(resp: Any, placeholder: Any) -> tuple[str, list[dict[str, A
                 if isinstance(payload, dict):
                     sources = list(payload.get("sources") or [])
                     final_answer = str(payload.get("answer") or "")
+                    qt = str(payload.get("query_type") or "")
+                    if qt:
+                        st.session_state["_last_qtype"] = qt
             except json.JSONDecodeError as exc:
                 logger.warning("Malformed SSE sources event: %s", exc)
             continue
@@ -632,7 +635,11 @@ def _render_page() -> None:
                 if msg.get("sources"):
                     _render_sources_expander(cid, msg["sources"], msg_idx)
                 if msg.get("source"):
-                    st.caption(f"📌 {msg['source']} · 🎯 confidence {msg.get('confidence', '')}")
+                    qtype = str(msg.get("query_type") or "")
+                    route_txt = f" · 🧭 {qtype}" if qtype else ""
+                    st.caption(
+                        f"📌 {msg['source']}{route_txt} · 🎯 confidence {msg.get('confidence', '')}"
+                    )
 
     user_input = st.chat_input("Ask anything about your research paper …")
     if user_input:
@@ -643,8 +650,15 @@ def _render_page() -> None:
         with st.chat_message("assistant"):
             answer, sources = _stream_answer(cid, user_input, state.get_llm_id(LLM_OPTIONS[0]))
 
+        last_qt = str(st.session_state.pop("_last_qtype", "") or "")
         chat["messages"].append(
-            {"role": "assistant", "content": answer, "source": "stream", "sources": sources}
+            {
+                "role": "assistant",
+                "content": answer,
+                "source": "stream",
+                "sources": sources,
+                "query_type": last_qt,
+            }
         )
         st.rerun()
 

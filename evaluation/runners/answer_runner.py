@@ -11,7 +11,8 @@ from evaluation.datasets import load_jsonl
 from evaluation.metrics import build_provenance_metadata, format_markdown_table, mean, token_f1
 from src.research_intelligence_system.config.settings import settings
 from src.research_intelligence_system.infra.ollama_client import ChatMessage, ollama_client
-from src.research_intelligence_system.rag.qa import _build_prompt
+from src.research_intelligence_system.rag.qa import _build_prompt, assemble_budgeted_context
+from src.research_intelligence_system.rag.router import route_query
 from tests.fakes import FakeLLM
 
 JUDGE_PROMPT_VERSION = "qa-judge-v2"
@@ -86,13 +87,15 @@ async def run_answer_eval(
         ans_name, judge_name = model, judge
 
     configs = (
-        ("rag_only", False),
-        ("rag_plus_paper_context", True),
+        ("rag_only", False, False),
+        ("rag_plus_paper_context", True, False),
+        ("graphrag_budgeted", True, True),
     )
     results: dict[str, dict[str, float]] = {}
+    by_query_type: dict[str, dict[str, list[float]]] = {}
     rows = []
 
-    for label, with_paper_ctx in configs:
+    for label, with_paper_ctx, with_graphrag in configs:
         faiths: list[float] = []
         rels: list[float] = []
         precs: list[float] = []
@@ -104,7 +107,29 @@ async def run_answer_eval(
             paper = papers[q["paper_id"]]
             rag_ctx = "### Retrieved Chunks\n[1] " + q["supporting_passage"]
             paper_ctx = f"Paper: {paper['title']} ({paper['year']})" if with_paper_ctx else ""
-            prompt = _build_prompt(q["question"], rag_ctx, paper_ctx)
+            q_type = q.get("query_type") or route_query(q["question"]).query_type
+            if with_graphrag:
+                triples_txt = "\n".join(
+                    f"- {tr.get('subject', '')} {str(tr.get('relation', '')).replace('_', ' ').lower()} {tr.get('object', '')}"
+                    for tr in (paper.get("graph_triples") or [])[:6]
+                )
+                buckets = assemble_budgeted_context(
+                    query_type=q_type,
+                    chunks_text=rag_ctx,
+                    graph_context=triples_txt,
+                    paper_context=paper_ctx,
+                )
+                prompt = _build_prompt(
+                    q["question"],
+                    buckets["chunks"],
+                    buckets["analysis"],
+                    graph_context=buckets["graph"],
+                    query_type=q_type,
+                )
+                full_ctx = f"{buckets['chunks']}\n{buckets['graph']}\n{buckets['analysis']}".strip()
+            else:
+                prompt = _build_prompt(q["question"], rag_ctx, paper_ctx, query_type=q_type)
+                full_ctx = f"{rag_ctx}\n{paper_ctx}".strip()
 
             t0 = time.perf_counter()
             answer = await _call_llm(prompt, model)
@@ -114,17 +139,19 @@ async def run_answer_eval(
                 _JUDGE_PROMPT.format(
                     question=q["question"],
                     reference=q["reference_answer"],
-                    context=f"{rag_ctx}\n{paper_ctx}".strip(),
+                    context=full_ctx,
                     answer=answer,
                 ),
                 judge,
             )
             scores = _parse_judge_json(judge_raw)
+            tf1 = token_f1(answer, q["reference_answer"])
             faiths.append(scores["faithfulness"])
             rels.append(scores["answer_relevance"])
             precs.append(scores["context_precision"])
             recs.append(scores["context_recall"])
-            f1s.append(token_f1(answer, q["reference_answer"]))
+            f1s.append(tf1)
+            by_query_type.setdefault(q_type, {}).setdefault(label, []).append(tf1)
 
         agg = {
             "faithfulness": mean(faiths),
@@ -173,5 +200,9 @@ async def run_answer_eval(
             },
         ),
         "metrics": results,
+        "by_query_type_f1": {
+            qt: {cfg: round(mean(vals), 4) for cfg, vals in cmap.items()}
+            for qt, cmap in by_query_type.items()
+        },
         "markdown": table_md,
     }

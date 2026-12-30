@@ -58,6 +58,10 @@ class Settings(BaseSettings):
     ENABLE_MULTI_QUERY: bool = False
     ENABLE_MMR_DIVERSIFY: bool = True
     MMR_LAMBDA: float = 0.75
+    ENABLE_GRAPHRAG_COMMUNITIES: bool = True
+    GRAPHRAG_CONTEXT_CHAR_BUDGET: int = 12000
+    GRAPHRAG_MAX_COMMUNITIES: int = 6
+    GRAPHRAG_PPR_TOP_K: int = 15
 
     # Local cross-encoder reranker & faithfulness verifier (GPU-serialized via ResourceCoordinator)
     RERANKER_MODEL_NAME: str = "BAAI/bge-reranker-v2-m3"

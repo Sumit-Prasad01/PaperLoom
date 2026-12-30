@@ -772,6 +772,48 @@ async def run_full_analysis(
                     bibliography=list(rev_out.get("bibliography") or []),
                 )
 
+        if settings.ENABLE_GRAPHRAG_COMMUNITIES:
+            from src.research_intelligence_system.knowledge_graph.graphrag import (
+                detect_communities,
+                export_chat_triples_for_graphrag,
+                summarize_communities,
+            )
+            from src.research_intelligence_system.rag.vector_store import (
+                async_upsert_community_summaries,
+            )
+
+            async def _build_community_summaries() -> int:
+                triples = await asyncio.to_thread(export_chat_triples_for_graphrag, chat_id)
+                comms = detect_communities(
+                    triples, max_communities=int(settings.GRAPHRAG_MAX_COMMUNITIES)
+                )
+                if not comms:
+                    return 0
+                pmeta = {
+                    str(a.id): {
+                        "filename": clean_paper_title(str(a.filename)),
+                        "year": int(a.paper_year) if a.paper_year is not None else None,
+                    }
+                    for a in analyses_sorted
+                }
+                summarized = await summarize_communities(comms, paper_meta=pmeta, model=model)
+                await async_upsert_community_summaries(summarized, chat_id)
+                return len(summarized)
+
+            await _run_stage(
+                job_id=job_id,
+                chat_id=chat_id,
+                paper_id=None,
+                stage_name="community_summaries",
+                fingerprint=cross_fp,
+                completed=completed_cross,
+                force=force,
+                output_pointer=f"qdrant:{chat_id}:communities",
+                fn=_build_community_summaries,
+                on_skip=lambda: _noop_int(),
+                non_fatal=True,
+            )
+
         await bump_chat_version(chat_id)
         return {
             "status": "completed" if not errors else "partial",

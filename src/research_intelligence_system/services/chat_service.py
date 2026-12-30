@@ -122,6 +122,7 @@ async def stream_chat_events(
     sources: list[dict[str, Any]] = []
     confidence = 0.0
     abstained = False
+    query_type = ""
     try:
         async for item in stream_qa_with_sources(
             query=clean_msg,
@@ -134,6 +135,7 @@ async def stream_chat_events(
                 sources = list(item.get("sources") or [])
                 confidence = float(item.get("confidence") or 0.0)
                 abstained = bool(item.get("abstained", False))
+                query_type = str(item.get("query_type") or "")
             elif isinstance(item, str) and item:
                 full += item
                 yield item
@@ -161,6 +163,7 @@ async def stream_chat_events(
         "answer": full,
         "confidence": confidence,
         "abstained": abstained,
+        "query_type": query_type,
     }
 
 

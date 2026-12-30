@@ -1255,7 +1255,12 @@ async def test_analysis_runner_resume_skip_non_fatal_cancel_and_all_failed(
         "local_references",
         "gap_detection",
     ]
-    cross_stage_names = ["comparison", "cross_paper_gaps", "literature_review"]
+    cross_stage_names = [
+        "comparison",
+        "cross_paper_gaps",
+        "literature_review",
+        "community_summaries",
+    ]
 
     monkeypatch.setattr(analysis_runner, "AsyncSessionLocal", _FakeAsyncSession)
     monkeypatch.setattr(analysis_runner, "is_job_cancelled", lambda _db, _jid: _ret(False))

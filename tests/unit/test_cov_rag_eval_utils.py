@@ -609,7 +609,7 @@ class TestRetriever:
         async def _fake_ver(_cid):
             return 1
 
-        async def _fake_dense(_q, k=0, chat_id=None, paper_ids=None):
+        async def _fake_dense(_q, k=0, chat_id=None, paper_ids=None, **_kw):
             assert paper_ids == ["p1"]
             return [(d1, 0.9), (d2, 0.7)]
 
@@ -650,7 +650,7 @@ class TestRetriever:
         def _no_bm25(_cid):
             raise retriever.CustomException("no bm25")
 
-        async def _empty_dense(_q, k=0, chat_id=None, paper_ids=None):
+        async def _empty_dense(_q, k=0, chat_id=None, paper_ids=None, **_kw):
             return []
 
         monkeypatch.setattr(retriever, "_build_bm25", _no_bm25)

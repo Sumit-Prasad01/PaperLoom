@@ -208,6 +208,8 @@ def _build_bm25(chat_id: str) -> _BM25Index:
             payload = point.payload or {}
             content = str(payload.get("page_content") or "")
             metadata = dict(payload.get("metadata") or {})
+            if metadata.get("type") == "community":
+                continue
             if content:
                 docs.append(Document(page_content=content, metadata=metadata))
         if offset is None or len(docs) >= 10000:
@@ -271,19 +273,166 @@ def _extract_query_entities(query: str) -> list[str]:
     return list(dict.fromkeys(entities))[:10]
 
 
-def _get_graph_context(chat_id: str, query: str) -> str:
+def _get_graph_context(
+    chat_id: str,
+    query: str,
+    *,
+    alias_map: dict[str, str] | None = None,
+) -> str:
     try:
+        from src.research_intelligence_system.knowledge_graph.graphrag import (
+            export_chat_triples_for_graphrag,
+            format_triples_context,
+            personalized_pagerank_triples,
+        )
         from src.research_intelligence_system.knowledge_graph.neo4j_service import Neo4jService
 
         entities = _extract_query_entities(query)
         if not entities:
             return ""
-        context = Neo4jService().get_subgraph_text(chat_id, entities)
+        neo = Neo4jService()
+        try:
+            triples = export_chat_triples_for_graphrag(chat_id, neo4j=neo)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"[GRAPHRAG] PPR export skipped (falling back to subgraph): {exc}")
+            triples = []
+        if triples:
+            ranked = personalized_pagerank_triples(
+                triples,
+                entities,
+                alias_map=alias_map,
+                top_k=int(settings.GRAPHRAG_PPR_TOP_K),
+            )
+            if ranked:
+                context = format_triples_context(ranked)
+                logger.info(f"[GRAPHRAG] got {len(ranked)} PPR triples from Neo4j")
+                return context
+        context = neo.get_subgraph_text(chat_id, entities)
         if context:
-            logger.info(f"[GRAPHRAG] got {len(context.splitlines())} triples from Neo4j")
+            logger.info(f"[GRAPHRAG] got {len(context.splitlines())} fallback triples from Neo4j")
         return context
     except Exception as exc:  # noqa: BLE001
-        logger.debug(f"[GRAPHRAG] Neo4j context failed (non-fatal): {exc}")
+        logger.warning(f"[GRAPHRAG] Neo4j context unavailable (degrading to chunks): {exc}")
+        return ""
+
+
+def _get_ppr_paper_boosts(
+    chat_id: str,
+    query: str,
+    *,
+    alias_map: dict[str, str] | None = None,
+) -> dict[str, float]:
+    """Compute per-paper PPR boost scores `[0, 0.25]` aligning live retrieval with eval."""
+    try:
+        from src.research_intelligence_system.knowledge_graph.graphrag import (
+            export_chat_triples_for_graphrag,
+            personalized_pagerank_triples,
+        )
+
+        entities = _extract_query_entities(query)
+        if not entities:
+            return {}
+        triples = export_chat_triples_for_graphrag(chat_id)
+        ranked = personalized_pagerank_triples(
+            triples, entities, alias_map=alias_map, top_k=int(settings.GRAPHRAG_PPR_TOP_K)
+        )
+        boosts: dict[str, float] = {}
+        for tr in ranked:
+            pid = str(tr.get("paper_id") or "").strip()
+            if pid:
+                boosts[pid] = max(
+                    boosts.get(pid, 0.0), min(0.05, float(tr.get("ppr_score") or 0.0) * 0.08)
+                )
+        return boosts
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"[GRAPHRAG] PPR chunk boost unavailable: {exc}")
+        return {}
+
+
+def balance_comparative_chunks(
+    ranked_items: list[tuple[int, str, float]],
+    fused: list[Document],
+    top_k: int,
+    per_paper_min: int = 2,
+) -> list[tuple[int, str, float]]:
+    """Ensure comparative queries represent multiple papers instead of one dominant PDF."""
+    if len(ranked_items) <= top_k or top_k < 2:
+        return ranked_items[:top_k]
+    by_paper: dict[str, list[tuple[int, str, float]]] = {}
+    for item in ranked_items:
+        doc_idx = item[0]
+        pid = (
+            str((fused[doc_idx].metadata or {}).get("paper_id") or "")
+            if 0 <= doc_idx < len(fused)
+            else ""
+        )
+        by_paper.setdefault(pid or "__unknown__", []).append(item)
+    if len(by_paper) < 2:
+        return ranked_items[:top_k]
+
+    picked: list[tuple[int, str, float]] = []
+    picked_ids: set[int] = set()
+    for round_idx in range(per_paper_min):
+        for items in by_paper.values():
+            if round_idx < len(items) and len(picked) < top_k:
+                cand = items[round_idx]
+                if cand[0] not in picked_ids:
+                    picked.append(cand)
+                    picked_ids.add(cand[0])
+    for item in ranked_items:
+        if len(picked) >= top_k:
+            break
+        if item[0] not in picked_ids:
+            picked.append(item)
+            picked_ids.add(item[0])
+    return picked
+
+
+async def retrieve_community_summaries(
+    query: str,
+    chat_id: str,
+    top_k: int = 4,
+    *,
+    fetch_all: bool = False,
+) -> str:
+    """Retrieve cached Louvain community summaries from Qdrant (all for global thematic QA)."""
+    if not getattr(settings, "ENABLE_GRAPHRAG_COMMUNITIES", True):
+        return ""
+    try:
+        from src.research_intelligence_system.knowledge_graph.graphrag import (
+            format_communities_context,
+        )
+        from src.research_intelligence_system.rag.vector_store import async_scroll_communities
+
+        if fetch_all:
+            scrolled = await async_scroll_communities(
+                chat_id, limit=max(1, int(settings.GRAPHRAG_MAX_COMMUNITIES))
+            )
+            if scrolled:
+                comms = [
+                    {
+                        "community_id": str((d.metadata or {}).get("community_id") or f"comm_{i}"),
+                        "summary": d.page_content,
+                    }
+                    for i, d in enumerate(scrolled)
+                ]
+                return format_communities_context(comms)
+
+        rows = await async_search_with_score(
+            query, k=max(1, int(top_k)), chat_id=chat_id, doc_type="community"
+        )
+        if not rows:
+            return ""
+        comms = [
+            {
+                "community_id": str((d.metadata or {}).get("community_id") or f"comm_{i}"),
+                "summary": d.page_content,
+            }
+            for i, (d, _score) in enumerate(rows)
+        ]
+        return format_communities_context(comms)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[GRAPHRAG] community retrieval unavailable: {exc}")
         return ""
 
 
@@ -296,7 +445,7 @@ async def _hybrid_fetch(
     try:
         bm25_obj = await _get_bm25(chat_id)
         dense_task = async_search_with_score(
-            query, k=DENSE_FETCH_K, chat_id=chat_id, paper_ids=paper_ids
+            query, k=DENSE_FETCH_K, chat_id=chat_id, paper_ids=paper_ids, doc_type="chunk"
         )
         bm25_task = loop.run_in_executor(_POOL, bm25_obj.search, query, BM25_FETCH_K, paper_ids)
         graph_task = loop.run_in_executor(_POOL, _get_graph_context, chat_id, query)
@@ -306,7 +455,9 @@ async def _hybrid_fetch(
     except CustomException:
         logger.warning("[RETRIEVER] BM25 unavailable — falling back to dense + graph")
         dense_results, graph_context = await asyncio.gather(
-            async_search_with_score(query, k=DENSE_FETCH_K, chat_id=chat_id, paper_ids=paper_ids),
+            async_search_with_score(
+                query, k=DENSE_FETCH_K, chat_id=chat_id, paper_ids=paper_ids, doc_type="chunk"
+            ),
             loop.run_in_executor(_POOL, _get_graph_context, chat_id, query),
         )
         bm25_results = []
@@ -370,13 +521,16 @@ def _build_sources_and_context(
     return "\n\n".join(parts), sources
 
 
-async def retrieve_context_with_sources(
+async def retrieve_graphrag_parts(
     query: str,
     chat_id: str,
     top_k: int = FINAL_TOP_K,
     paper_ids: list[str] | None = None,
-) -> tuple[str, list[dict[str, Any]]]:
-    """Retrieve context string plus structured per-chunk source provenance."""
+    *,
+    query_type: str = "factual",
+    alias_map: dict[str, str] | None = None,
+) -> tuple[str, str, list[dict[str, Any]]]:
+    """Return `(formatted_chunks_text, graph_context_text, sources)` with PPR chunk boost."""
     logger.info(f"[RETRIEVER] query={query!r} chat_id={chat_id} paper_ids={paper_ids}")
 
     if getattr(settings, "ENABLE_MULTI_QUERY", False):
@@ -392,7 +546,7 @@ async def retrieve_context_with_sources(
 
     if not fused and not graph_context:
         logger.warning("[RETRIEVER] no documents found")
-        return "", []
+        return "", "", []
 
     loop = asyncio.get_running_loop()
     texts = [d.page_content for d in fused]
@@ -400,7 +554,36 @@ async def retrieve_context_with_sources(
     ranked_items = await loop.run_in_executor(
         _POOL, rerank_documents_with_scores, query, texts, overfetch_k
     )
-    if settings.ENABLE_MMR_DIVERSIFY and len(ranked_items) > top_k:
+    if graph_context and ranked_items and query_type != "factual":
+        ppr_boosts = await loop.run_in_executor(
+            _POOL, lambda: _get_ppr_paper_boosts(chat_id, query, alias_map=alias_map)
+        )
+        if ppr_boosts:
+            n_items = max(1, len(ranked_items))
+            ranked_items = [
+                item
+                for _sc, item in sorted(
+                    [
+                        (
+                            (n_items - r) / n_items
+                            + ppr_boosts.get(
+                                str((fused[it[0]].metadata or {}).get("paper_id") or "")
+                                if 0 <= it[0] < len(fused)
+                                else "",
+                                0.0,
+                            ),
+                            it,
+                        )
+                        for r, it in enumerate(ranked_items)
+                    ],
+                    key=lambda x: x[0],
+                    reverse=True,
+                )
+            ]
+
+    if query_type == "comparative" and len(ranked_items) > top_k:
+        ranked_items = balance_comparative_chunks(ranked_items, fused, top_k)
+    elif settings.ENABLE_MMR_DIVERSIFY and len(ranked_items) > top_k:
         ranked_items = dedupe_and_mmr_diversify(
             ranked_items,
             top_k=top_k,
@@ -408,8 +591,30 @@ async def retrieve_context_with_sources(
         )
     else:
         ranked_items = ranked_items[:top_k]
-    logger.info(f"[RETRIEVER] {len(ranked_items)} chunks after rerank/MMR")
-    return _build_sources_and_context(ranked_items, fused, graph_context)
+    logger.info(f"[RETRIEVER] {len(ranked_items)} chunks after rerank/PPR/MMR")
+    combined, sources = _build_sources_and_context(ranked_items, fused, "")
+    return combined, graph_context, sources
+
+
+async def retrieve_context_with_sources(
+    query: str,
+    chat_id: str,
+    top_k: int = FINAL_TOP_K,
+    paper_ids: list[str] | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Retrieve context string plus structured per-chunk source provenance."""
+    chunks_text, graph_context, sources = await retrieve_graphrag_parts(
+        query, chat_id, top_k=top_k, paper_ids=paper_ids
+    )
+    parts = [
+        p
+        for p in (
+            chunks_text,
+            f"### Knowledge Graph Context\n{graph_context}" if graph_context else "",
+        )
+        if p
+    ]
+    return "\n\n".join(parts), sources
 
 
 async def retrieve_documents_async(

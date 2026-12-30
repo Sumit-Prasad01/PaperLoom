@@ -64,9 +64,12 @@ def _cache_key(
     chat_id: str | None,
     paper_ids: list[str] | None = None,
     version: int = 0,
+    doc_type: str | None = None,
 ) -> str:
     pids = ",".join(sorted(str(p) for p in paper_ids)) if paper_ids else ""
-    digest = hashlib.sha256(f"{query}:{k}:{pids}:{version}".encode()).hexdigest()[:24]
+    digest = hashlib.sha256(f"{query}:{k}:{pids}:{version}:{doc_type or ''}".encode()).hexdigest()[
+        :24
+    ]
     return f"{chat_id or 'global'}:{digest}"
 
 
@@ -200,8 +203,10 @@ class OllamaEmbeddings(Embeddings):
 def _chat_filter(
     chat_id: str | None = None,
     paper_ids: list[str] | None = None,
+    doc_type: str | None = None,
 ) -> Filter | None:
     conditions: list[Any] = []
+    must_not: list[Any] = []
     if chat_id:
         conditions.append(
             FieldCondition(key="metadata.chat_id", match=MatchValue(value=str(chat_id)))
@@ -210,7 +215,13 @@ def _chat_filter(
         conditions.append(
             FieldCondition(key="metadata.paper_id", match=MatchAny(any=[str(p) for p in paper_ids]))
         )
-    return Filter(must=conditions) if conditions else None
+    if doc_type == "community":
+        conditions.append(FieldCondition(key="metadata.type", match=MatchValue(value="community")))
+    elif doc_type == "chunk":
+        must_not.append(FieldCondition(key="metadata.type", match=MatchValue(value="community")))
+    if not conditions and not must_not:
+        return None
+    return Filter(must=conditions or None, must_not=must_not or None)
 
 
 def _paper_filter(paper_id: str, chat_id: str | None = None) -> Filter:
@@ -410,15 +421,84 @@ class VectorStoreManager:
         invalidate_search_cache(chat_id)
         logger.info(f"Deleted vectors [paper_id={paper_id}, chat_id={chat_id}, col={col}]")
 
+    def delete_communities(self, chat_id: str) -> None:
+        col = active_collection_name()
+        q_filter = _chat_filter(chat_id, doc_type="community")
+        if q_filter is not None:
+            self.client.delete(collection_name=col, points_selector=q_filter)
+        invalidate_search_cache(chat_id)
+        logger.info(f"Deleted community summaries [chat_id={chat_id}, col={col}]")
+
+    def upsert_community_summaries(
+        self,
+        communities: list[dict[str, Any]],
+        embeddings: list[list[float]],
+        chat_id: str,
+    ) -> None:
+        if not communities:
+            self.delete_communities(chat_id)
+            return
+        if len(communities) != len(embeddings):
+            raise CustomException(
+                f"Community/embedding count mismatch: {len(communities)} vs {len(embeddings)}"
+            )
+        col = active_collection_name()
+        model_name = active_embedding_model()
+        self.delete_communities(chat_id)
+        points: list[PointStruct] = []
+        for comm, emb in zip(communities, embeddings, strict=True):
+            cid = str(comm.get("community_id") or "comm_0")
+            meta: dict[str, Any] = {
+                "chat_id": str(chat_id),
+                "type": "community",
+                "community_id": cid,
+                "paper_ids": list(comm.get("paper_ids") or []),
+                "entities": list(comm.get("entities") or [])[:40],
+                "size": int(comm.get("size") or len(comm.get("entities") or [])),
+                "embedding_model": model_name,
+            }
+            points.append(
+                PointStruct(
+                    id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"amaris:{chat_id}:community:{cid}")),
+                    vector=emb,
+                    payload={"page_content": str(comm.get("summary") or ""), "metadata": meta},
+                )
+            )
+        for i in range(0, len(points), 200):
+            self.client.upsert(collection_name=col, points=points[i : i + 200])
+        invalidate_search_cache(chat_id)
+        logger.info(f"Indexed {len(points)} community summaries [chat_id={chat_id}, col={col}]")
+
+    def scroll_communities(self, chat_id: str, limit: int = 6) -> list[Document]:
+        col = active_collection_name()
+        q_filter = _chat_filter(chat_id, doc_type="community")
+        batch, _offset = self.client.scroll(
+            collection_name=col,
+            scroll_filter=q_filter,
+            limit=max(1, min(int(limit) * 2, 24)),
+            with_payload=True,
+            with_vectors=False,
+        )
+        docs: list[Document] = []
+        for pt in batch:
+            payload = pt.payload or {}
+            content = str(payload.get("page_content") or "")
+            meta = dict(payload.get("metadata") or {})
+            if content:
+                docs.append(Document(page_content=content, metadata=meta))
+        docs.sort(key=lambda d: -int((d.metadata or {}).get("size") or 0))
+        return docs[: max(1, int(limit))]
+
     def query_with_vector(
         self,
         vector: list[float],
         k: int = 5,
         chat_id: str | None = None,
         paper_ids: list[str] | None = None,
+        doc_type: str | None = None,
     ) -> list[tuple[Document, float]]:
         col = active_collection_name()
-        q_filter = _chat_filter(chat_id, paper_ids)
+        q_filter = _chat_filter(chat_id, paper_ids, doc_type=doc_type)
         resp = self.client.query_points(
             collection_name=col,
             query=vector,
@@ -478,19 +558,40 @@ async def async_delete_by_paper(paper_id: str, chat_id: str | None = None) -> No
     await _offload(_store.delete_by_paper, paper_id, chat_id)
 
 
+async def async_upsert_community_summaries(
+    communities: list[dict[str, Any]],
+    chat_id: str,
+) -> None:
+    if not communities:
+        await _offload(_store.delete_communities, chat_id)
+        return
+    texts = [str(c.get("summary") or "") for c in communities]
+    embeddings = await ollama_client.embed_batch(texts, priority=Priority.ANALYSIS)
+    await _offload(_store.upsert_community_summaries, communities, embeddings, chat_id)
+
+
+async def async_delete_communities(chat_id: str) -> None:
+    await _offload(_store.delete_communities, chat_id)
+
+
+async def async_scroll_communities(chat_id: str, limit: int = 6) -> list[Document]:
+    return await _offload(_store.scroll_communities, chat_id, limit)
+
+
 async def async_search_with_score(
     query: str,
     k: int = 5,
     chat_id: str | None = None,
     paper_ids: list[str] | None = None,
+    doc_type: str | None = None,
 ) -> list[tuple[Document, float]]:
     version = await get_chat_version(chat_id) if chat_id else 0
-    key = _cache_key(query, k, chat_id, paper_ids, version=version)
+    key = _cache_key(query, k, chat_id, paper_ids, version=version, doc_type=doc_type)
     cached = _get_cached(key)
     if cached is not None:
         return cached
     vecs = await ollama_client.embed_batch([query], batch_size=1, priority=Priority.QA)
-    result = await _offload(_store.query_with_vector, vecs[0], k, chat_id, paper_ids)
+    result = await _offload(_store.query_with_vector, vecs[0], k, chat_id, paper_ids, doc_type)
     _set_cache(key, result)
     return _copy_results(result)
 

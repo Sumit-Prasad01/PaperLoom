@@ -56,6 +56,7 @@ from src.research_intelligence_system.database.paper_repository import (
 from src.research_intelligence_system.rag.retriever import invalidate_retriever_cache
 from src.research_intelligence_system.rag.vector_store import (
     async_delete_by_paper,
+    async_delete_communities,
     invalidate_search_cache,
 )
 from src.research_intelligence_system.services.redis_service import bump_chat_version
@@ -584,6 +585,11 @@ async def remove_paper(
         await async_delete_by_paper(pid, chat_id=cid)
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"[PAPER DELETE] Qdrant cleanup failed for {pid}: {exc}")
+
+    try:
+        await async_delete_communities(cid)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[PAPER DELETE] community cache cleanup failed for {cid}: {exc}")
 
     try:
         from src.research_intelligence_system.knowledge_graph.neo4j_service import Neo4jService
