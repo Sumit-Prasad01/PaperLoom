@@ -122,20 +122,26 @@ def _remove_dir_sync(dir_path: str) -> None:
 
 
 def _resolve_paper_pdf_path(chat_id: str, filename: str) -> str | None:
-    base_name = os.path.basename((filename or "").replace("\\", "/"))
-    if not base_name:
+    if not filename or "\x00" in filename:
         return None
-    chat_dir = os.path.realpath(os.path.join(BASE_DIR, str(chat_id)))
-    if not os.path.isdir(chat_dir):
+    base_name = os.path.basename(filename.replace("\\", "/"))
+    if not base_name or base_name in {".", ".."} or base_name != filename:
+        return None
+    base_real = os.path.realpath(BASE_DIR)
+    chat_dir = os.path.realpath(os.path.join(base_real, str(chat_id)))
+    if (
+        os.path.commonpath([base_real, chat_dir]) != base_real
+        or chat_dir == base_real
+        or not os.path.isdir(chat_dir)
+    ):
         return None
     candidate = os.path.realpath(os.path.join(chat_dir, base_name))
-    if candidate.startswith(chat_dir + os.sep) and os.path.isfile(candidate):
+    if (
+        os.path.commonpath([chat_dir, candidate]) == chat_dir
+        and candidate != chat_dir
+        and os.path.isfile(candidate)
+    ):
         return candidate
-    for entry in os.listdir(chat_dir):
-        if entry.endswith(f"_{base_name}") or entry == base_name:
-            path = os.path.realpath(os.path.join(chat_dir, entry))
-            if path.startswith(chat_dir + os.sep) and os.path.isfile(path):
-                return path
     return None
 
 

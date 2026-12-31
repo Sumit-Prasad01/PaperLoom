@@ -20,6 +20,7 @@ from src.research_intelligence_system.utils.exporters import (
     build_lit_review_latex,
     build_lit_review_markdown,
     build_ris,
+    normalize_review_text,
     parse_zotero_bibtex,
     parse_zotero_csv,
 )
@@ -173,7 +174,7 @@ def _build_lit_review_txt(lit: dict[str, Any]) -> str:
             f"Overall Quality: {float(lit.get('overall_quality') or 0.0):.1f}/10",
             f"Themes: {themes_text}",
             "-" * 40,
-            str(lit.get("review_text") or ""),
+            normalize_review_text(str(lit.get("review_text") or "")),
             "",
             "RESEARCH GAPS SUMMARY",
             "-" * 40,

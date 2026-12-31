@@ -416,27 +416,27 @@ def _sample_analysis() -> dict[str, Any]:
                 "refined_summary": "Fallback summary.",
                 "summary_sentence_support": [
                     {
-                        "sentence": "Supported <b>claim</b>.",
+                        "claim": "Supported <b>claim</b>.",
                         "is_supported": True,
                         "best_page": 2,
-                        "entailment": 0.93,
+                        "score": 0.93,
                         "best_evidence": "Evidence quote.",
                     },
                     {
-                        "sentence": "Flagged claim.",
+                        "claim": "Flagged claim.",
                         "is_supported": False,
                         "checks_failed": ["numeric_<script>"],
                     },
                     {
-                        "sentence": "Unsupported without reason.",
+                        "claim": "Unsupported without reason.",
                         "is_supported": False,
                     },
                     {
-                        "sentence": "",
+                        "claim": "",
                         "is_supported": True,
                     },
                     {
-                        "sentence": "Supported without page.",
+                        "claim": "Supported without page.",
                         "is_supported": True,
                         "best_page": None,
                     },

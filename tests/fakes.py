@@ -147,7 +147,7 @@ class FakeLLM:
             )
             return json.dumps(
                 {
-                    "review_text": f"{para} [PARA] {para} [PARA] {para} [PARA] {para}",
+                    "review_text": f"{para}\n\n{para}\n\n{para}\n\n{para}",
                     "research_gaps_summary": (
                         "Current evaluation is limited to English corpora. "
                         "Multilingual benchmarks remain untested. "

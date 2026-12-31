@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import html
-from typing import Any
+import re
+from collections.abc import Sequence
+from typing import Any, TypedDict
 
 import pandas as pd
 import streamlit as st
@@ -17,6 +19,97 @@ from frontend.graph_ui import (
 )
 from frontend.page_viewer import fetch_figure_png, render_view_page_button
 from src.research_intelligence_system.utils.text_utils import clean_paper_title
+
+
+class SentenceSupportItem(TypedDict, total=False):
+    claim: str
+    score: float
+    logit: float
+    is_supported: bool
+    checks_failed: list[str]
+    best_chunk_id: str
+    best_page: int | None
+    best_evidence: str
+
+
+def _normalize_review_text(text: str) -> str:
+    """Replace legacy [PARA] markers with blank-line paragraph breaks in O(n) time."""
+    if "[PARA]" in text:
+        parts = text.split("[PARA]")
+        last_idx = len(parts) - 1
+        trimmed = [
+            part.rstrip(" \t")
+            if idx == 0
+            else part.lstrip(" \t")
+            if idx == last_idx
+            else part.strip(" \t")
+            for idx, part in enumerate(parts)
+        ]
+        text = "\n\n".join(trimmed)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _render_summary_sentence_support(
+    sent_support: Sequence[SentenceSupportItem],
+    *,
+    p_idx: int,
+    chat_id: str,
+    paper_id: str,
+    backend_url: str,
+    headers: dict[str, str] | None,
+) -> bool:
+    """Render verifier sentence_details (keyed by claim/score). Returns True if any row rendered."""
+    rendered_any = False
+    for s_idx, item in enumerate(sent_support):
+        raw_claim = str(item.get("claim") or "")
+        sent_txt = html.escape(raw_claim)
+        if not sent_txt:
+            continue
+        rendered_any = True
+        is_sup = bool(item.get("is_supported", True))
+        raw_pg = item.get("best_page")
+        pg = (
+            raw_pg
+            if isinstance(raw_pg, int) and not isinstance(raw_pg, bool) and raw_pg >= 1
+            else None
+        )
+        failed_checks = item.get("checks_failed") or []
+        score_val = item.get("score")
+        score_txt = (
+            f" · score {float(score_val):.2f}"
+            if isinstance(score_val, (int, float)) and not isinstance(score_val, bool)
+            else ""
+        )
+        if is_sup and pg:
+            badge = (
+                "<span style='font-size:0.72rem;padding:1px 6px;border-radius:4px;"
+                "background:rgba(16,185,129,0.16);color:#10b981;margin-left:6px'>"
+                f"p. {int(pg)}{score_txt}</span>"
+            )
+        elif not is_sup:
+            reason_lbl = (
+                f"⚠ {html.escape(str(failed_checks[0]))}" if failed_checks else "⚠ Unsupported"
+            )
+            badge = (
+                "<span style='font-size:0.72rem;padding:1px 6px;border-radius:4px;"
+                "background:rgba(245,158,11,0.18);color:#f59e0b;margin-left:6px'>"
+                f"{reason_lbl}</span>"
+            )
+        else:
+            badge = ""
+        st.markdown(f"{sent_txt}{badge}", unsafe_allow_html=True)
+        if is_sup and pg and chat_id and paper_id and backend_url and headers:
+            render_view_page_button(
+                backend_url,
+                headers,
+                chat_id,
+                paper_id,
+                int(pg),
+                highlight=str(item.get("best_evidence") or raw_claim),
+                key=f"sum_{p_idx}_{s_idx}",
+                label=f"View p. {int(pg)}",
+            )
+    return rendered_any
 
 
 def _render_knowledge_graph(papers: list[dict[str, Any]]) -> None:
@@ -198,52 +291,18 @@ def _render_overview_tab(
         )
 
         with st.expander("📋 Summary", expanded=True):
-            if sent_support:
-                for s_idx, item in enumerate(sent_support):
-                    sent_txt = html.escape(str(item.get("sentence") or ""))
-                    if not sent_txt:
-                        continue
-                    is_sup = bool(item.get("is_supported", True))
-                    pg = item.get("best_page")
-                    failed_checks = item.get("checks_failed") or []
-                    ent_val = item.get("entailment")
-                    ent_txt = (
-                        f" · score {float(ent_val):.2f}"
-                        if isinstance(ent_val, (int, float))
-                        else ""
-                    )
-                    if is_sup and pg:
-                        badge = (
-                            "<span style='font-size:0.72rem;padding:1px 6px;border-radius:4px;"
-                            "background:rgba(16,185,129,0.16);color:#10b981;margin-left:6px'>"
-                            f"p. {int(pg)}{ent_txt}</span>"
-                        )
-                    elif not is_sup:
-                        reason_lbl = (
-                            f"⚠ {html.escape(str(failed_checks[0]))}"
-                            if failed_checks
-                            else "⚠ Unsupported"
-                        )
-                        badge = (
-                            "<span style='font-size:0.72rem;padding:1px 6px;border-radius:4px;"
-                            "background:rgba(245,158,11,0.18);color:#f59e0b;margin-left:6px'>"
-                            f"{reason_lbl}</span>"
-                        )
-                    else:
-                        badge = ""
-                    st.markdown(f"{sent_txt}{badge}", unsafe_allow_html=True)
-                    if is_sup and pg and chat_id and paper_id and backend_url and headers:
-                        render_view_page_button(
-                            backend_url,
-                            headers,
-                            chat_id,
-                            paper_id,
-                            int(pg),
-                            highlight=str(item.get("best_evidence") or item.get("sentence") or ""),
-                            key=f"sum_{p_idx}_{s_idx}",
-                            label=f"View p. {int(pg)}",
-                        )
-            elif summary:
+            rendered_support = bool(
+                sent_support
+                and _render_summary_sentence_support(
+                    sent_support,
+                    p_idx=p_idx,
+                    chat_id=chat_id,
+                    paper_id=paper_id,
+                    backend_url=backend_url,
+                    headers=headers,
+                )
+            )
+            if not rendered_support and summary:
                 st.markdown(summary)
             if summaries:
                 st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)
@@ -548,7 +607,7 @@ def _render_overview_tab(
                     f"{theme_html}</div>",
                     unsafe_allow_html=True,
                 )
-            st.markdown(str(lit["review_text"]))
+            st.markdown(_normalize_review_text(str(lit["review_text"])))
             if lit.get("research_gaps_summary"):
                 st.markdown(
                     f"<div style='margin-top:14px;padding:12px 16px;"

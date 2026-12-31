@@ -1665,7 +1665,7 @@ def test_paper_router_fs_helpers(monkeypatch, tmp_path):
     monkeypatch.setattr(paper_router.os.path, "getsize", _flaky_size)
     assert paper_router._scan_dirs_bytes(str(tmp_path), ["c1"]) == 5
 
-    # _resolve_paper_pdf_path (empty, missing dir, exact match, prefix match, traversal miss)
+    # _resolve_paper_pdf_path (empty, missing dir, exact match only, no suffix fallback, traversal miss)
     assert paper_router._resolve_paper_pdf_path("c1", "") is None
     assert paper_router._resolve_paper_pdf_path("missing", "a.pdf") is None
     pdf_prefixed = cdir / "deadbeef_paper.pdf"
@@ -1673,7 +1673,8 @@ def test_paper_router_fs_helpers(monkeypatch, tmp_path):
     assert paper_router._resolve_paper_pdf_path("c1", "deadbeef_paper.pdf") == str(
         pdf_prefixed.resolve()
     )
-    assert paper_router._resolve_paper_pdf_path("c1", "paper.pdf") == str(pdf_prefixed.resolve())
+    assert paper_router._resolve_paper_pdf_path("c1", "paper.pdf") is None
+    assert paper_router._resolve_paper_pdf_path("c1", "../deadbeef_paper.pdf") is None
     assert paper_router._resolve_paper_pdf_path("c1", "nonexistent.pdf") is None
 
     # _remove_file_sync & _remove_dir_sync error paths

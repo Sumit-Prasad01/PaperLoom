@@ -173,10 +173,6 @@ async def test_f02_prereserved_ingest_failure_rolls_back_all_artifacts(
     assert not pdf_path.exists()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="F-03: analysis_ui reads sentence/entailment instead of verifier claim/score keys",
-)
 def test_f03_summary_expander_renders_verifier_sentence_details(monkeypatch) -> None:
     fake_ce = FakeCrossEncoder(fixed_score=2.0)
     monkeypatch.setattr(
@@ -199,6 +195,12 @@ def test_f03_summary_expander_renders_verifier_sentence_details(monkeypatch) -> 
             return None
 
     class _DummyMetric:
+        def __enter__(self) -> _DummyMetric:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
         def metric(self, *_a: Any, **_kw: Any) -> None:
             return None
 
@@ -423,10 +425,6 @@ def test_f08_multi_metric_achieves_edges_are_keyed_by_metric() -> None:
     assert all("metric:" in q for q in eval_merges)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="F-10: generate_literature_review leaks literal [PARA] markers into review_text",
-)
 @pytest.mark.asyncio
 async def test_f10_literature_review_contains_no_literal_para_markers(monkeypatch) -> None:
     async def _fake_struct(_prompt: str, schema: Any, **_kw: Any):

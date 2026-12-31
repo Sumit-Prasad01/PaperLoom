@@ -203,6 +203,24 @@ def build_ris(
     return "\n\n".join(blocks) + ("\n" if blocks else "")
 
 
+def normalize_review_text(text: str) -> str:
+    """Replace any legacy [PARA] markers with standard blank-line paragraph breaks in O(n) time."""
+    raw = str(text or "")
+    if "[PARA]" in raw:
+        parts = raw.split("[PARA]")
+        last_idx = len(parts) - 1
+        trimmed = [
+            part.rstrip(" \t")
+            if idx == 0
+            else part.lstrip(" \t")
+            if idx == last_idx
+            else part.strip(" \t")
+            for idx, part in enumerate(parts)
+        ]
+        raw = "\n\n".join(trimmed)
+    return re.sub(r"\n{3,}", "\n\n", raw).strip()
+
+
 def build_lit_review_markdown(lit: dict[str, Any]) -> str:
     """Render literature review + bibliography as clean Markdown."""
     themes = [t if isinstance(t, str) else t.get("gap", str(t)) for t in (lit.get("themes") or [])]
@@ -219,7 +237,7 @@ def build_lit_review_markdown(lit: dict[str, Any]) -> str:
             lines.append(f"- {t}")
         lines.append("")
     if lit.get("review_text"):
-        lines.extend(["## Synthesis", "", str(lit["review_text"]).strip(), ""])
+        lines.extend(["## Synthesis", "", normalize_review_text(str(lit["review_text"])), ""])
     if lit.get("research_gaps_summary"):
         lines.extend(
             ["## Research Gaps Summary", "", str(lit["research_gaps_summary"]).strip(), ""]
@@ -252,7 +270,7 @@ def build_lit_review_docx(lit: dict[str, Any]) -> bytes:
 
     if lit.get("review_text"):
         doc.add_heading("Synthesis", level=1)
-        for para in str(lit["review_text"]).split("\n\n"):
+        for para in normalize_review_text(str(lit["review_text"])).split("\n\n"):
             cleaned = para.strip()
             if cleaned:
                 doc.add_paragraph(cleaned)
@@ -301,7 +319,7 @@ def build_lit_review_latex(lit: dict[str, Any], bib_stem: str = "references") ->
 
     if lit.get("review_text"):
         lines.append(r"\section{Synthesis}")
-        for para in str(lit["review_text"]).split("\n\n"):
+        for para in normalize_review_text(str(lit["review_text"])).split("\n\n"):
             cleaned = para.strip()
             if cleaned:
                 lines.append(escape_latex(cleaned))

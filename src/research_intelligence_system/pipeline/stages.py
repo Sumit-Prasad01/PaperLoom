@@ -39,6 +39,7 @@ from src.research_intelligence_system.domain.schemas import (
 from src.research_intelligence_system.infra.ollama_client import OllamaClient, ollama_client
 from src.research_intelligence_system.infra.resources import Priority
 from src.research_intelligence_system.rag.verifier import verify_summary
+from src.research_intelligence_system.utils.exporters import normalize_review_text
 from src.research_intelligence_system.utils.logger import get_logger
 from src.research_intelligence_system.utils.text_utils import strip_latex_subscript
 
@@ -1239,7 +1240,7 @@ async def generate_literature_review(
     )
     return {
         "themes": themes_obj.themes,
-        "review_text": rev_obj.review_text,
+        "review_text": normalize_review_text(rev_obj.review_text),
         "research_gaps_summary": rev_obj.research_gaps_summary,
         "future_directions": rev_obj.future_directions,
         "overall_quality": rev_obj.overall_quality,
