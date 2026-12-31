@@ -1,4 +1,4 @@
-"""Centralized Streamlit session_state keys and typed accessors (PDF-only, multi-user)."""
+"""Centralized Streamlit session_state keys and typed accessors (zero src imports)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from typing import Any
 
 import streamlit as st
 
-from src.research_intelligence_system.config.settings import settings
+from frontend.config import DEFAULT_LLM_MODEL
 
 
 class SessionKeys:
@@ -24,11 +24,11 @@ class SessionKeys:
     POLL_ANALYSIS_CHAT_ID = "poll_analysis_chat_id"
     LAST_ANALYSIS_ERROR = "last_analysis_error"
     CHAT_SEARCH = "chat_history_search"
-    EXPORT_ZIP_CACHE = "_export_zip_cache"
+    EXPORT_CACHE = "_export_cache"
 
 
 def init_state(default_llm_id: str | None = None) -> None:
-    resolved_default = default_llm_id or settings.OLLAMA_MODEL
+    resolved_default = default_llm_id or DEFAULT_LLM_MODEL
     defaults: dict[str, Any] = {
         SessionKeys.TOKEN: None,
         SessionKeys.REFRESH_TOKEN: None,
@@ -44,7 +44,7 @@ def init_state(default_llm_id: str | None = None) -> None:
         SessionKeys.POLL_ANALYSIS_CHAT_ID: None,
         SessionKeys.LAST_ANALYSIS_ERROR: "",
         SessionKeys.CHAT_SEARCH: "",
-        SessionKeys.EXPORT_ZIP_CACHE: None,
+        SessionKeys.EXPORT_CACHE: {},
     }
     for key, value in defaults.items():
         st.session_state.setdefault(key, value)
@@ -87,11 +87,9 @@ def clear_auth(expired: bool = False) -> None:
     st.session_state[SessionKeys.POLL_ANALYSIS_CHAT_ID] = None
     st.session_state[SessionKeys.LAST_ANALYSIS_ERROR] = ""
     st.session_state[SessionKeys.CHAT_SEARCH] = ""
-    st.session_state[SessionKeys.EXPORT_ZIP_CACHE] = None
-    # Clear per-chat dynamic UI keys so logout leaves zero residual user data
+    st.session_state[SessionKeys.EXPORT_CACHE] = {}
     st.session_state.pop("sidebar_chat_filter", None)
     prefixes = (
-        "zotero_seeded_",
         "_show_page_",
         "_kg_limit_",
         "bib_seeded_",
@@ -115,7 +113,6 @@ def get_user() -> str:
 
 
 def get_user_scope() -> str:
-    """Stable non-secret user identifier for `@st.cache_data` isolation across accounts."""
     return str(st.session_state.get(SessionKeys.USER_ID) or get_user() or "anon")
 
 
@@ -140,7 +137,7 @@ def set_chats_loaded(loaded: bool) -> None:
 
 
 def get_llm_id(fallback: str | None = None) -> str:
-    return str(st.session_state.get(SessionKeys.LLM_ID) or fallback or settings.OLLAMA_MODEL)
+    return str(st.session_state.get(SessionKeys.LLM_ID) or fallback or DEFAULT_LLM_MODEL)
 
 
 def set_llm_id(llm_id: str) -> None:
@@ -153,7 +150,7 @@ def get_analysis_cache() -> dict[str, dict[str, Any]]:
 
 def invalidate_chat_analysis(cid: str) -> None:
     get_analysis_cache().pop(cid, None)
-    st.session_state[SessionKeys.EXPORT_ZIP_CACHE] = None
+    st.session_state[SessionKeys.EXPORT_CACHE] = {}
 
 
 def get_poll_ingest_chat_id() -> str | None:
@@ -180,7 +177,7 @@ def set_last_analysis_error(err: str) -> None:
     st.session_state[SessionKeys.LAST_ANALYSIS_ERROR] = err or ""
 
 
-def filter_chat_messages(messages: list, query: str) -> list:
+def filter_chat_messages(messages: list[dict[str, Any]], query: str) -> list[dict[str, Any]]:
     q = (query or "").strip().lower()
     if not q:
         return list(messages)

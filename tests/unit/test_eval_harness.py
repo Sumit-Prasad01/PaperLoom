@@ -1,4 +1,4 @@
-"""Unit tests for the AMARIS evaluation harness (all 6 suites in deterministic fake mode)."""
+"""Unit tests for the PaperLoom evaluation harness (all 6 suites in deterministic fake mode)."""
 
 from __future__ import annotations
 

@@ -27,16 +27,16 @@ from frontend.api_client import (  # noqa: E402
     refresh_access_token,
 )
 from frontend.auth_ui import render_login_page  # noqa: E402
+from frontend.config import BACKEND_ORIGIN_URL, DEFAULT_LLM_OPTIONS  # noqa: E402
 from frontend.export_ui import clean_paper_name  # noqa: E402
 from frontend.page_viewer import render_view_page_button  # noqa: E402
 from frontend.sidebar_ui import render_sidebar  # noqa: E402
 from frontend.state import filter_chat_messages  # noqa: E402
 from frontend.styles import GLOBAL_CSS, THINKING_HTML  # noqa: E402
-from src.research_intelligence_system.config.settings import settings  # noqa: E402
-from src.research_intelligence_system.constants import LLM_OPTIONS  # noqa: E402
 
 logger = logging.getLogger(__name__)
-BACKEND = settings.BACKEND_ORIGIN_URL
+BACKEND = BACKEND_ORIGIN_URL
+LLM_OPTIONS = DEFAULT_LLM_OPTIONS
 
 
 def _api(method: str, path: str, show_error: bool = True, **kw: Any):
@@ -379,7 +379,7 @@ def _read_sse_stream(resp: Any, placeholder: Any) -> tuple[str, list[dict[str, A
     full = ""
     sources: list[dict[str, Any]] = []
     final_answer = ""
-    for event_name, data in parse_sse_lines(resp.iter_lines(decode_unicode=True)):
+    for event_name, data in parse_sse_lines(resp.iter_lines()):
         if data == "[DONE]":
             break
         if event_name == "sources":
@@ -416,12 +416,12 @@ def _stream_answer(cid: str, message: str, llm_id: str) -> tuple[str, list[dict[
     try:
 
         def _open_stream():
-            return get_http_session().post(
+            return get_http_session().stream(
+                "POST",
                 f"{BACKEND}/chats/{cid}/stream",
                 headers=auth_headers(),
                 json={"message": message, "llm_id": llm_id},
-                stream=True,
-                timeout=120,
+                timeout=120.0,
             )
 
         with _open_stream() as resp:
@@ -454,17 +454,17 @@ def _render_sources_expander(chat_id: str, sources: list[dict[str, Any]], msg_id
     if not sources:
         return
     with st.expander(f"📚 Sources ({len(sources)})"):
-        for s_idx, src in enumerate(sources, 1):
-            cite_num = src.get("index", s_idx)
-            fname = clean_paper_name(str(src.get("filename") or "Paper"))
-            page_num = src.get("page", 1)
-            snippet = str(src.get("snippet") or "").strip()
-            score = src.get("score")
+        for s_idx, source in enumerate(sources, 1):
+            cite_num = source.get("index", s_idx)
+            fname = clean_paper_name(str(source.get("filename") or "Paper"))
+            page_num = source.get("page", 1)
+            snippet = str(source.get("snippet") or "").strip()
+            score = source.get("score")
             score_txt = f" · score {score:.2f}" if isinstance(score, (int, float)) else ""
             st.markdown(f"**[{cite_num}] {fname}** · p. {page_num}{score_txt}")
             if snippet:
                 st.caption(snippet)
-            paper_id = str(src.get("paper_id") or "")
+            paper_id = str(source.get("paper_id") or "")
             if paper_id and page_num:
                 render_view_page_button(
                     BACKEND,
@@ -507,7 +507,7 @@ def _render_page() -> None:
                         background:linear-gradient(135deg,#6366f1,#a5b4fc,#10b981);
                         -webkit-background-clip:text;-webkit-text-fill-color:transparent;
                         margin-bottom:16px'>
-                Research AI
+                PaperLoom
             </div>
             <div style='color:#8888aa;font-size:1rem;max-width:480px;line-height:1.7;
                         margin-bottom:32px'>
@@ -665,7 +665,7 @@ def _render_page() -> None:
 
 if __name__ == "__main__":
     st.set_page_config(
-        page_title="Research AI",
+        page_title="PaperLoom",
         page_icon="⬡",
         layout="wide",
         initial_sidebar_state="expanded",

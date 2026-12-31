@@ -14,9 +14,9 @@ if str(ROOT) not in sys.path:
 
 
 def main() -> None:
-    from src.research_intelligence_system.config.settings import settings
-    from src.research_intelligence_system.rag.chunking import prepend_contextual_header
-    from src.research_intelligence_system.rag.vector_store import (
+    from src.paperloom.config.settings import settings
+    from src.paperloom.rag.chunking import prepend_contextual_header
+    from src.paperloom.rag.vector_store import (
         OllamaEmbeddings,
         active_collection_name,
         active_embedding_dim,

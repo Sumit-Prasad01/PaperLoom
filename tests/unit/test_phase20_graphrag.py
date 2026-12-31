@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.research_intelligence_system.domain.prompts import PROMPT_VERSIONS
-from src.research_intelligence_system.knowledge_graph.graphrag import (
+from src.paperloom.domain.prompts import PROMPT_VERSIONS
+from src.paperloom.knowledge_graph.graphrag import (
     detect_communities,
     export_chat_triples_for_graphrag,
     format_communities_context,
@@ -15,9 +15,9 @@ from src.research_intelligence_system.knowledge_graph.graphrag import (
     personalized_pagerank_triples,
     summarize_communities,
 )
-from src.research_intelligence_system.rag import qa, retriever
-from src.research_intelligence_system.rag.router import route_query
-from src.research_intelligence_system.rag.vector_store import _chat_filter
+from src.paperloom.rag import qa, retriever
+from src.paperloom.rag.router import route_query
+from src.paperloom.rag.vector_store import _chat_filter
 
 
 def test_query_router_all_four_routes():
@@ -106,7 +106,8 @@ def test_personalized_pagerank_and_louvain_communities():
     assert detect_communities([], min_size=2) == []
 
     class _FakeNeo:
-        def _run(self, _q, **_params):
+        def export_entity_triples(self, _chat_id: str, limit: int = 1000):
+            _ = limit
             return [
                 {
                     "subject": "BERT",
@@ -218,7 +219,7 @@ async def test_qa_routes_and_degrades_gracefully_without_neo4j(monkeypatch):
 
     # Neo4j outage in retriever degrades cleanly to "" (without waiting on Bolt timeout)
     monkeypatch.setattr(
-        "src.research_intelligence_system.knowledge_graph.neo4j_service.Neo4jService",
+        "src.paperloom.knowledge_graph.store.Neo4jService",
         lambda: (_ for _ in ()).throw(RuntimeError("neo4j down")),
     )
     assert retriever._get_graph_context("c1", "What does BERT do?") == ""
@@ -229,7 +230,7 @@ async def _async(val):
 
 
 def test_match_seed_nodes_word_boundary_and_alias():
-    from src.research_intelligence_system.knowledge_graph.graphrag import _match_seed_nodes
+    from src.paperloom.knowledge_graph.graphrag import _match_seed_nodes
 
     nodes = ["BERT", "SciBERT", "RoBERTa", "BioBERT", "ColBERT", "Multi-Head Attention"]
     matched = _match_seed_nodes(nodes, ["BERT"])
@@ -294,7 +295,7 @@ async def test_community_summary_skips_tiny_and_includes_paper_meta():
 
 
 def test_clip_chunk_blocks_and_balance_comparative_chunks():
-    from langchain_core.documents import Document
+    from src.paperloom.domain.text_chunks import Document
 
     blocks = (
         "[1] (a.pdf, p. 1)\nFirst complete chunk text.\n\n"
@@ -320,7 +321,7 @@ def test_clip_chunk_blocks_and_balance_comparative_chunks():
 
 @pytest.mark.asyncio
 async def test_qa_source_graphrag_and_fetch_all_communities(monkeypatch):
-    from langchain_core.documents import Document
+    from src.paperloom.domain.text_chunks import Document
 
     async def _fake_scroll(_cid, limit=6):
         return [
@@ -333,7 +334,7 @@ async def test_qa_source_graphrag_and_fetch_all_communities(monkeypatch):
         ]
 
     monkeypatch.setattr(
-        "src.research_intelligence_system.rag.vector_store.async_scroll_communities",
+        "src.paperloom.rag.vector_store.async_scroll_communities",
         _fake_scroll,
     )
     all_txt = await retriever.retrieve_community_summaries("themes", "c1", fetch_all=True)

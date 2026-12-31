@@ -17,8 +17,8 @@ from frontend.graph_ui import (
     render_gap_evolution_tab,
     render_knowledge_graph_tab,
 )
+from frontend.helpers import clean_paper_title
 from frontend.page_viewer import fetch_figure_png, render_view_page_button
-from src.research_intelligence_system.utils.text_utils import clean_paper_title
 
 
 class SentenceSupportItem(TypedDict, total=False):
@@ -636,4 +636,4 @@ def _render_overview_tab(
                         unsafe_allow_html=True,
                     )
 
-    render_export_button(analysis)
+    render_export_button(analysis, backend_url=backend_url, chat_id=chat_id)

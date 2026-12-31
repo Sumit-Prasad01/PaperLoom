@@ -40,7 +40,7 @@ def download_all(
 
     saved: list[Path] = []
     with httpx.Client(
-        timeout=30.0, follow_redirects=True, headers={"User-Agent": "AMARIS-Eval/1.0"}
+        timeout=30.0, follow_redirects=True, headers={"User-Agent": "PaperLoom-Eval/1.0"}
     ) as client:
         for idx, rec in enumerate(records):
             arxiv_id = str(rec["arxiv_id"]).strip()

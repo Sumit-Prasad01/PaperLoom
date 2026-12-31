@@ -1,4 +1,4 @@
-"""Unit tests for Neo4jService, GraphBuilder, GraphEvolutionTracker, and Streamlit helpers."""
+"""Unit tests for Neo4j store, GraphEvolutionTracker, and Streamlit helpers."""
 
 from __future__ import annotations
 
@@ -7,13 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from frontend import analysis_ui, export_ui, graph_ui, state
+from frontend import analysis_ui, graph_ui, state
 from frontend import app as fe_app
-from src.research_intelligence_system.knowledge_graph.graph_builder import GraphBuilder
-from src.research_intelligence_system.knowledge_graph.graph_evolution_tracker import (
-    GraphEvolutionTracker,
-)
-from src.research_intelligence_system.knowledge_graph.neo4j_service import (
+from src.paperloom.knowledge_graph.graph_evolution_tracker import GraphEvolutionTracker
+from src.paperloom.knowledge_graph.store import (
     Neo4jService,
     sanitize_cypher_relation,
     validate_node_label,
@@ -77,11 +74,13 @@ class _FakeNeo4jDriver:
         return _FakeNeo4jSession(self.log, self.rows)
 
 
-def test_neo4j_allowlists_and_paper_ids_tracking():
+@pytest.mark.asyncio
+async def test_neo4j_allowlists_and_paper_ids_tracking():
     assert sanitize_cypher_relation("achieves") == "ACHIEVES"
     assert sanitize_cypher_relation("DROP; MATCH (n)") == "RELATED_TO"
     assert sanitize_cypher_relation("UNKNOWN_REL") == "RELATED_TO"
     assert validate_node_label("Model") == "Model"
+    assert validate_node_label("Entity") == "Entity"
     with pytest.raises(ValueError):
         validate_node_label("ArbitraryLabel")
 
@@ -101,9 +100,8 @@ def test_neo4j_allowlists_and_paper_ids_tracking():
     assert neo.delete_paper_graph("p1", chat_id="c1") is True
     assert any("paper_ids" in q for q, _ in drv.log)
 
-    builder = GraphBuilder(neo4j=neo)
     drv.log.clear()
-    builder.build_sync(
+    await neo.build_paper_graph(
         "c1",
         "p1",
         "a.pdf",
@@ -134,7 +132,7 @@ def test_neo4j_get_edges_strict_and_depth_clamping():
 
     drv.log.clear()
     neo.get_subgraph("c1", ["BERT"], depth=99)
-    assert any("*1..3" in q for q, _ in drv.log)
+    assert any("*1..3" in q and "ALL(x IN nodes(path)" in q for q, _ in drv.log)
 
 
 def test_evolution_tracker_curve_velocity_and_persistent_gaps():
@@ -209,7 +207,6 @@ def test_evolution_tracker_curve_velocity_and_persistent_gaps():
 
 
 def test_frontend_sse_xss_safety_and_helpers():
-    # C-02: native SSE parser replaces broken sseclient
     events = list(
         fe_app.parse_sse_lines(
             [
@@ -227,24 +224,16 @@ def test_frontend_sse_xss_safety_and_helpers():
     assert events[1][0] == "sources"
     assert events[2] == ("message", "[DONE]")
 
-    # H-20: no sseclient & no unsafe_allow_html on chat/stream messages
     app_src = Path("frontend/app.py").read_text(encoding="utf-8")
     assert "import sseclient" not in app_src
     assert "placeholder.markdown(full, unsafe_allow_html=True)" not in app_src
     assert 'st.markdown(msg["content"], unsafe_allow_html=True)' not in app_src
 
-    # M-19: export ZIP cache key hashes content, not id(analysis)
-    h1 = export_ui._content_hash({"papers": [{"title": "A"}]}, [])
-    h2 = export_ui._content_hash({"papers": [{"title": "B"}]}, [])
-    assert h1 != h2
-
-    # M-19: _safe_dataframe pads short rows & trims extra cells
     df = analysis_ui._safe_dataframe(["A", "B", "C"], [["1"], ["1", "2", "3", "4"]])
     assert list(df.columns) == ["A", "B", "C"]
     assert df.iloc[0].tolist() == ["1", "", ""]
     assert df.iloc[1].tolist() == ["1", "2", "3"]
 
-    # Graph helpers & HTML escaping
     nodes = [
         {"id": "1", "name": "<script>alert(1)</script>", "type": "Model", "paper_id": "p1"},
         {"id": "2", "name": "SciFact", "type": "Dataset", "paper_id": "p1"},
@@ -254,8 +243,7 @@ def test_frontend_sse_xss_safety_and_helpers():
     assert len(kn) == 2 and len(ke) == 1
     assert graph_ui.compute_highlight_set(nodes, edges, "scifact") == {"1", "2"}
 
-    # state.clear_auth clears dynamic per-chat keys
-    state.st.session_state["zotero_seeded_c1"] = [{"title": "x"}]
+    state.st.session_state["bib_seeded_c1"] = [{"title": "x"}]
     state.clear_auth(expired=True)
-    assert "zotero_seeded_c1" not in state.st.session_state
+    assert "bib_seeded_c1" not in state.st.session_state
     assert state.is_session_expired() is True

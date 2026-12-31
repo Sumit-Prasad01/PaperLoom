@@ -30,12 +30,12 @@ from evaluation.metrics import (
     reset_pytorch_peak_vram,
     sample_gpu_vram_mb,
 )
-from src.research_intelligence_system.knowledge_graph.gap_scoring import (
+from src.paperloom.knowledge_graph.gap_scoring import (
     build_adjacency,
     is_domain_compatible,
     score_plausibility,
 )
-from src.research_intelligence_system.utils.logger import get_logger
+from src.paperloom.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
@@ -410,8 +410,8 @@ async def run_gap_eval(
     verifier_check: dict[str, Any] = {"checked": 0, "verified": 0, "rate": None}
 
     if mode == "live" and hits_pool:
-        from src.research_intelligence_system.config.settings import settings
-        from src.research_intelligence_system.rag.verifier import verify_claims
+        from src.paperloom.config.settings import settings
+        from src.paperloom.rag.verifier import verify_claims
 
         sample_hits = hits_pool[:15]
         verified_count = 0

@@ -10,13 +10,12 @@ from docx import Document
 from streamlit.testing.v1 import AppTest
 
 from api import paper_router
-from frontend import export_ui
-from src.research_intelligence_system.domain.prompts import (
+from src.paperloom.domain.prompts import (
     LIT_REVIEW_GENERATE_PROMPT,
     PROMPT_VERSIONS,
 )
-from src.research_intelligence_system.rag import verifier
-from src.research_intelligence_system.utils.exporters import (
+from src.paperloom.rag import verifier
+from src.paperloom.utils.exporters import (
     build_lit_review_docx,
     build_lit_review_latex,
     build_lit_review_markdown,
@@ -106,7 +105,9 @@ def test_f10_prompt_version_and_all_exports_strip_para_markers() -> None:
     assert "[PARA]" not in tex
     assert "Paragraph one.\n\nParagraph two.\n\nParagraph three." in tex
 
-    txt = export_ui._build_lit_review_txt(lit)
+    from src.paperloom.services.export_service import build_lit_review_txt
+
+    txt = build_lit_review_txt(lit)
     assert "[PARA]" not in txt
     assert "Paragraph one.\n\nParagraph two.\n\nParagraph three." in txt
 

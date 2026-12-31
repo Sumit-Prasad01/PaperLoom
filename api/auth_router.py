@@ -4,37 +4,38 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.deps import enforce_rate_limit, get_client_ip, security
+from api.deps import enforce_rate_limit, get_client_ip, get_current_user, security
 from api.schemas import LoginRequest, LogoutRequest, RefreshRequest, RegisterRequest
-from src.research_intelligence_system.config.settings import settings
-from src.research_intelligence_system.constants import (
+from src.paperloom.config.settings import settings
+from src.paperloom.constants import (
     LOGIN_FAIL_LIMIT,
     LOGIN_LOCKOUT_SECONDS,
     REFRESH_TTL,
 )
-from src.research_intelligence_system.database.database import get_db
-from src.research_intelligence_system.services.auth_service import (
+from src.paperloom.database.engine import get_db
+from src.paperloom.services.auth_service import (
     create_session,
     login_user,
     logout_user,
     register_user,
     rotate_refresh_token,
 )
-from src.research_intelligence_system.services.auth_service import remove_session as revoke_session
-from src.research_intelligence_system.services.auth_service import restore_session as load_session
-from src.research_intelligence_system.services.redis_service import (
+from src.paperloom.services.auth_service import remove_session as revoke_session
+from src.paperloom.services.auth_service import restore_session as load_session
+from src.paperloom.services.redis_service import (
     clear_login_failures,
     get_login_failures,
     record_login_failure,
 )
 
 router = APIRouter(prefix="/auth", tags=["auth"])
-_REFRESH_COOKIE = "amaris_refresh"
+_REFRESH_COOKIE = "paperloom_refresh"
 
 
 def _set_refresh_cookie(response: Response, refresh_token: str) -> None:
@@ -169,7 +170,14 @@ async def restore_session_route(session_id: str, request: Request):
 
 
 @router.delete("/session/{session_id}")
-async def remove_session_route(session_id: str, response: Response):
-    await revoke_session(session_id)
+async def remove_session_route(
+    session_id: str,
+    response: Response,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    try:
+        await revoke_session(session_id, expected_user_id=str(user["sub"]))
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
     _clear_refresh_cookie(response)
     return {"message": "Session deleted."}

@@ -158,10 +158,10 @@ async def populate_model_predictions(
     """Populate `model_label` and `model_score` via live verifier + Ollama (never touches `human_label`)."""
     import re
 
-    from src.research_intelligence_system.config.settings import settings
-    from src.research_intelligence_system.domain.prompts import wrap_data
-    from src.research_intelligence_system.infra.ollama_client import ollama_client
-    from src.research_intelligence_system.rag.verifier import verify_claims
+    from src.paperloom.config.settings import settings
+    from src.paperloom.domain.prompts import wrap_data
+    from src.paperloom.infra.ollama_client import ollama_client
+    from src.paperloom.rag.verifier import verify_claims
 
     jsonl_path = sample_prefix.with_suffix(".jsonl")
     rows = _load_labeled_rows(jsonl_path)

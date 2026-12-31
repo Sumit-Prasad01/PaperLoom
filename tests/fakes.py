@@ -377,6 +377,7 @@ class FakeRedis:
 class FakeRedisPipeline:
     def __init__(self, store: FakeRedis) -> None:
         self._store = store
+        self._ops: list[tuple[str, tuple[Any, ...]]] = []
 
     async def __aenter__(self) -> FakeRedisPipeline:
         return self
@@ -385,15 +386,40 @@ class FakeRedisPipeline:
         return None
 
     async def rpush(self, key: str, value: str) -> None:
-        self._store.lists.setdefault(key, []).append(value)
+        self._ops.append(("rpush", (key, value)))
 
     async def ltrim(self, key: str, start: int, end: int) -> None:
-        items = self._store.lists.get(key, [])
-        if start < 0 and end == -1:
-            self._store.lists[key] = items[start:]
+        self._ops.append(("ltrim", (key, start, end)))
 
     async def expire(self, key: str, ttl: int) -> None:
-        self._store.ttls[key] = ttl
+        self._ops.append(("expire", (key, ttl)))
 
-    async def execute(self) -> list[bool]:
-        return [True]
+    async def incr(self, key: str) -> None:
+        self._ops.append(("incr", (key,)))
+
+    async def ttl(self, key: str) -> None:
+        self._ops.append(("ttl", (key,)))
+
+    async def execute(self) -> list[Any]:
+        results: list[Any] = []
+        for op, args in self._ops:
+            if op == "rpush":
+                key, value = args
+                self._store.lists.setdefault(key, []).append(value)
+                results.append(len(self._store.lists[key]))
+            elif op == "ltrim":
+                key, start, end = args
+                items = self._store.lists.get(key, [])
+                if start < 0 and end == -1:
+                    self._store.lists[key] = items[start:]
+                results.append(True)
+            elif op == "expire":
+                key, ttl = args
+                self._store.ttls[key] = ttl
+                results.append(True)
+            elif op == "incr":
+                results.append(await self._store.incr(args[0]))
+            elif op == "ttl":
+                results.append(await self._store.ttl(args[0]))
+        self._ops.clear()
+        return results

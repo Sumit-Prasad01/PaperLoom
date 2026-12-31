@@ -15,8 +15,8 @@ from evaluation.metrics import (
     reset_pytorch_peak_vram,
     sample_gpu_vram_mb,
 )
-from src.research_intelligence_system.config.settings import settings
-from src.research_intelligence_system.domain.schemas import (
+from src.paperloom.config.settings import settings
+from src.paperloom.domain.schemas import (
     ExtractedEntities,
     GapInterpretationOutput,
     KnowledgeTriple,
@@ -24,10 +24,10 @@ from src.research_intelligence_system.domain.schemas import (
     SummaryPatchOutput,
     TripleListOutput,
 )
-from src.research_intelligence_system.infra.ollama_client import ChatMessage, ollama_client
-from src.research_intelligence_system.pipeline import stages
-from src.research_intelligence_system.rag import verifier
-from src.research_intelligence_system.utils.observability import begin_stage_usage, end_stage_usage
+from src.paperloom.infra.ollama_client import ChatMessage, ollama_client
+from src.paperloom.pipeline import stages
+from src.paperloom.rag import verifier
+from src.paperloom.utils.observability import begin_stage_usage, end_stage_usage
 from tests.fakes import FakeCrossEncoder
 
 

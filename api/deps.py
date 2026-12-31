@@ -4,23 +4,23 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from typing import Any
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.research_intelligence_system.config.settings import settings
-from src.research_intelligence_system.database.chat_repository import get_chat
-from src.research_intelligence_system.database.models import Chat
-from src.research_intelligence_system.services.auth_service import decode_token
-from src.research_intelligence_system.services.redis_service import check_rate_limit
-from src.research_intelligence_system.utils.observability import chat_id_var, user_id_var
+from src.paperloom.config.settings import settings
+from src.paperloom.database.models import Chat
+from src.paperloom.database.repos.workspaces import get_chat
+from src.paperloom.services.auth_service import decode_token
+from src.paperloom.services.redis_service import check_rate_limit
+from src.paperloom.utils.observability import chat_id_var, user_id_var
 
 security = HTTPBearer()
 
 
 def get_client_ip(request: Request) -> str:
-    """Only trust `X-Forwarded-For` when the immediate peer is in `TRUSTED_PROXIES` (H-07)."""
     peer = request.client.host if request.client else "unknown"
     trusted = settings.trusted_proxy_set
     if trusted and peer in trusted:
@@ -54,7 +54,7 @@ async def enforce_rate_limit(
 
 async def get_current_user(
     creds: HTTPAuthorizationCredentials = Depends(security),
-) -> dict:
+) -> dict[str, Any]:
     try:
         payload = await decode_token(creds.credentials)
     except ValueError as exc:
@@ -67,9 +67,8 @@ async def get_current_user(
 async def get_owned_chat(
     db: AsyncSession,
     chat_id: uuid.UUID | str,
-    user: dict,
+    user: dict[str, Any],
 ) -> Chat:
-    """Shared chat ownership check across routers (fixes L-05 duplication)."""
     cid = str(chat_id)
     chat_id_var.set(cid)
     chat = await get_chat(db, cid, str(user["sub"]))

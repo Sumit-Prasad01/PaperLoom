@@ -179,7 +179,7 @@ def analyze_report(report: dict[str, Any], *, max_examples: int = 3) -> dict[str
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Analyze AMARIS evaluation run failures.")
+    parser = argparse.ArgumentParser(description="Analyze PaperLoom evaluation run failures.")
     parser.add_argument("run_json", type=Path, help="Path to evaluation/results/*.json")
     parser.add_argument("--max-examples", type=int, default=3)
     parser.add_argument("--out", type=Path, default=None)

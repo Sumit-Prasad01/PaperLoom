@@ -3,26 +3,27 @@
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from evaluation.datasets import load_jsonl
-from src.research_intelligence_system.database import paper_repository
-from src.research_intelligence_system.domain.schemas import (
+from src.paperloom.database.repos import triples as triple_repo
+from src.paperloom.domain.schemas import (
     RELATION_ALIASES,
     VALID_RELATIONS,
     KnowledgeTriple,
 )
-from src.research_intelligence_system.knowledge_graph.canonicalize import (
+from src.paperloom.knowledge_graph.canonicalize import (
     canonicalize_entities,
     canonicalize_triples,
     evaluate_alias_pairs,
     normalize_entity_key,
     parse_achieves_object,
 )
-from src.research_intelligence_system.knowledge_graph.neo4j_service import Neo4jService
-from src.research_intelligence_system.pipeline import stages
+from src.paperloom.knowledge_graph.store import Neo4jService
+from src.paperloom.pipeline import stages
 
 
 def test_aliases_gold_meets_precision_target() -> None:
@@ -161,18 +162,16 @@ def test_neo4j_typed_triple_merge_and_structured_achieves() -> None:
         alias_lookup=lookup,
     )
     assert len(queries) == 2
-    assert "MERGE (s:Model" in queries[0][0]
+    assert "UNWIND" in queries[0][0] and ":Model" in queries[0][0]
     assert "EVALUATED_ON" in queries[1][0]
-    assert queries[1][1]["metric"] == "BLEU"
-    assert queries[1][1]["score"] == 28.4
-    assert queries[1][1]["dataset"] == "WMT14"
+    ach = queries[1][1]["rows"][0]["achieves"]
+    assert ach["metric"] == "BLEU"
+    assert ach["score"] == 28.4
+    assert ach["dataset"] == "WMT14"
 
 
 @pytest.mark.asyncio
 async def test_save_and_get_entity_aliases_repository() -> None:
-    added: list[Any] = []
-    committed = False
-
     class _FakeResult:
         def __init__(self, row: Any = None, rows: list[Any] | None = None) -> None:
             self._row = row
@@ -187,12 +186,13 @@ async def test_save_and_get_entity_aliases_repository() -> None:
         def all(self) -> list[Any]:
             return self._rows
 
-    class _FakeDB:
-        async def execute(self, _stmt: Any) -> _FakeResult:
-            return _FakeResult(row=None, rows=added)
+    executed: list[Any] = []
+    committed = False
 
-        def add(self, obj: Any) -> None:
-            added.append(obj)
+    class _FakeDB:
+        async def execute(self, stmt: Any) -> _FakeResult:
+            executed.append(stmt)
+            return _FakeResult(row=None, rows=[SimpleNamespace(alias_name="bert")])
 
         async def commit(self) -> None:
             nonlocal committed
@@ -200,7 +200,7 @@ async def test_save_and_get_entity_aliases_repository() -> None:
 
     db = _FakeDB()
     cid = str(uuid.uuid4())
-    n = await paper_repository.save_entity_aliases(
+    n = await triple_repo.save_entity_aliases(
         db,  # type: ignore[arg-type]
         cid,
         [
@@ -220,6 +220,11 @@ async def test_save_and_get_entity_aliases_repository() -> None:
             },
         ],
     )
-    assert n == 1 and committed is True
-    rows = await paper_repository.get_chat_entity_aliases(db, cid)  # type: ignore[arg-type]
+    assert n == 1 and committed is True and len(executed) == 1
+    assert "ON CONFLICT" in str(
+        executed[0].compile(
+            dialect=__import__("sqlalchemy.dialects.postgresql", fromlist=["dialect"]).dialect()
+        )
+    )
+    rows = await triple_repo.get_chat_entity_aliases(db, cid)  # type: ignore[arg-type]
     assert len(rows) == 1 and rows[0].alias_name == "bert"

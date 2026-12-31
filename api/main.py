@@ -1,8 +1,9 @@
-"""FastAPI application entrypoint with clean Alembic-managed startup and graceful shutdown."""
+"""PaperLoom FastAPI entrypoint: unified lifespan with Postgres SKIP LOCKED job runner."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import re
 import sys
@@ -17,20 +18,16 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 
 from api.router import router
-from src.research_intelligence_system.config.settings import (
-    settings,
-    validate_startup_security,
-)
-from src.research_intelligence_system.database.database import dispose_engine
-from src.research_intelligence_system.infra.ollama_client import ollama_client
-from src.research_intelligence_system.knowledge_graph.graph_evolution_tracker import (
-    close_evolution_pool,
-)
-from src.research_intelligence_system.knowledge_graph.neo4j_service import close_neo4j_driver
-from src.research_intelligence_system.rag.vector_store import close_qdrant_client
-from src.research_intelligence_system.services.redis_service import close_redis, get_redis
-from src.research_intelligence_system.utils.logger import configure_logging, get_logger
-from src.research_intelligence_system.utils.observability import (
+from src.paperloom.config.settings import settings, validate_startup_security
+from src.paperloom.database.engine import dispose_engine
+from src.paperloom.infra.executors import shutdown_executors
+from src.paperloom.infra.ollama_client import ollama_client
+from src.paperloom.knowledge_graph.store import close_neo4j_driver, ensure_neo4j_schema
+from src.paperloom.pipeline.job_runner import run_job_loop
+from src.paperloom.rag.vector_store import close_qdrant_client
+from src.paperloom.services.redis_service import close_redis, get_redis
+from src.paperloom.utils.logger import configure_logging, get_logger
+from src.paperloom.utils.observability import (
     chat_id_var,
     paper_id_var,
     request_id_var,
@@ -46,22 +43,48 @@ _SESSION_PATH_RE = re.compile(r"(/auth/session/)[^/]+")
 async def lifespan(app: FastAPI):
     configure_logging()
     validate_startup_security(settings)
-    logger.info("Starting up AMARIS API …")
+    logger.info("Starting up PaperLoom API …")
     await get_redis()
-    if os.getenv("AMARIS_API_PREWARM_OLLAMA") == "1" and os.getenv("AMARIS_DISABLE_PREWARM") != "1":
-        task = asyncio.create_task(ollama_client.check_health(timeout_s=5.0))
-        task.add_done_callback(
+
+    if os.getenv("PAPERLOOM_DISABLE_JOB_RUNNER") != "1":
+        try:
+            await asyncio.to_thread(ensure_neo4j_schema)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[STARTUP] Neo4j schema init skipped: {exc}")
+
+    if (
+        os.getenv("PAPERLOOM_API_PREWARM_OLLAMA") == "1"
+        and os.getenv("PAPERLOOM_DISABLE_PREWARM") != "1"
+    ):
+        prewarm = asyncio.create_task(ollama_client.check_health(timeout_s=5.0))
+        prewarm.add_done_callback(
             lambda t: logger.debug(f"[PREWARM] done err={t.exception()}") if t.exception() else None
         )
-    logger.info("AMARIS API ready.")
-    yield
-    logger.info("Shutting down AMARIS API …")
-    await ollama_client.aclose()
-    await close_redis()
-    await dispose_engine()
-    close_qdrant_client()
-    close_neo4j_driver()
-    close_evolution_pool()
+
+    stop_event = asyncio.Event()
+    runner_task: asyncio.Task[None] | None = None
+    if os.getenv("PAPERLOOM_DISABLE_JOB_RUNNER") != "1":
+        runner_task = asyncio.create_task(run_job_loop(stop_event), name="paperloom-job-runner")
+
+    logger.info("PaperLoom API ready.")
+    try:
+        yield
+    finally:
+        logger.info("Shutting down PaperLoom API …")
+        stop_event.set()
+        if runner_task is not None:
+            with contextlib.suppress(TimeoutError, asyncio.CancelledError):
+                await asyncio.wait_for(runner_task, timeout=10.0)
+            if not runner_task.done():
+                runner_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await runner_task
+        await ollama_client.aclose()
+        await close_redis()
+        await dispose_engine()
+        close_qdrant_client()
+        close_neo4j_driver()
+        shutdown_executors()
 
 
 def create_app() -> FastAPI:
@@ -69,8 +92,8 @@ def create_app() -> FastAPI:
         validate_startup_security(settings)
 
     app = FastAPI(
-        title="Research Intelligence API",
-        version="4.0.0",
+        title="PaperLoom API",
+        version="4.1.0",
         lifespan=lifespan,
         docs_url=None if settings.is_production else "/docs",
         redoc_url=None if settings.is_production else "/redoc",
@@ -82,8 +105,8 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=[settings.FRONTEND_ORIGIN_URL],
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
     )
 
     @app.middleware("http")
@@ -119,8 +142,7 @@ def create_app() -> FastAPI:
     async def _err(request: Request, exc: Exception):
         safe_path = _SESSION_PATH_RE.sub(r"\1[redacted]", request.url.path)
         logger.exception(f"Unhandled: {safe_path}")
-        detail = "Internal server error." if settings.is_production else str(exc)
-        return JSONResponse(status_code=500, content={"detail": detail})
+        return JSONResponse(status_code=500, content={"detail": "Internal server error."})
 
     app.include_router(router)
     return app

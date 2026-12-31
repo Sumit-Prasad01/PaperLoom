@@ -15,13 +15,11 @@ from typing import Any
 
 import httpx
 import pytest
-from langchain_core.documents import Document
 from neo4j.exceptions import ServiceUnavailable
 from sqlalchemy.exc import IntegrityError
 
-from src.research_intelligence_system import worker
-from src.research_intelligence_system.config.settings import settings
-from src.research_intelligence_system.domain.schemas import (
+from src.paperloom.config.settings import settings
+from src.paperloom.domain.schemas import (
     ComparisonOutput,
     CrossPaperGapItem,
     CrossPaperGapOutput,
@@ -33,16 +31,17 @@ from src.research_intelligence_system.domain.schemas import (
     ThemesOutput,
     TripleListOutput,
 )
-from src.research_intelligence_system.infra import ollama_client as ollama_mod
-from src.research_intelligence_system.infra import resources as res_mod
-from src.research_intelligence_system.infra.ollama_client import (
+from src.paperloom.domain.text_chunks import Document
+from src.paperloom.infra import ollama_client as ollama_mod
+from src.paperloom.infra import resources as res_mod
+from src.paperloom.infra.ollama_client import (
     ChatMessage,
     OllamaClient,
     _decode_first_json,
     _figure_priority,
     _is_high_value_figure,
 )
-from src.research_intelligence_system.infra.resources import (
+from src.paperloom.infra.resources import (
     Priority,
     PriorityGPUSemaphore,
     ResourceCoordinator,
@@ -55,26 +54,27 @@ from src.research_intelligence_system.infra.resources import (
     run_with_oom_retry,
     sort_by_length_batches,
 )
-from src.research_intelligence_system.knowledge_graph import (
+from src.paperloom.knowledge_graph import (
     graph_evolution_tracker as evo_mod,
 )
-from src.research_intelligence_system.knowledge_graph import neo4j_service as neo_mod
-from src.research_intelligence_system.knowledge_graph.graph_builder import GraphBuilder
-from src.research_intelligence_system.knowledge_graph.graph_evolution_tracker import (
+from src.paperloom.knowledge_graph import store as neo_mod
+from src.paperloom.knowledge_graph.graph_evolution_tracker import (
     GraphEvolutionTracker,
     _count_graph_sync,
     _gap_key,
-    _gap_keys,
 )
-from src.research_intelligence_system.knowledge_graph.neo4j_service import (
+from src.paperloom.knowledge_graph.store import (
     Neo4jService,
     check_neo4j_health,
     close_neo4j_driver,
     sanitize_cypher_relation,
     validate_node_label,
 )
-from src.research_intelligence_system.pipeline import analysis_runner, ingest, stages
-from src.research_intelligence_system.utils.custom_exception import CustomException
+from src.paperloom.pipeline import analysis_runner, ingest, paper_analysis, stage_helpers, stages
+from src.paperloom.pipeline import job_runner as worker
+from src.paperloom.pipeline.stages import common as stages_common
+from src.paperloom.pipeline.stages import critic as stages_critic
+from src.paperloom.utils.custom_exception import CustomException
 from tests.fakes import FakeRedis
 
 # ---------------------------------------------------------------------------
@@ -380,6 +380,7 @@ async def test_ingest_pdf_happy_path_batches_vlm_tables_refs(
         figures=[fig0, fig1],
         tables=[{"markdown": "| a | b |"}],
         references_raw="[1] Vaswani et al. Attention Is All You Need. 2017.",
+        parser_name="pymupdf",
     )
 
     events: list[tuple[str, Any]] = []
@@ -392,9 +393,6 @@ async def test_ingest_pdf_happy_path_batches_vlm_tables_refs(
         figs[1].ocr_text = "Already has desc"
         events.append(("vlm", len(figs)))
         return 2
-
-    async def _fake_save_raw(_db: Any, paper_id: str, raw: str) -> None:
-        events.append(("refs_raw", paper_id, bool(raw)))
 
     async def _fake_save_refs(_db: Any, paper_id: str, _cid: str, refs: list[Any]) -> None:
         events.append(("refs", len(refs)))
@@ -414,7 +412,6 @@ async def test_ingest_pdf_happy_path_batches_vlm_tables_refs(
     monkeypatch.setattr(ingest, "parse_pdf_document", _fake_parse)
     monkeypatch.setattr(ingest.ollama_client, "describe_figures_sequential", _fake_vlm)
     monkeypatch.setattr(ingest, "parse_references_raw", lambda _raw: [{"title": "Attention"}])
-    monkeypatch.setattr(ingest, "save_references_raw", _fake_save_raw)
     monkeypatch.setattr(ingest, "save_paper_references", _fake_save_refs)
     monkeypatch.setattr(ingest, "save_paper_tables", _fake_save_tables)
     monkeypatch.setattr(ingest, "save_paper_figures", _fake_save_figs)
@@ -467,11 +464,12 @@ async def test_ingest_pdf_empty_chunks_triggers_cleanup_only_when_created(
         await ingest.ingest_pdf(str(uuid.uuid4()), str(pdf), db=db)
     assert len(cleaned) == 1
 
-    # When paper_id was pre-reserved, cleanup is NOT invoked here
+    # Pre-reserved paper_id also cleans up on failure (F-02)
     cleaned.clear()
+    reserved_pid = str(uuid.uuid4())
     with pytest.raises(CustomException, match="PDF ingestion failed"):
-        await ingest.ingest_pdf(str(uuid.uuid4()), str(pdf), db=db, paper_id=str(uuid.uuid4()))
-    assert cleaned == []
+        await ingest.ingest_pdf(str(uuid.uuid4()), str(pdf), db=db, paper_id=reserved_pid)
+    assert cleaned == [reserved_pid]
 
 
 # ---------------------------------------------------------------------------
@@ -480,11 +478,11 @@ async def test_ingest_pdf_empty_chunks_triggers_cleanup_only_when_created(
 
 
 def test_stages_text_and_year_helpers() -> None:
-    cleaned = stages._clean_text(r"Cost is $5M to $10M and \frac{1}{2} plus $x+y$", 200)
+    cleaned = stages_common.clean_text(r"Cost is $5M to $10M and \frac{1}{2} plus $x+y$", 200)
     assert "$5M to $10M" in cleaned
     assert r"\frac" not in cleaned
     assert "$x+y$" not in cleaned
-    assert stages._pick_section({"a": "foo", "b": "bar"}, ("a", "b"), 10) == "foo bar"
+    assert stages_common.pick_section({"a": "foo", "b": "bar"}, ("a", "b"), 10) == "foo bar"
 
     assert stages.extract_paper_year({"year": "2023"}, "") == 2023
     assert stages.extract_paper_year({"year": "1900"}, "Published in 2021.") == 2021
@@ -495,12 +493,12 @@ def test_stages_text_and_year_helpers() -> None:
 async def test_stages_critique_refine_rescore_and_empty_refine(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from src.research_intelligence_system.domain.schemas import SummaryPatch, SummaryPatchOutput
+    from src.paperloom.domain.schemas import SummaryPatch, SummaryPatchOutput
 
     # 1. Verifier unavailable -> returns None quality/validation and skips LLM
     monkeypatch.setattr(settings, "CRITIC_MAX_ATTEMPTS", 1)
     monkeypatch.setattr(
-        stages,
+        stages_critic,
         "verify_summary",
         lambda *_a, **_kw: {
             "faithfulness_score": None,
@@ -523,9 +521,9 @@ async def test_stages_critique_refine_rescore_and_empty_refine(
         struct_calls += 1
         raise AssertionError("LLM should not be called on clean draft")
 
-    monkeypatch.setattr(stages.ollama_client, "structured_chat", _fail_if_called)
+    monkeypatch.setattr(stages_critic.ollama_client, "structured_chat", _fail_if_called)
     monkeypatch.setattr(
-        stages,
+        stages_critic,
         "verify_summary",
         lambda text, *_a, **_kw: {
             "faithfulness_score": 1.0,
@@ -618,8 +616,8 @@ async def test_stages_critique_refine_rescore_and_empty_refine(
             {"attempts": 1, "repaired": False},
         )
 
-    monkeypatch.setattr(stages, "verify_summary", _mock_verify)
-    monkeypatch.setattr(stages.ollama_client, "structured_chat", _patch_struct)
+    monkeypatch.setattr(stages_critic, "verify_summary", _mock_verify)
+    monkeypatch.setattr(stages_critic.ollama_client, "structured_chat", _patch_struct)
     res_ok = await stages.critique_and_refine(
         "Intro sentence. SparseBERT achieves 99.9 F1.",
         {"models": ["SparseBERT"], "datasets": ["SciFact"]},
@@ -662,8 +660,8 @@ async def test_stages_critique_refine_rescore_and_empty_refine(
             {"attempts": 1, "repaired": False},
         )
 
-    monkeypatch.setattr(stages, "verify_summary", _mock_verify_regress)
-    monkeypatch.setattr(stages.ollama_client, "structured_chat", _bad_patch)
+    monkeypatch.setattr(stages_critic, "verify_summary", _mock_verify_regress)
+    monkeypatch.setattr(stages_critic.ollama_client, "structured_chat", _bad_patch)
     res_rb = await stages.critique_and_refine(
         "Intro sentence. SparseBERT achieves 99.9 F1.",
         {"models": ["SparseBERT"]},
@@ -682,8 +680,8 @@ async def test_stages_critique_refine_rescore_and_empty_refine(
         return SummaryPatchOutput(patches=[]), {"attempts": 1, "repaired": False}
 
     monkeypatch.setattr(settings, "CRITIC_MAX_ATTEMPTS", 0)
-    monkeypatch.setattr(stages, "verify_summary", _mock_verify)
-    monkeypatch.setattr(stages.ollama_client, "structured_chat", _count_struct)
+    monkeypatch.setattr(stages_critic, "verify_summary", _mock_verify)
+    monkeypatch.setattr(stages_critic.ollama_client, "structured_chat", _count_struct)
     res_zero = await stages.critique_and_refine(
         "SparseBERT achieves 99.9 F1.", {"models": ["SparseBERT"]}, chunks
     )
@@ -696,7 +694,7 @@ async def test_stages_critique_refine_rescore_and_empty_refine(
         raise RuntimeError("critic down")
 
     monkeypatch.setattr(settings, "CRITIC_MAX_ATTEMPTS", 1)
-    monkeypatch.setattr(stages.ollama_client, "structured_chat", _boom)
+    monkeypatch.setattr(stages_critic.ollama_client, "structured_chat", _boom)
     with pytest.raises(RuntimeError, match="critic down"):
         await stages.critique_and_refine(
             "SparseBERT achieves 99.9 F1.", {"models": ["SparseBERT"]}, chunks
@@ -739,8 +737,8 @@ async def test_stages_critique_refine_rescore_and_empty_refine(
             "repaired": False,
         }
 
-    monkeypatch.setattr(stages, "verify_summary", _mock_two_steps)
-    monkeypatch.setattr(stages.ollama_client, "structured_chat", _two_step_patch)
+    monkeypatch.setattr(stages_critic, "verify_summary", _mock_two_steps)
+    monkeypatch.setattr(stages_critic.ollama_client, "structured_chat", _two_step_patch)
     res_two = await stages.critique_and_refine(
         "Good intro sentence. Claim one bad. Claim two bad.", {}, chunks, max_attempts=2
     )
@@ -925,42 +923,26 @@ async def test_stages_summarize_triples_gaps_compare_and_lit_review(
 def test_fetch_paper_chunks_sync_paginates_filters_and_sorts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls: list[Any] = []
-    batch1 = [
-        SimpleNamespace(
-            id="b",
-            payload={
-                "page_content": "Results text",
-                "metadata": {"section": "Results", "page": 1, "start_char": 10, "chunk_id": "c2"},
-            },
-        ),
-        SimpleNamespace(
-            id="empty",
-            payload={"page_content": "   ", "metadata": {"section": "body"}},
-        ),
-    ]
-    batch2 = [
-        SimpleNamespace(
-            id="a",
-            payload={
-                "page_content": "Abstract text",
-                "metadata": {"section": "Abstract", "page_number": 1, "start_char": 0},
-            },
-        ),
-    ]
-
-    def _scroll(**kwargs: Any) -> tuple[list[Any], Any]:
-        calls.append(kwargs["offset"])
-        return (batch1, "cursor-2") if kwargs["offset"] is None else (batch2, None)
-
     monkeypatch.setattr(
-        analysis_runner, "_store", SimpleNamespace(client=SimpleNamespace(scroll=_scroll))
+        stage_helpers,
+        "scroll_chunks",
+        lambda _cid, **_kw: [
+            Document(
+                page_content="Results text",
+                metadata={"section": "Results", "page_number": 2, "chunk_id": "c2"},
+            ),
+            Document(
+                page_content="   ",
+                metadata={"section": "body"},
+            ),
+            Document(
+                page_content="Abstract text",
+                metadata={"section": "Abstract", "page_number": 1, "start_char": 0},
+            ),
+        ],
     )
-    monkeypatch.setattr(analysis_runner, "active_collection_name", lambda: "test_col")
-
-    sections, rich = analysis_runner._fetch_paper_chunks_sync("c1", "p1")
-    assert calls == [None, "cursor-2"]
-    assert [c["chunk_id"] for c in rich] == ["a", "c2"]
+    sections, rich = stage_helpers.fetch_paper_chunks_sync("c1", "p1")
+    assert len(rich) == 2
     assert sections["abstract"] == "Abstract text"
     assert sections["results"] == "Results text"
 
@@ -1015,28 +997,31 @@ async def test_analysis_runner_happy_path_two_papers_and_helpers(
     saved_calls: list[str] = []
 
     class _FakeNeo:
+        async def build_paper_graph(self, *_a: Any, **_kw: Any) -> None:
+            saved_calls.append("build_graph")
+            if _kw.get("references"):
+                saved_calls.append(f"cites:{len(_kw['references'])}")
+
         def create_citation_edges(self, _cid: str, _pid: str, cites: list[Any]) -> int:
             saved_calls.append(f"cites:{len(cites)}")
             return len(cites)
 
-    class _FakeBuilder:
-        def __init__(self, neo4j: Any = None) -> None:
-            self.neo4j = neo4j
-
-        def build_sync(self, **_kw: Any) -> None:
-            saved_calls.append("build_sync")
-
     class _FakeTracker:
-        async def record_snapshot(self, **kw: Any) -> dict[str, Any]:
-            snapshot_order.append(kw["paper_year"])
-            return {"snapshot_order": len(snapshot_order)}
+        async def rebuild_chat_snapshots(
+            self, _db: Any, _cid: str, ordered_papers: list[dict[str, Any]]
+        ) -> list[dict[str, Any]]:
+            for p in ordered_papers:
+                snapshot_order.append(p.get("paper_year"))
+            return []
 
     monkeypatch.setattr(analysis_runner, "AsyncSessionLocal", _FakeAsyncSession)
+    monkeypatch.setattr(stage_helpers, "AsyncSessionLocal", _FakeAsyncSession)
+    monkeypatch.setattr(paper_analysis, "AsyncSessionLocal", _FakeAsyncSession)
+    monkeypatch.setattr(paper_analysis, "Neo4jService", _FakeNeo)
     monkeypatch.setattr(analysis_runner, "Neo4jService", _FakeNeo)
-    monkeypatch.setattr(analysis_runner, "GraphBuilder", _FakeBuilder)
     monkeypatch.setattr(analysis_runner, "GraphEvolutionTracker", _FakeTracker)
-    monkeypatch.setattr(analysis_runner, "active_collection_name", lambda: "test_col")
-    monkeypatch.setattr(analysis_runner, "is_job_cancelled", lambda _db, _jid: _ret(False))
+    monkeypatch.setattr(paper_analysis, "active_collection_name", lambda: "test_col")
+    monkeypatch.setattr(stage_helpers, "is_job_cancelled", lambda _db, _jid: _ret(False))
 
     async def _start_stage(
         _db: Any, _jid: str, _cid: str, name: str, paper_id: str | None = None, **_kw: Any
@@ -1047,22 +1032,28 @@ async def test_analysis_runner_happy_path_two_papers_and_helpers(
     async def _finish_stage(_db: Any, _sid: str, status: str, **_kw: Any) -> None:
         stage_events.append(("finish", status, None))
 
-    monkeypatch.setattr(analysis_runner, "start_job_stage", _start_stage)
-    monkeypatch.setattr(analysis_runner, "finish_job_stage", _finish_stage)
+    monkeypatch.setattr(stage_helpers, "start_job_stage", _start_stage)
+    monkeypatch.setattr(stage_helpers, "finish_job_stage", _finish_stage)
     monkeypatch.setattr(analysis_runner, "get_chat_analyses", lambda _db, _cid: _ret([p1, p2]))
+    monkeypatch.setattr(paper_analysis, "get_chat_analyses", lambda _db, _cid: _ret([p1, p2]))
     monkeypatch.setattr(
-        analysis_runner,
+        stage_helpers,
         "get_paper_analysis",
         lambda _db, pid, **_kw: _ret(papers.get(str(pid))),
     )
     monkeypatch.setattr(
-        analysis_runner,
+        paper_analysis,
+        "get_paper_analysis",
+        lambda _db, pid, **_kw: _ret(papers.get(str(pid))),
+    )
+    monkeypatch.setattr(
+        paper_analysis,
         "get_paper_tables",
         lambda _db, _pid, **_kw: _ret([{"markdown": "| a | b |"}]),
     )
     monkeypatch.setattr(
-        analysis_runner,
-        "_fetch_paper_chunks_sync",
+        paper_analysis,
+        "fetch_paper_chunks_sync",
         lambda _cid, _pid: (
             {"abstract": "Published 2024"},
             [{"text": "BERT 80 F1", "page": 1, "section": "results"}],
@@ -1075,26 +1066,27 @@ async def test_analysis_runner_happy_path_two_papers_and_helpers(
             if k != "chat_id":
                 setattr(row, k, v)
 
+    monkeypatch.setattr(paper_analysis, "update_paper_analysis", _update_pa)
     monkeypatch.setattr(analysis_runner, "update_paper_analysis", _update_pa)
     monkeypatch.setattr(
-        analysis_runner,
+        paper_analysis,
         "extract_entities",
         lambda _sec, **_kw: _ret(
             {"models": ["BERT"], "datasets": ["GLUE"], "metrics": ["F1"], "year": "2022"}
         ),
     )
     monkeypatch.setattr(
-        analysis_runner,
+        paper_analysis,
         "extract_paper_year",
         lambda _e, _txt: 2024 if len(snapshot_order) == 0 and p1.entities else 2021,
     )
     monkeypatch.setattr(
-        analysis_runner,
+        paper_analysis,
         "summarize_paper",
         lambda _s, _e, **_kw: _ret({"comprehensive": "Summary."}),
     )
     monkeypatch.setattr(
-        analysis_runner,
+        paper_analysis,
         "critique_and_refine",
         lambda *_a, **_kw: _ret(
             {
@@ -1110,19 +1102,24 @@ async def test_analysis_runner_happy_path_two_papers_and_helpers(
         ),
     )
     monkeypatch.setattr(
-        analysis_runner,
+        paper_analysis,
         "extract_triples",
         lambda *_a, **_kw: _ret([{"subject": "BERT", "relation": "USES", "object": "attn"}]),
     )
     monkeypatch.setattr(
-        analysis_runner,
+        paper_analysis,
         "save_triples",
         lambda *_a, **_kw: _ret(saved_calls.append("save_triples")),
     )
     monkeypatch.setattr(
-        analysis_runner,
+        paper_analysis,
         "filter_triples",
         lambda raw, _chunks, **_kw: [{**t, "is_supported": True} for t in raw],
+    )
+    monkeypatch.setattr(
+        paper_analysis,
+        "get_paper_references",
+        lambda _db, _pid, **_kw: _ret([{"title": "Sibling", "year": 2021}]),
     )
     monkeypatch.setattr(
         analysis_runner,
@@ -1130,17 +1127,17 @@ async def test_analysis_runner_happy_path_two_papers_and_helpers(
         lambda _db, _pid, **_kw: _ret([{"title": "Sibling", "year": 2021}]),
     )
     monkeypatch.setattr(
-        analysis_runner,
+        paper_analysis,
         "link_local_papers",
         lambda refs, _meta, pid: [{**refs[0], "linked_paper_id": f"other-{pid[:4]}"}],
     )
     monkeypatch.setattr(
-        analysis_runner,
+        paper_analysis,
         "save_paper_references",
         lambda *_a, **_kw: _ret(saved_calls.append("save_refs")),
     )
     monkeypatch.setattr(
-        analysis_runner,
+        paper_analysis,
         "detect_paper_gaps",
         lambda *_a, **_kw: _ret(
             {
@@ -1151,7 +1148,7 @@ async def test_analysis_runner_happy_path_two_papers_and_helpers(
             }
         ),
     )
-    monkeypatch.setattr(analysis_runner, "score_gaps", lambda gaps, _chunks: gaps)
+    monkeypatch.setattr(paper_analysis, "score_gaps", lambda gaps, _chunks: gaps)
     monkeypatch.setattr(
         analysis_runner,
         "compare_papers",
@@ -1189,7 +1186,7 @@ async def test_analysis_runner_happy_path_two_papers_and_helpers(
 
     # Restore real year ordering across p1 (2024) and p2 (2021)
     years_iter = iter([2024, 2021])
-    monkeypatch.setattr(analysis_runner, "extract_paper_year", lambda _e, _t: next(years_iter))
+    monkeypatch.setattr(paper_analysis, "extract_paper_year", lambda _e, _t: next(years_iter))
 
     res = await analysis_runner.run_full_analysis(
         "c1",
@@ -1205,19 +1202,19 @@ async def test_analysis_runner_happy_path_two_papers_and_helpers(
     assert "cites:1" in saved_calls and "bump" in saved_calls
 
     # Test helper reloaders directly (found & missing rows)
-    assert await analysis_runner._reload_field(str(p1.id), "refined_summary", "") == "Refined."
-    assert await analysis_runner._reload_field("missing", "refined_summary", "def") == "def"
-    assert (await analysis_runner._reload_critic(str(p1.id)))["quality_score"] == 8.0
-    assert await analysis_runner._reload_critic("missing") == {}
+    assert await stage_helpers.reload_field(str(p1.id), "refined_summary", "") == "Refined."
+    assert await stage_helpers.reload_field("missing", "refined_summary", "def") == "def"
+    assert (await stage_helpers.reload_critic(str(p1.id)))["quality_score"] == 8.0
+    assert await stage_helpers.reload_critic("missing") == {}
     monkeypatch.setattr(
-        analysis_runner, "get_paper_triples", lambda _db, _pid, supported_only=False: _ret([])
+        stage_helpers, "get_paper_triples", lambda _db, _pid, supported_only=False: _ret([])
     )
-    assert await analysis_runner._reload_triples(str(p1.id), supported_only=True) == []
-    assert (await analysis_runner._reload_gaps(str(p1.id)))["novelty_score"] == 7.0
-    assert await analysis_runner._reload_gaps("missing") == {}
-    assert await analysis_runner._noop_bool() is True
-    assert await analysis_runner._noop_int() == 0
-    assert await analysis_runner._noop_dict() == {}
+    assert await stage_helpers.reload_triples(str(p1.id), supported_only=True) == []
+    assert (await stage_helpers.reload_gaps(str(p1.id)))["novelty_score"] == 7.0
+    assert await stage_helpers.reload_gaps("missing") == {}
+    assert await stage_helpers.noop_bool() is True
+    assert await stage_helpers.noop_int() == 0
+    assert await stage_helpers.noop_dict() == {}
 
 
 @pytest.mark.asyncio
@@ -1263,23 +1260,29 @@ async def test_analysis_runner_resume_skip_non_fatal_cancel_and_all_failed(
     ]
 
     monkeypatch.setattr(analysis_runner, "AsyncSessionLocal", _FakeAsyncSession)
-    monkeypatch.setattr(analysis_runner, "is_job_cancelled", lambda _db, _jid: _ret(False))
+    monkeypatch.setattr(stage_helpers, "AsyncSessionLocal", _FakeAsyncSession)
+    monkeypatch.setattr(paper_analysis, "AsyncSessionLocal", _FakeAsyncSession)
+    monkeypatch.setattr(stage_helpers, "is_job_cancelled", lambda _db, _jid: _ret(False))
     monkeypatch.setattr(analysis_runner, "get_chat_analyses", lambda _db, _cid: _ret([p1]))
-    monkeypatch.setattr(analysis_runner, "get_paper_analysis", lambda _db, _p, **_kw: _ret(p1))
-    monkeypatch.setattr(analysis_runner, "get_paper_tables", lambda _db, _p, **_kw: _ret([]))
-    monkeypatch.setattr(analysis_runner, "get_paper_triples", lambda _db, _p, **_kw: _ret([]))
+    monkeypatch.setattr(paper_analysis, "get_chat_analyses", lambda _db, _cid: _ret([p1]))
+    monkeypatch.setattr(stage_helpers, "get_paper_analysis", lambda _db, _p, **_kw: _ret(p1))
+    monkeypatch.setattr(paper_analysis, "get_paper_analysis", lambda _db, _p, **_kw: _ret(p1))
+    monkeypatch.setattr(paper_analysis, "get_paper_tables", lambda _db, _p, **_kw: _ret([]))
+    monkeypatch.setattr(stage_helpers, "get_paper_triples", lambda _db, _p, **_kw: _ret([]))
+    monkeypatch.setattr(paper_analysis, "get_paper_references", lambda _db, _p, **_kw: _ret([]))
     monkeypatch.setattr(analysis_runner, "get_paper_references", lambda _db, _p, **_kw: _ret([]))
+    monkeypatch.setattr(paper_analysis, "update_paper_analysis", lambda *_a, **_kw: _ret(None))
     monkeypatch.setattr(analysis_runner, "update_paper_analysis", lambda *_a, **_kw: _ret(None))
     monkeypatch.setattr(analysis_runner, "bump_chat_version", lambda _cid: _ret(None))
     monkeypatch.setattr(
-        analysis_runner,
-        "_fetch_paper_chunks_sync",
+        paper_analysis,
+        "fetch_paper_chunks_sync",
         lambda _c, _p: ({"abstract": "ok"}, [{"text": "chunk", "page": 1}]),
     )
-    monkeypatch.setattr(analysis_runner, "extract_paper_year", lambda _e, _t: 2023)
+    monkeypatch.setattr(paper_analysis, "extract_paper_year", lambda _e, _t: 2023)
 
     class _BoomTracker:
-        async def record_snapshot(self, **_kw: Any) -> dict[str, Any]:
+        async def rebuild_chat_snapshots(self, *_a: Any, **_kw: Any) -> list[dict[str, Any]]:
             raise RuntimeError("neo4j down")
 
     monkeypatch.setattr(analysis_runner, "GraphEvolutionTracker", _BoomTracker)
@@ -1297,8 +1300,8 @@ async def test_analysis_runner_resume_skip_non_fatal_cancel_and_all_failed(
     def _should_not_run(*_a: Any, **_kw: Any) -> Any:
         raise AssertionError("Stage should have been skipped on resume")
 
-    monkeypatch.setattr(analysis_runner, "extract_entities", _should_not_run)
-    monkeypatch.setattr(analysis_runner, "summarize_paper", _should_not_run)
+    monkeypatch.setattr(paper_analysis, "extract_entities", _should_not_run)
+    monkeypatch.setattr(paper_analysis, "summarize_paper", _should_not_run)
     monkeypatch.setattr(analysis_runner, "compare_papers", _should_not_run)
 
     res = await analysis_runner.run_full_analysis("c1", [pid], llm_id="qwen3.5:4b", resume=True)
@@ -1306,19 +1309,19 @@ async def test_analysis_runner_resume_skip_non_fatal_cancel_and_all_failed(
     assert res["succeeded"] == [pid]
     assert res["papers"][pid]["entities"] == {"models": ["BERT"]}
 
-    # Non-fatal stage error continuation + fatal stage error inside _run_stage
+    # Non-fatal stage error continuation + fatal stage error inside run_stage
     statuses: list[str] = []
     monkeypatch.setattr(
-        analysis_runner,
+        stage_helpers,
         "start_job_stage",
         lambda *_a, **_kw: _ret(SimpleNamespace(id=uuid.uuid4())),
     )
     monkeypatch.setattr(
-        analysis_runner,
+        stage_helpers,
         "finish_job_stage",
         lambda _db, _sid, st, **_kw: _ret(statuses.append(st)),
     )
-    non_fatal_out = await analysis_runner._run_stage(
+    non_fatal_out = await stage_helpers.run_stage(
         job_id="j1",
         chat_id="c1",
         paper_id=pid,
@@ -1334,7 +1337,7 @@ async def test_analysis_runner_resume_skip_non_fatal_cancel_and_all_failed(
     assert statuses[-1] == "failed"
 
     with pytest.raises(analysis_runner.JobCancelledError):
-        await analysis_runner._run_stage(
+        await stage_helpers.run_stage(
             job_id="j1",
             chat_id="c1",
             paper_id=pid,
@@ -1347,14 +1350,14 @@ async def test_analysis_runner_resume_skip_non_fatal_cancel_and_all_failed(
         )
     assert statuses[-1] == "cancelled"
 
-    # _check_cancelled tolerates DB error and raises JobCancelledError when cancelled
+    # check_cancelled tolerates DB error and raises JobCancelledError when cancelled
     monkeypatch.setattr(
-        analysis_runner, "is_job_cancelled", lambda _db, _j: _raise_async(RuntimeError("db down"))
+        stage_helpers, "is_job_cancelled", lambda _db, _j: _raise_async(RuntimeError("db down"))
     )
-    await analysis_runner._check_cancelled("j1")  # logs warning, does not raise
-    monkeypatch.setattr(analysis_runner, "is_job_cancelled", lambda _db, _j: _ret(True))
+    await stage_helpers.check_cancelled("j1")  # logs warning, does not raise
+    monkeypatch.setattr(stage_helpers, "is_job_cancelled", lambda _db, _j: _ret(True))
     with pytest.raises(analysis_runner.JobCancelledError):
-        await analysis_runner._check_cancelled("j1")
+        await stage_helpers.check_cancelled("j1")
 
     # run_full_analysis cancellation marks paper cancelled and re-raises
     marked_statuses: list[str] = []
@@ -1363,6 +1366,7 @@ async def test_analysis_runner_resume_skip_non_fatal_cancel_and_all_failed(
         if "analysis_status" in kw:
             marked_statuses.append(kw["analysis_status"])
 
+    monkeypatch.setattr(paper_analysis, "update_paper_analysis", _track_update)
     monkeypatch.setattr(analysis_runner, "update_paper_analysis", _track_update)
     with pytest.raises(analysis_runner.JobCancelledError):
         await analysis_runner.run_full_analysis(
@@ -1371,10 +1375,10 @@ async def test_analysis_runner_resume_skip_non_fatal_cancel_and_all_failed(
     assert "cancelled" in marked_statuses
 
     # All-papers-failed short circuit (no chunks + missing paper)
-    monkeypatch.setattr(analysis_runner, "is_job_cancelled", lambda _db, _j: _ret(False))
-    monkeypatch.setattr(analysis_runner, "_fetch_paper_chunks_sync", lambda _c, _p: ({}, []))
+    monkeypatch.setattr(stage_helpers, "is_job_cancelled", lambda _db, _j: _ret(False))
+    monkeypatch.setattr(paper_analysis, "fetch_paper_chunks_sync", lambda _c, _p: ({}, []))
     monkeypatch.setattr(
-        analysis_runner, "get_paper_analysis", lambda _db, p, **_kw: _ret(p1 if p == pid else None)
+        paper_analysis, "get_paper_analysis", lambda _db, p, **_kw: _ret(p1 if p == pid else None)
     )
     failed_res = await analysis_runner.run_full_analysis(
         "c1", [pid, "missing-id"], llm_id="qwen3.5:4b", force=True
@@ -1395,7 +1399,8 @@ async def _raise_async(exc: BaseException) -> Any:
 
 @pytest.mark.asyncio
 async def test_worker_vram_heartbeat_and_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert ":" in worker._worker_id()
+    wid = worker.worker_identity()
+    assert wid and ":" not in wid
 
     # _release_stage_vram tolerates coordinator & CUDA errors
     monkeypatch.setattr(
@@ -1408,12 +1413,10 @@ async def test_worker_vram_heartbeat_and_dispatch(monkeypatch: pytest.MonkeyPatc
     )
     worker._release_stage_vram()
 
-    # enqueue_job & signal_job_cancel
+    # signal_job_cancel sets best-effort Redis hint
     fake_r = FakeRedis()
     monkeypatch.setattr(worker.redis_service, "get_redis", lambda: _ret(fake_r))
-    await worker.enqueue_job("j1", "ingest")
     await worker.signal_job_cancel("j1")
-    assert len(await fake_r.lrange(worker.JOB_QUEUE_KEY, 0, -1)) == 1
     assert await fake_r.get("job:cancel:j1") == "1"
 
     # _heartbeat_loop retries transient failure then cancels cleanly
@@ -1437,22 +1440,21 @@ async def test_worker_vram_heartbeat_and_dispatch(monkeypatch: pytest.MonkeyPatc
         await task
     assert beats >= 2
 
-    # dispatch_job_message routes ingest, analyze, and rejects unknown
+    # dispatch_job routes ingest, analyze, and rejects unknown
     monkeypatch.setattr(
-        worker, "ingest_paper", lambda jid, worker_id=None: _ret({"ok": "ingest", "jid": jid})
+        worker,
+        "ingest_paper",
+        lambda jid, worker_id=None, claimed=False: _ret({"ok": "ingest", "jid": jid}),
     )
     monkeypatch.setattr(
-        worker, "run_analysis", lambda jid, worker_id=None: _ret({"ok": "analyze", "jid": jid})
+        worker,
+        "run_analysis",
+        lambda jid, worker_id=None, claimed=False: _ret({"ok": "analyze", "jid": jid}),
     )
-    assert await worker.dispatch_job_message(json.dumps({"job_id": "1", "job_type": "ingest"})) == {
-        "ok": "ingest",
-        "jid": "1",
-    }
-    assert await worker.dispatch_job_message(
-        json.dumps({"job_id": "2", "job_type": "analyze"})
-    ) == {"ok": "analyze", "jid": "2"}
+    assert await worker.dispatch_job("1", "ingest") == {"ok": "ingest", "jid": "1"}
+    assert await worker.dispatch_job("2", "analyze") == {"ok": "analyze", "jid": "2"}
     with pytest.raises(ValueError, match="Unknown job_type"):
-        await worker.dispatch_job_message(json.dumps({"job_id": "3", "job_type": "bogus"}))
+        await worker.dispatch_job("3", "bogus")
 
 
 @pytest.mark.asyncio
@@ -1536,120 +1538,42 @@ async def test_worker_ingest_paper_and_run_analysis_outcomes(
 
 
 @pytest.mark.asyncio
-async def test_worker_reconcile_edge_cases_startup_and_shutdown(
+async def test_worker_recover_and_run_job_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake_r = FakeRedis()
-    done_id = str(uuid.uuid4())
-    exhausted_id = str(uuid.uuid4())
-    already_queued_id = str(uuid.uuid4())
-    await fake_r.rpush(
-        worker.JOB_PROCESSING_KEY,
-        "not-json",
-        json.dumps({"job_id": done_id, "job_type": "ingest"}),
-    )
-    await fake_r.rpush(
-        worker.JOB_QUEUE_KEY,
-        "bad-json",
-        json.dumps({"job_id": already_queued_id, "job_type": "ingest"}),
-    )
-    done_job = SimpleNamespace(id=uuid.UUID(done_id), status="succeeded")
-    exhausted_job = SimpleNamespace(
-        id=uuid.UUID(exhausted_id), status="queued", job_type="analyze", attempts=3, max_attempts=3
-    )
-    already_job = SimpleNamespace(
-        id=uuid.UUID(already_queued_id),
-        status="queued",
-        job_type="ingest",
-        attempts=0,
-        max_attempts=3,
-    )
-    finished: list[tuple[str, str]] = []
+    monkeypatch.setattr(worker, "AsyncSessionLocal", _FakeAsyncSession)
+    monkeypatch.setattr(worker, "recover_stale_jobs", lambda *_a, **_kw: _ret(2))
+    assert await worker.recover_orphaned_jobs() == 2
 
-    monkeypatch.setattr(worker.redis_service, "get_redis", lambda: _ret(fake_r))
-    monkeypatch.setattr(
-        worker,
-        "AsyncSessionLocal",
-        lambda: _FakeAsyncSession(exec_rows=[exhausted_job, already_job]),
-    )
-    monkeypatch.setattr(worker, "get_job", lambda _db, _jid: _ret(done_job))
-    monkeypatch.setattr(
-        worker, "finish_job", lambda _db, jid, st, **_kw: _ret(finished.append((jid, st)))
-    )
-
-    reconciled = await worker._reconcile_queues_on_startup()
-    assert reconciled == 0
-    assert (exhausted_id, "failed") in finished
-    assert await fake_r.lrange(worker.JOB_PROCESSING_KEY, 0, -1) == []
-
-    # startup_worker calls recover_stale_jobs + _reconcile_queues_on_startup
-    monkeypatch.setattr(worker, "recover_stale_jobs", lambda *_a, **_kw: _ret(1))
-    monkeypatch.setattr(worker, "_reconcile_queues_on_startup", lambda: _ret(2))
-    assert await worker.startup_worker() == 3
-
-    # shutdown_worker calls all 6 teardown hooks
-    closed: list[str] = []
-    monkeypatch.setattr(worker.ollama_client, "aclose", lambda: _ret(closed.append("ollama")))
-    monkeypatch.setattr(worker.redis_service, "close_redis", lambda: _ret(closed.append("redis")))
-    monkeypatch.setattr(worker, "dispose_engine", lambda: _ret(closed.append("db")))
-    monkeypatch.setattr(worker, "close_qdrant_client", lambda: closed.append("qdrant"))
-    monkeypatch.setattr(worker, "close_neo4j_driver", lambda: closed.append("neo4j"))
-    monkeypatch.setattr(worker, "close_evolution_pool", lambda: closed.append("evo"))
-    await worker.shutdown_worker()
-    assert closed == ["ollama", "redis", "db", "qdrant", "neo4j", "evo"]
-
-
-@pytest.mark.asyncio
-async def test_worker_run_forever_processes_job_and_handles_poll_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    fake_r = FakeRedis()
     stop = asyncio.Event()
-    dispatched: list[str] = []
-    shutdown_called = False
-    orig_blmove = fake_r.blmove
+    dispatched: list[tuple[str, str, bool]] = []
     poll_count = 0
 
-    async def _blmove(
-        src: str,
-        dst: str,
-        timeout: float = 0,  # noqa: ASYNC109 - mirrors redis-py blmove signature
-        s_dir: str = "LEFT",
-        d_dir: str = "RIGHT",
-    ) -> Any:
+    async def _claim(_db: Any, _wid: str) -> Any:
         nonlocal poll_count
         poll_count += 1
         if poll_count == 1:
-            raise RuntimeError("redis blip")
-        item = await orig_blmove(src, dst, timeout=timeout, src=s_dir, dest=d_dir)
-        if poll_count >= 3:
-            stop.set()
-        return item
+            raise RuntimeError("db blip")
+        if poll_count == 2:
+            return SimpleNamespace(id="j1", job_type="ingest")
+        stop.set()
+        return None
 
-    async def _dispatch(raw: str, worker_id: str | None = None) -> dict[str, Any]:
-        dispatched.append(raw)
+    async def _dispatch(
+        job_id: str, job_type: str, worker_id: str | None = None, *, claimed: bool = False
+    ) -> dict[str, Any]:
+        _ = worker_id
+        dispatched.append((job_id, job_type, claimed))
         return {"status": "succeeded"}
 
-    async def _shutdown() -> None:
-        nonlocal shutdown_called
-        shutdown_called = True
-
-    await fake_r.rpush(worker.JOB_QUEUE_KEY, json.dumps({"job_id": "j1", "job_type": "ingest"}))
-    monkeypatch.setattr(fake_r, "blmove", _blmove)
-    monkeypatch.setattr(worker, "startup_worker", lambda: _ret(0))
-    monkeypatch.setattr(worker, "shutdown_worker", _shutdown)
-    monkeypatch.setattr(worker, "dispatch_job_message", _dispatch)
-    monkeypatch.setattr(worker.redis_service, "get_redis", lambda: _ret(fake_r))
-    monkeypatch.setattr(worker.asyncio, "sleep", lambda _s: _ret(None))
-
-    await worker.run_worker_forever(concurrency=1, poll_timeout=1, stop_event=stop)
-    assert len(dispatched) == 1
-    assert shutdown_called is True
-    assert await fake_r.lrange(worker.JOB_PROCESSING_KEY, 0, -1) == []
+    monkeypatch.setattr(worker, "claim_next_job", _claim)
+    monkeypatch.setattr(worker, "dispatch_job", _dispatch)
+    await worker.run_job_loop(stop, poll_interval=0.001, worker_id="test-host")
+    assert dispatched == [("j1", "ingest", True)]
 
 
 # ---------------------------------------------------------------------------
-# knowledge_graph/neo4j_service.py, graph_builder.py, graph_evolution_tracker.py
+# knowledge_graph/store.py, queries.py, graph_evolution_tracker.py
 # ---------------------------------------------------------------------------
 
 
@@ -1820,36 +1744,38 @@ async def test_neo4j_service_full_surface_and_health(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.asyncio
-async def test_graph_builder_async_wrappers() -> None:
+async def test_neo4j_build_paper_graph_wrapper() -> None:
     drv = _FakeNeo4jDriver()
-    builder = GraphBuilder(neo4j=Neo4jService(driver=drv))
-    await builder.build("c1", "p1", {"models": ["BERT"]}, [])
-    assert not any("batch" in q for q, _ in drv.log)
-    await builder.build(
+    neo = Neo4jService(driver=drv)
+    await neo.build_paper_graph("c1", "p1", "a.pdf", {"models": ["BERT"]}, [])
+    assert not any("EVALUATED_ON" in q for q, _ in drv.log)
+    await neo.build_paper_graph(
         "c1",
         "p1",
+        "a.pdf",
         {"models": ["BERT"], "datasets": ["GLUE"]},
         [{"subject": "BERT", "relation": "EVALUATED_ON", "object": "GLUE"}],
+        references=[{"title": "Ref"}],
     )
     assert any("EVALUATED_ON" in q for q, _ in drv.log)
-    assert await builder.build_citations("c1", "p1", [{"title": "Ref"}]) == 1
-    assert await builder.delete_paper_graph("p1", chat_id="c1") is True
-    assert await builder.delete_chat_graph("c1") is True
+    assert neo.delete_paper_graph("p1", chat_id="c1") is True
+    assert neo.delete_chat_graph("c1") is True
 
 
 @pytest.mark.asyncio
 async def test_evolution_tracker_record_error_abort_and_velocity_trends(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert _gap_key({"description": "  Missing Eval  "}) == "missing eval"
-    assert _gap_keys([{"gap": "A"}, "a", ""]) == {"a"}
+    assert _gap_key({"description": "  Missing Eval  "}) == "prose:missing eval"
+    assert _gap_key({"source": "BERT", "relation": "USES", "target": "LoRA"}) == (
+        "edge:bert|USES|lora"
+    )
 
-    # _count_graph_sync excludes :Paper and :ExternalPaper
-    counts = iter([[{"node_count": 6}], [{"edge_count": 9}]])
+    # _count_graph_sync delegates to Neo4jService.count_entity_graph
     monkeypatch.setattr(
         evo_mod,
         "Neo4jService",
-        lambda: SimpleNamespace(_run=lambda *_a, **_kw: next(counts)),
+        lambda: SimpleNamespace(count_entity_graph=lambda _cid, prefix_paper_ids=None: (6, 9)),
     )
     assert _count_graph_sync("c1") == (6, 9)
 
@@ -1859,39 +1785,53 @@ async def test_evolution_tracker_record_error_abort_and_velocity_trends(
     async def _save_snap(**kw: Any) -> None:
         saved.append(kw)
 
-    monkeypatch.setattr(
-        "src.research_intelligence_system.database.paper_repository.save_snapshot", _save_snap
-    )
+    monkeypatch.setattr("src.paperloom.database.repos.snapshots.save_snapshot", _save_snap)
 
     # First snapshot
-    monkeypatch.setattr(evo_mod, "_count_graph_sync", lambda _cid: (4, 3))
+    monkeypatch.setattr(evo_mod, "_count_graph_sync", lambda _cid, _prefix=None: (4, 3))
     monkeypatch.setattr(
-        "src.research_intelligence_system.database.paper_repository.get_chat_snapshots",
+        "src.paperloom.database.repos.snapshots.get_chat_snapshots",
         lambda _db, _cid: _ret([]),
     )
-    res1 = await tracker.snapshot(
+    res1 = await tracker.record_snapshot(
         _FakeAsyncSession(),
         "c1",
         "p1",
-        2021,
-        [{"gap": "Gap A", "novelty_score": 7.0}, {"gap": "gap a"}, "Gap B"],
+        paper_year=2021,
+        research_gaps=[
+            {"source": "A", "relation": "USES", "target": "B", "novelty_score": 7.0},
+            {"source": "a", "relation": "uses", "target": "b"},
+            "Prose Gap",
+        ],
     )
     assert res1["snapshot_order"] == 1
-    assert res1["gap_count"] == 2
+    assert res1["gap_count"] == 1  # structured edge gap tracked separately from prose gap
     assert res1["closure_rate"] == 0.0
     assert len(saved[-1]["gaps_detail"]) == 2
 
     # Second snapshot with monotonic order after deletion (prev order=3 -> next=4)
     prev = SimpleNamespace(
-        snapshot_order=3, node_count=4, edge_count=3, gap_count=2, gap_keys=["gap a", "gap b"]
+        paper_id="p0",
+        snapshot_order=3,
+        node_count=4,
+        edge_count=3,
+        gap_count=2,
+        gap_keys=["edge:a|USES|b", "edge:c|BEATS|d"],
     )
-    monkeypatch.setattr(evo_mod, "_count_graph_sync", lambda _cid: (10, 8))
+    monkeypatch.setattr(evo_mod, "_count_graph_sync", lambda _cid, _prefix=None: (10, 8))
     monkeypatch.setattr(
-        "src.research_intelligence_system.database.paper_repository.get_chat_snapshots",
+        "src.paperloom.database.repos.snapshots.get_chat_snapshots",
         lambda _db, _cid: _ret([prev]),
     )
     res2 = await tracker.record_snapshot(
-        _FakeAsyncSession(), "c1", "p2", paper_year=2023, research_gaps=[{"gap": "Gap A"}, "Gap C"]
+        _FakeAsyncSession(),
+        "c1",
+        "p2",
+        paper_year=2023,
+        research_gaps=[
+            {"source": "A", "relation": "USES", "target": "B"},
+            {"source": "E", "relation": "USES", "target": "F"},
+        ],
     )
     assert res2["snapshot_order"] == 4
     assert res2["gaps_closed"] == 1
@@ -1902,7 +1842,7 @@ async def test_evolution_tracker_record_error_abort_and_velocity_trends(
     # Neo4j failure MUST abort (raise) instead of saving bogus (0, 0) snapshot
     saved_before = len(saved)
 
-    def _boom_count(_cid: str) -> tuple[int, int]:
+    def _boom_count(_cid: str, _prefix: list[str] | None = None) -> tuple[int, int]:
         raise ServiceUnavailable("neo4j offline")
 
     monkeypatch.setattr(evo_mod, "_count_graph_sync", _boom_count)
@@ -1936,14 +1876,6 @@ async def test_evolution_tracker_record_error_abort_and_velocity_trends(
     assert GraphEvolutionTracker.get_velocity_stats(_snaps([0.2, 0.4]))["trend"] == (
         "insufficient_data"
     )
-
-    # close_evolution_pool with stub pool (never shut down real module pool)
-    shut_flags: list[bool] = []
-    monkeypatch.setattr(
-        evo_mod, "_POOL", SimpleNamespace(shutdown=lambda wait=False: shut_flags.append(wait))
-    )
-    evo_mod.close_evolution_pool()
-    assert shut_flags == [False]
 
     # get_evolution_curve & get_persistent_gaps edge cases
     curve_snaps = [

@@ -12,7 +12,7 @@ import streamlit.components.v1 as components
 
 from frontend import state
 from frontend.api_client import get_http_session
-from src.research_intelligence_system.utils.text_utils import clean_paper_title
+from frontend.helpers import clean_paper_title
 
 logger = logging.getLogger(__name__)
 

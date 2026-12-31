@@ -1,4 +1,4 @@
-"""Sidebar navigation & local Ollama model selector (PDF-only, no web toggle, XSS-safe)."""
+"""PaperLoom sidebar navigation & live Ollama model selector (XSS-safe)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from frontend.api_client import invalidate_data_caches
 
 
 def render_sidebar(
-    llm_options: list,
+    llm_options: list[str],
     api_fn,
     on_settings_change=None,
 ) -> str | None:
@@ -22,7 +22,7 @@ def render_sidebar(
             <div style='font-family:monospace;font-size:1.1rem;
                         font-weight:700;letter-spacing:-0.03em;
                         color:#f0f0f8'>
-                ⬡ Research AI
+                ⬡ PaperLoom
             </div>
             <div style='font-size:0.72rem;color:#55556a;
                         letter-spacing:0.06em;text-transform:uppercase;
@@ -41,9 +41,6 @@ def render_sidebar(
             unsafe_allow_html=True,
         )
 
-        _labels = {
-            "qwen3.5:4b": "Qwen 3.5 4B (Local Ollama Multimodal)",
-        }
         cur_cid = state.get_current_chat_id()
         chats = state.get_chats()
         active_chat = chats.get(cur_cid) if cur_cid else None
@@ -60,7 +57,7 @@ def render_sidebar(
             "Model",
             options,
             key=state.SessionKeys.LLM_ID,
-            format_func=lambda mid: _labels.get(mid, mid),
+            format_func=lambda mid: f"{mid} (Local Ollama)",
             label_visibility="collapsed",
             on_change=_persist_settings,
         )

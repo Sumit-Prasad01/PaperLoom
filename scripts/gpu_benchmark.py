@@ -15,9 +15,9 @@ if str(ROOT) not in sys.path:
 
 import torch  # noqa: E402
 
-from src.research_intelligence_system.config.settings import settings  # noqa: E402
-from src.research_intelligence_system.infra.ollama_client import ollama_client  # noqa: E402
-from src.research_intelligence_system.infra.resources import (  # noqa: E402
+from src.paperloom.config.settings import settings  # noqa: E402
+from src.paperloom.infra.ollama_client import ollama_client  # noqa: E402
+from src.paperloom.infra.resources import (  # noqa: E402
     clear_cuda_cache,
     get_gpu_memory_info,
 )
@@ -108,7 +108,7 @@ def _write_report(rows: list[dict[str, Any]], gpu_info: dict[str, Any], device: 
     out_path = ROOT / "docs" / "GPU_BUDGET.md"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     lines = [
-        "# AMARIS GPU VRAM Budget & Measured Benchmarks",
+        "# PaperLoom GPU VRAM Budget & Measured Benchmarks",
         "",
         f"- **Generated:** {datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}",
         f"- **Device:** `{gpu_info.get('device', device)}`",

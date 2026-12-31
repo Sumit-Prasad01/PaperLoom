@@ -7,8 +7,6 @@ import math
 import time
 from typing import Any
 
-from langchain_core.documents import Document
-
 from evaluation.datasets import load_jsonl
 from evaluation.metrics import (
     build_provenance_metadata,
@@ -23,16 +21,17 @@ from evaluation.metrics import (
     reset_pytorch_peak_vram,
     sample_gpu_vram_mb,
 )
-from src.research_intelligence_system.config.settings import settings
-from src.research_intelligence_system.constants import DENSE_FETCH_K, FINAL_TOP_K
-from src.research_intelligence_system.knowledge_graph.graphrag import (
+from src.paperloom.config.settings import settings
+from src.paperloom.constants import DENSE_FETCH_K, FINAL_TOP_K
+from src.paperloom.domain.text_chunks import Document
+from src.paperloom.knowledge_graph.graphrag import (
     detect_communities,
     personalized_pagerank_triples,
 )
-from src.research_intelligence_system.rag.reranker import get_reranker
-from src.research_intelligence_system.rag.retriever import _BM25Index, _rrf_fuse
-from src.research_intelligence_system.rag.router import route_query
-from src.research_intelligence_system.rag.vector_store import (
+from src.paperloom.rag.reranker import get_reranker
+from src.paperloom.rag.retriever import _BM25Index, _rrf_fuse
+from src.paperloom.rag.router import route_query
+from src.paperloom.rag.vector_store import (
     active_embedding_dim,
     active_embedding_model,
 )
@@ -50,7 +49,7 @@ def _get_embedder(mode: str):
     if mode == "fake":
         dim = active_embedding_dim()
         return FakeEmbeddings(dim=dim), f"FakeEmbeddings({dim}d)"
-    from src.research_intelligence_system.rag.vector_store import _store
+    from src.paperloom.rag.vector_store import _store
 
     return _store.embeddings, active_embedding_model()
 

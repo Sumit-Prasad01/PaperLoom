@@ -1,4 +1,4 @@
-"""AMARIS reproducible evaluation harness (retrieval, QA, triples, summarization, cost)."""
+"""PaperLoom reproducible evaluation harness (retrieval, QA, triples, summarization, cost)."""
 
 from evaluation.metrics import (
     mrr,

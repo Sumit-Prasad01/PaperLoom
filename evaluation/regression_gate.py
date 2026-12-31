@@ -152,7 +152,9 @@ async def run_regression_gate(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="AMARIS deterministic fake-mode regression gate.")
+    parser = argparse.ArgumentParser(
+        description="PaperLoom deterministic fake-mode regression gate."
+    )
     parser.add_argument(
         "--simulate-degraded",
         choices=["random_reranker"],

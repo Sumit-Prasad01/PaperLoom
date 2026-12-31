@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import io
-import zipfile
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import plotly.graph_objects as go
 import pytest
-import requests
 
 from frontend import (
     analysis_ui,
@@ -23,8 +22,8 @@ from frontend import (
     state,
 )
 from frontend import app as fe_app
-from src.research_intelligence_system.config.settings import settings
-from src.research_intelligence_system.constants import LLM_OPTIONS
+from src.paperloom.config.settings import settings
+from src.paperloom.constants import LLM_OPTIONS
 
 
 class _RerunSignal(Exception):
@@ -620,7 +619,7 @@ def test_state_accessors_init_and_clear_auth(fake_st: FakeStreamlit) -> None:
     state.set_poll_analysis_chat_id("c1")
     state.set_last_analysis_error("boom")
     state.get_analysis_cache()["c1"] = {"papers": []}
-    fake_st.session_state[state.SessionKeys.EXPORT_ZIP_CACHE] = ("h", b"zip")
+    fake_st.session_state[state.SessionKeys.EXPORT_CACHE] = {"c1:zip": (b"zip", "a.zip")}
 
     assert state.get_current_chat_id() == "c1"
     assert state.get_chats_loaded() is True
@@ -631,10 +630,10 @@ def test_state_accessors_init_and_clear_auth(fake_st: FakeStreamlit) -> None:
 
     state.invalidate_chat_analysis("c1")
     assert "c1" not in state.get_analysis_cache()
-    assert fake_st.session_state[state.SessionKeys.EXPORT_ZIP_CACHE] is None
+    assert fake_st.session_state[state.SessionKeys.EXPORT_CACHE] == {}
 
     # Dynamic per-chat keys must be wiped on clear_auth
-    for k in ("zotero_seeded_c1", "_show_page_s1", "_kg_limit_c1", "bib_seeded_c1"):
+    for k in ("_show_page_s1", "_kg_limit_c1", "bib_seeded_c1"):
         fake_st.session_state[k] = "secret"
     fake_st.session_state["unrelated_key"] = "stay"
 
@@ -649,7 +648,7 @@ def test_state_accessors_init_and_clear_auth(fake_st: FakeStreamlit) -> None:
     assert state.get_poll_ingest_chat_id() is None
     assert state.get_poll_analysis_chat_id() is None
     assert state.get_last_analysis_error() == ""
-    for k in ("zotero_seeded_c1", "_show_page_s1", "_kg_limit_c1", "bib_seeded_c1"):
+    for k in ("_show_page_s1", "_kg_limit_c1", "bib_seeded_c1"):
         assert k not in fake_st.session_state
     assert fake_st.session_state["unrelated_key"] == "stay"
 
@@ -674,7 +673,7 @@ def test_api_client_session_headers_and_notify_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sess = api_client.get_http_session.__wrapped__()
-    assert isinstance(sess, requests.Session)
+    assert isinstance(sess, httpx.Client)
     sess.close()
 
     assert api_client.auth_headers() == {}
@@ -702,22 +701,22 @@ def test_api_client_retries_refresh_and_error_handling(fake_st: FakeStreamlit) -
     get_responses = [_FakeResponse(502), _FakeResponse(503), _FakeResponse(200, {"ok": True})]
     get_calls = 0
 
-    def _get(*_args: Any, **_kw: Any) -> _FakeResponse:
+    def _request_get(_method: str, *_args: Any, **_kw: Any) -> _FakeResponse:
         nonlocal get_calls
         resp = get_responses[get_calls]
         get_calls += 1
         return resp
 
-    sess = SimpleNamespace(get=_get)
+    sess = SimpleNamespace(request=_request_get)
     r = api_client.api_request("http://api", "get", "/ping", session=sess)
     assert r is not None and r.status_code == 200 and get_calls == 3
 
-    # GET retries on ConnectionError and eventually returns None + toast
-    def _fail_get(*_args: Any, **_kw: Any) -> _FakeResponse:
-        raise requests.ConnectionError("down")
+    # GET retries on ConnectError and eventually returns None + toast
+    def _fail_get(_method: str, *_args: Any, **_kw: Any) -> _FakeResponse:
+        raise httpx.ConnectError("down")
 
     r_none = api_client.api_request(
-        "http://api", "get", "/ping", session=SimpleNamespace(get=_fail_get)
+        "http://api", "get", "/ping", session=SimpleNamespace(request=_fail_get)
     )
     assert r_none is None
     assert any("Connection error" in msg for msg, _ in fake_st.toast_calls)
@@ -725,14 +724,14 @@ def test_api_client_retries_refresh_and_error_handling(fake_st: FakeStreamlit) -
     # POST does not retry on 503 and extracts JSON detail on >=500
     post_calls = 0
 
-    def _post_503(*_args: Any, **_kw: Any) -> _FakeResponse:
+    def _post_503(_method: str, *_args: Any, **_kw: Any) -> _FakeResponse:
         nonlocal post_calls
         post_calls += 1
         return _FakeResponse(503, {"detail": "backend overloaded"})
 
     fake_st.toast_calls.clear()
     r_post = api_client.api_request(
-        "http://api", "post", "/do", session=SimpleNamespace(post=_post_503)
+        "http://api", "post", "/do", session=SimpleNamespace(request=_post_503)
     )
     assert r_post is not None and r_post.status_code == 503 and post_calls == 1
     assert fake_st.toast_calls[-1][0] == "backend overloaded"
@@ -743,14 +742,16 @@ def test_api_client_retries_refresh_and_error_handling(fake_st: FakeStreamlit) -
         "http://api",
         "post",
         "/boom",
-        session=SimpleNamespace(post=lambda *_a, **_k: _FakeResponse(500, json_error=True)),
+        session=SimpleNamespace(request=lambda *_a, **_k: _FakeResponse(500, json_error=True)),
     )
     assert "Server error (500) on /boom" in fake_st.toast_calls[-1][0]
 
     # 401 -> refresh succeeds -> retries request with new token
     seen_auth: list[str] = []
 
-    def _get_401_then_200(_url: str, headers: dict[str, str], **_kw: Any) -> _FakeResponse:
+    def _req_401_then_200(
+        _method: str, _url: str, headers: dict[str, str], **_kw: Any
+    ) -> _FakeResponse:
         seen_auth.append(headers.get("Authorization", ""))
         if len(seen_auth) == 1:
             return _FakeResponse(401)
@@ -771,7 +772,7 @@ def test_api_client_retries_refresh_and_error_handling(fake_st: FakeStreamlit) -
         "http://api",
         "get",
         "/secret",
-        session=SimpleNamespace(get=_get_401_then_200, post=_post_refresh),
+        session=SimpleNamespace(request=_req_401_then_200, post=_post_refresh),
     )
     assert r_ref is not None and r_ref.status_code == 200
     assert seen_auth == ["Bearer old-tok", "Bearer new-tok"]
@@ -787,7 +788,10 @@ def test_api_client_retries_refresh_and_error_handling(fake_st: FakeStreamlit) -
         "/auth/login",
         include_auth=False,
         session=SimpleNamespace(
-            post=lambda _u, headers, **_k: (auth_seen.append(headers), _FakeResponse(401))[1]
+            request=lambda _m, _u, headers, **_k: (
+                auth_seen.append(headers),
+                _FakeResponse(401),
+            )[1]
         ),
     )
     assert r_noauth is not None and r_noauth.status_code == 401
@@ -800,7 +804,7 @@ def test_api_client_retries_refresh_and_error_handling(fake_st: FakeStreamlit) -
         "get",
         "/secret",
         session=SimpleNamespace(
-            get=lambda *_a, **_k: _FakeResponse(401),
+            request=lambda *_a, **_k: _FakeResponse(401),
             post=lambda *_a, **_k: _FakeResponse(401),
         ),
     )
@@ -828,10 +832,10 @@ def test_api_client_cached_fetchers_and_invalidate(
         "analysis": _FakeResponse(200, {"papers": []}),
     }
 
-    def _get(url: str, **_kw: Any) -> _FakeResponse:
+    def _request(_method: str, url: str, **_kw: Any) -> _FakeResponse:
         return responses["chats"] if url.endswith("/chats") else responses["analysis"]
 
-    monkeypatch.setattr(api_client, "get_http_session", lambda: SimpleNamespace(get=_get))
+    monkeypatch.setattr(api_client, "get_http_session", lambda: SimpleNamespace(request=_request))
     assert api_client.fetch_chats_cached("http://api", "u1", "tok1") == [{"id": "c1"}]
     assert api_client.fetch_analysis_cached("http://api", "u1", "tok1", "c1") == {"papers": []}
 
@@ -848,7 +852,7 @@ def test_api_client_cached_fetchers_and_invalidate(
         api_client,
         "get_http_session",
         lambda: SimpleNamespace(
-            get=lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("offline"))
+            request=lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("offline"))
         ),
     )
     assert api_client.fetch_chats_cached("http://api", "u1", "tok1") is None
@@ -1134,7 +1138,7 @@ def test_analysis_ui_full_render_and_xss_escaping(
     monkeypatch.setattr(
         analysis_ui,
         "render_export_button",
-        lambda _a: nonlocal_inc(),
+        lambda _a, **_kw: nonlocal_inc(),
     )
 
     def nonlocal_inc() -> None:
@@ -1456,97 +1460,45 @@ def test_graph_ui_render_tabs_and_plotly_charts(
 # ══════════════════════════════════════════════════════════════════════════════
 
 
-def test_export_ui_zip_builders_cache_docx_fallback_and_zotero(
+def test_export_ui_server_backed_buttons_and_bib_import(
     fake_st: FakeStreamlit,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     analysis = _sample_analysis()
-    assert export_ui._xml_escape('a<b>"c"&d') == "a&lt;b&gt;&quot;c&quot;&amp;d"
-    assert export_ui._build_comparison_csv({}) == "No comparison data available."
-    assert "Model,F1" in export_ui._build_comparison_csv(analysis["comparison"])
-    assert "attention" in export_ui._build_summary_txt(analysis["papers"][0]).lower()
-
-    zip_bytes = export_ui.build_export_zip(analysis)
-    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
-        names = set(zf.namelist())
-        assert "manifest.json" in names
-        assert "metadata.json" in names
-        assert "references.bib" in names
-        assert "references.ris" in names
-        assert "comparison.csv" in names
-        assert "literature_review.txt" in names
-        assert "literature_review.md" in names
-        assert "literature_review.tex" in names
-        assert "literature_review.docx" in names
-        assert "knowledge_graph.graphml" in names
-        assert "knowledge_graph.json" in names
-        assert "evolution.csv" in names
-        graphml = zf.read("knowledge_graph.graphml").decode("utf-8")
-        assert "&lt;script&gt;N&lt;/script&gt;" in graphml
-        assert "<script>N</script>" not in graphml
-
-    # DOCX failure inside build_export_zip logs warning and skips .docx file
-    monkeypatch.setattr(
-        export_ui,
-        "build_lit_review_docx",
-        lambda _lit: (_ for _ in ()).throw(RuntimeError("docx unavailable")),
-    )
-    zip_no_docx = export_ui.build_export_zip(analysis)
-    with zipfile.ZipFile(io.BytesIO(zip_no_docx), "r") as zf:
-        assert "literature_review.docx" not in zf.namelist()
-        assert "literature_review.md" in zf.namelist()
-
-    # render_export_button caches ZIP by content hash & imports Zotero .bib and .csv
-    monkeypatch.setattr(export_ui, "build_lit_review_docx", lambda _lit: b"DOCXBYTES")
-    build_count = 0
-    real_build_zip = export_ui.build_export_zip
-
-    def _counting_zip(
-        a: dict[str, Any], extra_bib_entries: list[dict[str, Any]] | None = None
-    ) -> bytes:
-        nonlocal build_count
-        build_count += 1
-        return real_build_zip(a, extra_bib_entries=extra_bib_entries)
-
-    monkeypatch.setattr(export_ui, "build_export_zip", _counting_zip)
     fake_st.session_state["current_chat_id"] = "c1"
 
+    # Without backend_url, prompts to connect instead of building ZIPs locally
     export_ui.render_export_button(analysis)
-    export_ui.render_export_button(analysis)
-    assert build_count == 1
-    assert len(fake_st.download_calls) == 12  # 6 buttons x 2 renders
+    assert any("PaperLoom API" in c for c in fake_st.caption_calls)
 
-    # Changing extra bib entries via Zotero .bib upload invalidates hash
-    bib_content = b"@article{smith2021, title={External Paper}, author={Alice Smith}, year={2021}}"
-    fake_st.inputs["bib_up_c1"] = _FakeUploadFile("refs.bib", bib_content)
-    export_ui.render_export_button(analysis)
-    assert len(fake_st.session_state["bib_seeded_c1"]) == 1
-    assert any("Imported 1 reference(s) from refs.bib" in s for s in fake_st.success_calls)
+    # With backend_url, button click fetches server export lazily and caches bytes
+    calls: list[tuple[str, str]] = []
 
-    # Next render rebuilds ZIP because extra_entries changed
-    fake_st.inputs["bib_up_c1"] = None
-    export_ui.render_export_button(analysis)
-    assert build_count == 2
+    def _fake_api(backend_url: str, method: str, path: str, **_kw: Any) -> _FakeResponse:
+        _ = backend_url
+        calls.append((method, path))
+        if path.endswith("/bibliography/import"):
+            return _FakeResponse(200, {"count": 1, "items": [{"title": "External Paper"}]})
+        fmt = path.rsplit("/", 1)[-1]
+        return SimpleNamespace(
+            status_code=200,
+            content=f"bytes-{fmt}".encode(),
+            headers={"content-disposition": f'attachment; filename="out_{fmt}.bin"'},
+        )
 
-    # Zotero .csv upload
-    csv_content = b"Title,Author,Publication Year\nCSV Paper,Bob Jones,2022\n"
-    fake_st.inputs["bib_up_c1"] = _FakeUploadFile("refs.csv", csv_content)
-    export_ui.render_export_button(analysis)
-    assert len(fake_st.session_state["bib_seeded_c1"]) == 1
-    assert any("Imported 1 reference(s) from refs.csv" in s for s in fake_st.success_calls)
-
-    # DOCX failure inside render_export_button degrades gracefully with warning & keeps .tex button
-    fake_st.inputs.clear()
-    fake_st.warning_calls.clear()
-    downloads_before = len(fake_st.download_calls)
-    monkeypatch.setattr(
-        export_ui,
-        "build_lit_review_docx",
-        lambda _lit: (_ for _ in ()).throw(RuntimeError("docx render fail")),
+    monkeypatch.setattr(export_ui, "api_request", _fake_api)
+    fake_st.buttons["prep_exp_c1_zip"] = True
+    fake_st.inputs["bib_up_c1"] = _FakeUploadFile(
+        "refs.bib", b"@article{smith2021, title={External Paper}}"
     )
-    export_ui.render_export_button(analysis)
-    assert any("DOCX export unavailable: docx render fail" in w for w in fake_st.warning_calls)
-    assert len(fake_st.download_calls) > downloads_before
+    fake_st.buttons["parse_bib_c1"] = True
+
+    export_ui.render_export_button(analysis, backend_url="http://api", chat_id="c1")
+    assert ("GET", "/chats/c1/export/zip") in calls
+    assert ("POST", "/chats/c1/bibliography/import") in calls
+    assert len(fake_st.download_calls) == 1
+    assert fake_st.session_state["bib_seeded_c1"] == [{"title": "External Paper"}]
+    assert any("Imported 1 reference(s) from refs.bib" in s for s in fake_st.success_calls)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1685,36 +1637,65 @@ def test_app_sse_parser_and_stream_consumer(
     state.set_auth("t1", "r1")
     stream_calls = 0
 
-    def _post_stream(*_a: Any, **_k: Any) -> _FakeResponse:
+    def _stream_ctx(*_a: Any, **_k: Any):
         nonlocal stream_calls
         stream_calls += 1
-        if stream_calls == 1:
-            return _FakeResponse(401)
-        return _FakeResponse(200, lines=['data: {"delta": "OK"}', "", "data: [DONE]", ""])
+        resp = (
+            _FakeResponse(401)
+            if stream_calls == 1
+            else _FakeResponse(200, lines=['data: {"delta": "OK"}', "", "data: [DONE]", ""])
+        )
 
-    monkeypatch.setattr(fe_app, "get_http_session", lambda: SimpleNamespace(post=_post_stream))
+        class _Ctx:
+            def __enter__(self) -> _FakeResponse:
+                return resp
+
+            def __exit__(self, *_args: Any) -> bool:
+                return False
+
+        return _Ctx()
+
+    monkeypatch.setattr(fe_app, "get_http_session", lambda: SimpleNamespace(stream=_stream_ctx))
     monkeypatch.setattr(fe_app, "refresh_access_token", lambda _b: True)
     ans, srcs = fe_app._stream_answer("c1", "hi", "qwen3.5:4b")
     assert ans == "OK" and srcs == [] and stream_calls == 2
 
     # _stream_answer: 200 direct stream
+    def _direct_stream(*_a: Any, **_k: Any):
+        resp = _FakeResponse(200, lines=['data: {"delta": "Direct"}', "", "data: [DONE]", ""])
+
+        class _Ctx:
+            def __enter__(self) -> _FakeResponse:
+                return resp
+
+            def __exit__(self, *_args: Any) -> bool:
+                return False
+
+        return _Ctx()
+
     monkeypatch.setattr(
         fe_app,
         "get_http_session",
-        lambda: SimpleNamespace(
-            post=lambda *_a, **_k: _FakeResponse(
-                200, lines=['data: {"delta": "Direct"}', "", "data: [DONE]", ""]
-            )
-        ),
+        lambda: SimpleNamespace(stream=_direct_stream),
     )
     ans_d, _ = fe_app._stream_answer("c1", "hi", "qwen3.5:4b")
     assert ans_d == "Direct"
 
     # _stream_answer: non-200 falls back to /message (200)
+    def _stream_500(*_a: Any, **_k: Any):
+        class _Ctx:
+            def __enter__(self) -> _FakeResponse:
+                return _FakeResponse(500)
+
+            def __exit__(self, *_args: Any) -> bool:
+                return False
+
+        return _Ctx()
+
     monkeypatch.setattr(
         fe_app,
         "get_http_session",
-        lambda: SimpleNamespace(post=lambda *_a, **_k: _FakeResponse(500)),
+        lambda: SimpleNamespace(stream=_stream_500),
     )
     monkeypatch.setattr(
         fe_app,
@@ -2091,7 +2072,7 @@ def test_app_render_page_and_sources_expander(
     monkeypatch.setattr(fe_app, "render_sidebar", lambda *_a, **_k: None)
     with pytest.raises(_StopSignal):
         fe_app._render_page()
-    assert any("Research AI" in txt for txt, _ in fake_st.markdown_calls)
+    assert any("PaperLoom" in txt for txt, _ in fake_st.markdown_calls)
 
     # Sidebar action dispatch
     dispatched: list[str] = []

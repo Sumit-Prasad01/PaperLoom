@@ -8,37 +8,35 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from langchain_core.documents import Document
 
-from src.research_intelligence_system.config.settings import settings
-from src.research_intelligence_system.domain.schemas import TripleListOutput
-from src.research_intelligence_system.infra.ollama_client import OllamaClient, _is_high_value_figure
-from src.research_intelligence_system.infra.resources import (
+from src.paperloom.config.settings import settings
+from src.paperloom.domain.schemas import TripleListOutput
+from src.paperloom.domain.text_chunks import Document
+from src.paperloom.infra.ollama_client import OllamaClient, _is_high_value_figure
+from src.paperloom.infra.resources import (
     Priority,
     ResourceCoordinator,
     _is_cuda_oom,
     restore_order,
     run_with_oom_retry,
 )
-from src.research_intelligence_system.rag import qa, reranker, verifier
-from src.research_intelligence_system.rag.chunking import (
+from src.paperloom.rag import qa, reranker, verifier
+from src.paperloom.rag.chunking import (
     dedupe_and_mmr_diversify,
     format_contextual_header,
     multi_query_variants,
 )
-from src.research_intelligence_system.rag.pdf_backends import (
-    _build_docling_pipeline_options,
-    _order_two_column_blocks,
-    table_to_markdown,
-)
-from src.research_intelligence_system.rag.pdf_parser import parse_pdf_document
-from src.research_intelligence_system.rag.retriever import (
+from src.paperloom.rag.pdf.docling_backend import _build_docling_pipeline_options
+from src.paperloom.rag.pdf.protocol import table_to_markdown
+from src.paperloom.rag.pdf.pymupdf_backend import _order_two_column_blocks
+from src.paperloom.rag.pdf_parser import parse_pdf_document
+from src.paperloom.rag.retriever import (
     _BM25Cache,
     _BM25Index,
     _extract_query_entities,
     _rrf_fuse,
 )
-from src.research_intelligence_system.rag.vector_store import (
+from src.paperloom.rag.vector_store import (
     _extract_collection_dim,
     _point_id,
     collection_name_for_model,

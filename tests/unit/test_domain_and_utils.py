@@ -8,19 +8,19 @@ import os
 import pytest
 from pydantic import ValidationError
 
-from src.research_intelligence_system.domain.prompts import PROMPT_VERSIONS, wrap_data
-from src.research_intelligence_system.domain.schemas import (
+from src.paperloom.domain.prompts import PROMPT_VERSIONS, wrap_data
+from src.paperloom.domain.schemas import (
     ComparisonOutput,
     CriticEvaluation,
     ExtractedEntities,
     TripleListOutput,
     classify_section,
 )
-from src.research_intelligence_system.tools.local_references import (
+from src.paperloom.tools.local_references import (
     link_local_papers,
     parse_references_raw,
 )
-from src.research_intelligence_system.utils.exporters import (
+from src.paperloom.utils.exporters import (
     _escape_bib,
     build_bibtex,
     build_lit_review_docx,
@@ -30,17 +30,17 @@ from src.research_intelligence_system.utils.exporters import (
     parse_zotero_bibtex,
     parse_zotero_csv,
 )
-from src.research_intelligence_system.utils.hf_loader import load_with_local_fallback
-from src.research_intelligence_system.utils.observability import (
+from src.paperloom.utils.hf_loader import load_with_local_fallback
+from src.paperloom.utils.observability import (
     begin_stage_usage,
     end_stage_usage,
     record_llm_usage,
 )
-from src.research_intelligence_system.utils.prompt_guard import (
+from src.paperloom.utils.prompt_guard import (
     sanitize_untrusted_text,
     wrap_untrusted_content,
 )
-from src.research_intelligence_system.utils.text_utils import (
+from src.paperloom.utils.text_utils import (
     clean_paper_title,
     parse_llm_json,
     strip_latex_subscript,

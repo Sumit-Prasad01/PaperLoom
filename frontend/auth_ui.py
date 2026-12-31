@@ -1,4 +1,4 @@
-"""Login and Register views routed cleanly through `api_client` (no URL `?sid=` leaks)."""
+"""Login and Register views for PaperLoom routed cleanly through `api_client`."""
 
 from __future__ import annotations
 
@@ -16,10 +16,10 @@ def render_login_page(backend: str) -> None:
                     font-weight:700;letter-spacing:-0.04em;
                     background:linear-gradient(135deg,#6366f1,#a5b4fc);
                     -webkit-background-clip:text;-webkit-text-fill-color:transparent'>
-            Research AI
+            PaperLoom
         </div>
         <div style='color:#8888aa;font-size:0.9rem;margin-top:8px'>
-            Local PDF Multi-Agent Research Intelligence System
+            Local-First PDF Research Intelligence Workspace
         </div>
     </div>
     """,

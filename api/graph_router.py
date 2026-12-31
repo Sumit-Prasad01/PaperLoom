@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import uuid
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from neo4j.exceptions import ServiceUnavailable
@@ -18,17 +18,14 @@ from api.schemas import (
     PersistentGapsResponse,
     VelocityStats,
 )
-from src.research_intelligence_system.database.database import get_db
-from src.research_intelligence_system.database.paper_repository import (
-    get_chat_analyses,
-    get_chat_snapshots,
-)
-from src.research_intelligence_system.knowledge_graph.graph_evolution_tracker import (
-    GraphEvolutionTracker,
-)
-from src.research_intelligence_system.knowledge_graph.neo4j_service import Neo4jService
-from src.research_intelligence_system.utils.logger import get_logger
-from src.research_intelligence_system.utils.text_utils import clean_paper_title
+from src.paperloom.database.engine import get_db
+from src.paperloom.database.repos.papers import get_chat_analyses
+from src.paperloom.database.repos.snapshots import get_chat_snapshots
+from src.paperloom.infra.executors import run_in_executor
+from src.paperloom.knowledge_graph.graph_evolution_tracker import GraphEvolutionTracker
+from src.paperloom.knowledge_graph.store import Neo4jService
+from src.paperloom.utils.logger import get_logger
+from src.paperloom.utils.text_utils import clean_paper_title
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/chats", tags=["graph"])
@@ -45,7 +42,7 @@ def _fetch_graph_sync(
     min_confidence: float | None,
     limit: int,
     include_citations: bool = True,
-) -> dict:
+) -> dict[str, Any]:
     return Neo4jService().get_chat_graph(
         chat_id=chat_id,
         paper_id=paper_id,
@@ -62,12 +59,12 @@ async def get_graph(
     min_confidence: float | None = Query(default=None, ge=0.0, le=1.0),
     limit: int = Query(default=300, ge=1, le=1000),
     include_citations: bool = Query(default=True),
-    user: dict = Depends(get_current_user),
+    user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     await get_owned_chat(db, chat_id, user)
     try:
-        data = await asyncio.to_thread(
+        data = await run_in_executor(
             _fetch_graph_sync,
             str(chat_id),
             str(paper_id) if paper_id else None,
@@ -87,7 +84,7 @@ async def get_graph(
 @router.get("/{chat_id}/graph/evolution", response_model=GraphEvolutionResponse)
 async def get_graph_evolution(
     chat_id: uuid.UUID,
-    user: dict = Depends(get_current_user),
+    user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     await get_owned_chat(db, chat_id, user)
@@ -107,7 +104,7 @@ async def get_graph_evolution(
 async def get_persistent_gaps(
     chat_id: uuid.UUID,
     min_appearances: int = Query(default=2, ge=1, le=100),
-    user: dict = Depends(get_current_user),
+    user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     await get_owned_chat(db, chat_id, user)
@@ -115,9 +112,7 @@ async def get_persistent_gaps(
     snapshots = await get_chat_snapshots(db, cid)
     paper_names = await _paper_name_map(db, cid)
     gaps = GraphEvolutionTracker.get_persistent_gaps(
-        snapshots,
-        min_appearances=min_appearances,
-        paper_names=paper_names,
+        snapshots, min_appearances=min_appearances, paper_names=paper_names
     )
     return PersistentGapsResponse(
         gaps=[PersistentGapItem(**g) for g in gaps],

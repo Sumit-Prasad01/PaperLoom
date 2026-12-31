@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, EmailStr, Field
 
-from src.research_intelligence_system.config.settings import settings
+from src.paperloom.config.settings import settings
 
 
 class RegisterRequest(BaseModel):

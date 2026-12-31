@@ -1,4 +1,4 @@
-"""Health & readiness check endpoints (includes live Ollama check, no Tavily)."""
+"""Health & readiness check endpoints (includes live Ollama models list for UI)."""
 
 from __future__ import annotations
 
@@ -8,13 +8,13 @@ from typing import Any
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
-from src.research_intelligence_system.config.settings import settings
-from src.research_intelligence_system.database.database import check_db_health
-from src.research_intelligence_system.infra.ollama_client import ollama_client
-from src.research_intelligence_system.infra.resources import get_gpu_memory_info
-from src.research_intelligence_system.knowledge_graph.neo4j_service import check_neo4j_health
-from src.research_intelligence_system.rag.vector_store import check_qdrant_health
-from src.research_intelligence_system.services.redis_service import check_redis_health
+from src.paperloom.config.settings import settings
+from src.paperloom.database.engine import check_db_health
+from src.paperloom.infra.ollama_client import ollama_client
+from src.paperloom.infra.resources import get_gpu_memory_info
+from src.paperloom.knowledge_graph.store import check_neo4j_health
+from src.paperloom.rag.vector_store import check_qdrant_health
+from src.paperloom.services.redis_service import check_redis_health
 
 router = APIRouter(tags=["health"])
 

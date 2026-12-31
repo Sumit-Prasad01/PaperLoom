@@ -20,19 +20,19 @@ from evaluation.metrics import (
     sample_gpu_vram_mb,
     semantic_similarity,
 )
-from src.research_intelligence_system.config.settings import settings
-from src.research_intelligence_system.domain.schemas import (
+from src.paperloom.config.settings import settings
+from src.paperloom.domain.schemas import (
     ExtractedEntities,
     SummaryPatchOutput,
 )
-from src.research_intelligence_system.infra.ollama_client import ChatMessage, ollama_client
-from src.research_intelligence_system.pipeline import stages
-from src.research_intelligence_system.rag import verifier
-from src.research_intelligence_system.rag.vector_store import (
+from src.paperloom.infra.ollama_client import ChatMessage, ollama_client
+from src.paperloom.pipeline import stages
+from src.paperloom.rag import verifier
+from src.paperloom.rag.vector_store import (
     active_embedding_dim,
     active_embedding_model,
 )
-from src.research_intelligence_system.utils.observability import begin_stage_usage, end_stage_usage
+from src.paperloom.utils.observability import begin_stage_usage, end_stage_usage
 from tests.fakes import FakeCrossEncoder, FakeEmbeddings
 
 
@@ -130,7 +130,7 @@ async def run_summary_eval(
         verifier.score_pairs = lambda pairs, **_kw: [float(s) for s in fake_ce.predict(pairs)]  # type: ignore[assignment]
         embed_label = f"FakeEmbeddings({active_embedding_dim()}d)"
     else:
-        from src.research_intelligence_system.rag.vector_store import _store
+        from src.paperloom.rag.vector_store import _store
 
         emb = _store.embeddings
         embed_label = active_embedding_model()

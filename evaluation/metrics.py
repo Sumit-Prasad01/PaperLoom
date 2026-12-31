@@ -365,7 +365,7 @@ def reset_pytorch_peak_vram() -> None:
     try:
         import torch
 
-        from src.research_intelligence_system.config.settings import settings
+        from src.paperloom.config.settings import settings
 
         if torch.cuda.is_available() and not settings.FORCE_CPU:
             torch.cuda.reset_peak_memory_stats()
@@ -378,7 +378,7 @@ def sample_gpu_vram_mb() -> dict[str, float]:
     try:
         import torch
 
-        from src.research_intelligence_system.config.settings import settings
+        from src.paperloom.config.settings import settings
 
         if not torch.cuda.is_available() or settings.FORCE_CPU:
             return {"pytorch_peak_mb": 0.0, "gpu_used_mb": 0.0, "gpu_total_mb": 0.0}
@@ -447,8 +447,8 @@ def build_provenance_metadata(
     prompt_versions: dict[str, str] = {}
     config_snapshot: dict[str, Any] = {}
     with contextlib.suppress(ImportError):
-        from src.research_intelligence_system.config.settings import settings
-        from src.research_intelligence_system.domain.prompts import PROMPT_VERSIONS
+        from src.paperloom.config.settings import settings
+        from src.paperloom.domain.prompts import PROMPT_VERSIONS
 
         prompt_versions = dict(PROMPT_VERSIONS)
         config_snapshot = {

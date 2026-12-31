@@ -1,4 +1,4 @@
-"""End-to-end smoke test for AMARIS PDF-only local Ollama API."""
+"""End-to-end smoke test for PaperLoom PDF-only local Ollama API."""
 
 from __future__ import annotations
 
@@ -192,7 +192,7 @@ def run_smoke(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="AMARIS end-to-end smoke test")
+    parser = argparse.ArgumentParser(description="PaperLoom end-to-end smoke test")
     parser.add_argument(
         "--base-url",
         default=os.getenv("BACKEND_ORIGIN_URL", "http://127.0.0.1:8000/api/v1"),

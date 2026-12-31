@@ -17,7 +17,7 @@ from evaluation.metrics import (
     reset_pytorch_peak_vram,
     sample_gpu_vram_mb,
 )
-from src.research_intelligence_system.rag.pdf_parser import parse_pdf_document
+from src.paperloom.rag.pdf_parser import parse_pdf_document
 
 
 async def run_parser_eval(

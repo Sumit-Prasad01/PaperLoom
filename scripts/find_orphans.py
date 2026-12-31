@@ -9,9 +9,9 @@ from typing import Any
 
 from sqlalchemy import select
 
-from src.research_intelligence_system.database.database import AsyncSessionLocal, dispose_engine
-from src.research_intelligence_system.database.models import Chat
-from src.research_intelligence_system.knowledge_graph.neo4j_service import (
+from src.paperloom.database.engine import AsyncSessionLocal, dispose_engine
+from src.paperloom.database.models import Chat
+from src.paperloom.knowledge_graph.store import (
     Neo4jService,
     close_neo4j_driver,
 )
@@ -26,7 +26,7 @@ async def find_orphan_chats(delete_orphans: bool = False) -> list[str]:
             return []
 
         async with AsyncSessionLocal() as db:
-            result: Any = await db.execute(select(Chat.id).where(Chat.is_deleted.is_(False)))
+            result: Any = await db.execute(select(Chat.id))
             active_chats = {str(row[0]) for row in result.all()}
 
         orphans = sorted(graph_chats - active_chats)

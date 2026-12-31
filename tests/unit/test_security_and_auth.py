@@ -1,4 +1,4 @@
-"""Unit tests for bcrypt/PyJWT auth, HttpOnly cookie, proxy-safe IP, upload TOCTOU/503, and health."""
+"""Unit tests for bcrypt/PyJWT auth, HttpOnly cookie, proxy-safe IP, upload TOCTOU, and health."""
 
 from __future__ import annotations
 
@@ -14,14 +14,10 @@ from starlette.requests import Request
 
 from api import auth_router, deps, health_router, paper_router
 from api.main import create_app
-from src.research_intelligence_system.config.settings import (
-    Settings,
-    settings,
-    validate_startup_security,
-)
-from src.research_intelligence_system.constants import ALGORITHM
-from src.research_intelligence_system.database.database import get_db
-from src.research_intelligence_system.services import auth_service, redis_service
+from src.paperloom.config.settings import Settings, settings, validate_startup_security
+from src.paperloom.constants import ALGORITHM
+from src.paperloom.database.engine import get_db
+from src.paperloom.services import auth_service, redis_service
 from tests.fakes import FakeRedis
 
 
@@ -49,11 +45,9 @@ async def test_auth_bcrypt_pyjwt_and_h01_blocklist(monkeypatch):
     payload = await auth_service.decode_token(access)
     assert payload["sub"] == "u1" and payload["type"] == "access"
 
-    # Refresh token MUST be rejected as access token
     with pytest.raises(ValueError, match="type"):
         await auth_service.decode_token(refresh)
 
-    # H-01: expired token logout skips blocklist instead of calling SETEX ttl <= 0
     expired = jwt.encode(
         {
             "sub": "u1",
@@ -67,14 +61,12 @@ async def test_auth_bcrypt_pyjwt_and_h01_blocklist(monkeypatch):
     await auth_service.logout_user(expired)
     assert await fake_r.exists("blocklist:expired-jti") == 0
 
-    # Active token logout revokes access AND matching refresh only
     await redis_service.store_refresh_token(rjti, "u1", 600)
     await auth_service.logout_user(access, refresh_token=refresh)
     with pytest.raises(ValueError, match="revoked"):
         await auth_service.decode_token(access)
     assert await fake_r.exists(f"refresh:{rjti}") == 0
 
-    # Secret validation rejects short/placeholder keys
     with pytest.raises(RuntimeError):
         validate_startup_security(Settings(SECRET_KEY="too-short"))
     with pytest.raises(RuntimeError):
@@ -133,7 +125,6 @@ async def test_api_health_auth_cookie_upload_and_analysis_status(monkeypatch, tm
     monkeypatch.setattr(redis_service, "get_redis", lambda: _async_val(fake_r))
     monkeypatch.setattr(settings, "SECRET_KEY", "unit-test-secret-key-at-least-32-chars!!")
 
-    # Health includes ollama_ok in readiness (M-13)
     monkeypatch.setattr(health_router, "check_db_health", lambda: _async_val(True))
     monkeypatch.setattr(health_router, "check_redis_health", lambda: _async_val(True))
     monkeypatch.setattr(health_router, "check_qdrant_health", lambda: _async_val(True))
@@ -172,7 +163,6 @@ async def test_api_health_auth_cookie_upload_and_analysis_status(monkeypatch, tm
         r_ok = await client.get("/api/v1/health/ready")
         assert r_ok.status_code == 200
 
-        # Login sets HttpOnly cookie (H-08)
         async def _fake_login(_db, _email, _pw):
             return {
                 "access_token": "acc.tok",
@@ -187,10 +177,9 @@ async def test_api_health_auth_cookie_upload_and_analysis_status(monkeypatch, tm
             json={"email": "alice@example.com", "password": "StrongPassword123!"},
         )
         assert r_login.status_code == 200
-        assert "amaris_refresh" in r_login.headers.get("set-cookie", "")
+        assert "paperloom_refresh" in r_login.headers.get("set-cookie", "")
         assert "httponly" in r_login.headers.get("set-cookie", "").lower()
 
-        # Upload & analysis-status with overridden auth
         uid = str(uuid.uuid4())
         cid = uuid.uuid4()
         app.dependency_overrides[deps.get_current_user] = lambda: {"sub": uid, "username": "alice"}
@@ -204,7 +193,6 @@ async def test_api_health_auth_cookie_upload_and_analysis_status(monkeypatch, tm
         monkeypatch.setattr(paper_router, "get_chat_analyses", lambda _db, _cid: _async_val([]))
         monkeypatch.setattr(paper_router, "_user_storage_bytes", lambda _db, _uid: _async_val(0))
 
-        # Duplicate upload IntegrityError -> 409 (M-08)
         fake_db.fail_commit = True
         r_dup = await client.post(
             f"/api/v1/chats/{cid}/upload",
@@ -212,7 +200,7 @@ async def test_api_health_auth_cookie_upload_and_analysis_status(monkeypatch, tm
         )
         assert r_dup.status_code == 409
 
-        # Redis enqueue failure -> 503 (H-03)
+        # Postgres-only job queue: upload creates job row directly without Redis enqueue
         fake_db.fail_commit = False
         monkeypatch.setattr(
             paper_router,
@@ -220,27 +208,19 @@ async def test_api_health_auth_cookie_upload_and_analysis_status(monkeypatch, tm
             lambda _db, _cid: _async_val(SimpleNamespace(id=cid, title="New Chat")),
         )
         monkeypatch.setattr(paper_router, "update_chat_title", lambda *_a, **_kw: _async_val(None))
+        created_jid = uuid.uuid4()
         monkeypatch.setattr(
             paper_router,
             "create_job",
-            lambda *_a, **_kw: _async_val(SimpleNamespace(id=uuid.uuid4())),
+            lambda *_a, **_kw: _async_val(SimpleNamespace(id=created_jid)),
         )
-        monkeypatch.setattr(paper_router, "finish_job", lambda *_a, **_kw: _async_val(None))
-        monkeypatch.setattr(
-            paper_router, "delete_paper_analysis", lambda *_a, **_kw: _async_val(True)
-        )
-
-        async def _boom_enqueue(*_a):
-            raise RuntimeError("Redis down")
-
-        monkeypatch.setattr(paper_router, "enqueue_job", _boom_enqueue)
-        r_503 = await client.post(
+        r_up = await client.post(
             f"/api/v1/chats/{cid}/upload",
             files={"file": ("ok.pdf", b"%PDF-1.4 content", "application/pdf")},
         )
-        assert r_503.status_code == 503
+        assert r_up.status_code == 200
+        assert r_up.json()["job_id"] == str(created_jid)
 
-        # analysis-status reads jobs + job_stages ONLY (H-02)
         jid = uuid.uuid4()
         monkeypatch.setattr(
             paper_router,

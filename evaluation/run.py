@@ -1,4 +1,4 @@
-"""CLI entrypoint for reproducible AMARIS evaluations (`python -m evaluation.run --suite ...`)."""
+"""CLI entrypoint for reproducible PaperLoom evaluations (`python -m evaluation.run --suite ...`)."""
 
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ from evaluation.metrics import build_provenance_metadata
 
 DEFAULT_RESULTS_DIR = Path("evaluation/results")
 DEFAULT_DOC_PATH = Path("docs/EVALUATION.md")
-AUTO_BEGIN = "<!-- AMARIS_AUTO_EVAL:BEGIN -->"
-AUTO_END = "<!-- AMARIS_AUTO_EVAL:END -->"
+AUTO_BEGIN = "<!-- PAPERLOOM_AUTO_EVAL:BEGIN -->"
+AUTO_END = "<!-- PAPERLOOM_AUTO_EVAL:END -->"
 
 
 def render_evaluation_block(report: dict[str, Any]) -> str:
@@ -123,7 +123,7 @@ def render_evaluation_doc(report: dict[str, Any]) -> str:
     """Render a full standalone `docs/EVALUATION.md` document containing auto markers."""
     return "\n".join(
         [
-            "# AMARIS Evaluation Report",
+            "# PaperLoom Evaluation Report",
             "",
             render_evaluation_block(report),
             "## Methodology & Limitations",
@@ -137,7 +137,7 @@ def render_evaluation_doc(report: dict[str, Any]) -> str:
 
 
 def merge_evaluation_doc(existing_md: str, auto_block: str) -> str:
-    """Replace only the `AMARIS_AUTO_EVAL` marker block so manual decision notes stay intact."""
+    """Replace only the `PAPERLOOM_AUTO_EVAL` marker block so manual decision notes stay intact."""
     if AUTO_BEGIN in existing_md and AUTO_END in existing_md:
         start = existing_md.index(AUTO_BEGIN)
         end = existing_md.index(AUTO_END) + len(AUTO_END)
@@ -165,7 +165,7 @@ async def execute_suite(
 ) -> dict[str, Any]:
     random.seed(seed)
     if mode == "fake":
-        os.environ.setdefault("AMARIS_DISABLE_PREWARM", "1")
+        os.environ.setdefault("PAPERLOOM_DISABLE_PREWARM", "1")
 
     from evaluation.runners.answer_runner import run_answer_eval
     from evaluation.runners.cost_runner import run_cost_eval
@@ -265,7 +265,7 @@ async def execute_suite(
         md_content = (
             render_evaluation_block(report)
             if suite == "all"
-            else f"# AMARIS Evaluation: {suite} (`{mode}`, split=`{split}`)\n\n{suites_out[suite]['markdown']}\n"
+            else f"# PaperLoom Evaluation: {suite} (`{mode}`, split=`{split}`)\n\n{suites_out[suite]['markdown']}\n"
         )
         md_path.write_text(md_content, encoding="utf-8")
         if update_docs:
@@ -288,7 +288,7 @@ async def execute_suite(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="AMARIS evaluation harness CLI")
+    parser = argparse.ArgumentParser(description="PaperLoom evaluation harness CLI")
     parser.add_argument(
         "--suite",
         required=True,

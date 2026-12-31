@@ -27,24 +27,33 @@ from starlette.requests import Request
 
 from api import auth_router, chat_router, deps, graph_router, health_router, paper_router
 from api.main import create_app, lifespan
-from src.research_intelligence_system.config.settings import settings
-from src.research_intelligence_system.constants import (
+from src.paperloom.config.settings import settings
+from src.paperloom.constants import (
     ALGORITHM,
     LOGIN_FAIL_LIMIT,
     MAX_FILES_PER_CHAT,
     MAX_HISTORY,
     MAX_MB,
-    MAX_MEMORY_MSGS,
     MAX_Q_CHARS,
     MAX_USER_STORAGE_MB,
 )
-from src.research_intelligence_system.database import (
-    chat_repository,
-    database,
-    job_repository,
-    paper_repository,
+from src.paperloom.database import engine as database
+from src.paperloom.database.repos import (
+    jobs as job_repository,
 )
-from src.research_intelligence_system.services import auth_service, chat_service, redis_service
+from src.paperloom.database.repos import (
+    papers as paper_repository,
+)
+from src.paperloom.database.repos import (
+    snapshots as snapshot_repository,
+)
+from src.paperloom.database.repos import (
+    triples as triple_repository,
+)
+from src.paperloom.database.repos import (
+    workspaces as chat_repository,
+)
+from src.paperloom.services import auth_service, chat_service, redis_service
 from tests.fakes import FakeRedis
 
 _TEST_SECRET = "unit-test-secret-key-at-least-32-chars!!"
@@ -264,7 +273,6 @@ async def test_chat_repository_crud():
 
     chat = await chat_repository.create_chat(db, uid, title="  My Title  ", llm_id="qwen3.5:4b")
     assert chat.title == "My Title"
-    assert chat.allow_search is False
     assert db.commits == 1
 
     # get_user_chats
@@ -286,7 +294,7 @@ async def test_chat_repository_crud():
     # update_chat_settings covers all optional fields and blank title fallback
     db_set = _FakeAsyncSession([_FakeResult(), _FakeResult(scalar=chat)])
     updated = await chat_repository.update_chat_settings(
-        db_set, cid, title="   ", llm_id="m2", allow_search=True, user_id=uid
+        db_set, cid, title="   ", llm_id="m2", user_id=uid
     )
     assert updated is chat
     assert db_set.commits == 1
@@ -365,7 +373,8 @@ async def test_job_repository_lifecycle_and_recovery():
     db_run = _FakeAsyncSession([_FakeResult(scalar=job_obj)])
     started = await job_repository.mark_job_running(db_run, jid, "w1")
     assert started is job_obj
-    assert job_obj.status == "running" and job_obj.attempts == 1 and job_obj.error is None
+    assert "UPDATE jobs SET" in str(db_run.executed[0])
+    assert "RETURNING" in str(db_run.executed[0]).upper()
 
     # heartbeat, finish, cancel, is_cancelled
     db_ops = _FakeAsyncSession(
@@ -437,7 +446,7 @@ async def test_job_repository_lifecycle_and_recovery():
         (uuid.uuid4(), uuid.UUID(cid2), "ingest"),
     ]
     db_rec = _FakeAsyncSession([_FakeResult(rows=stale_rows), _FakeResult(), _FakeResult()])
-    assert await job_repository.recover_stale_jobs(db_rec, stale_seconds=60, worker_id="w1") == 2
+    assert await job_repository.recover_stale_jobs(db_rec, stale_seconds=60) == 2
     assert len(db_rec.executed) == 3  # select + update jobs + update PaperAnalysis
 
     db_rec_ingest = _FakeAsyncSession(
@@ -476,8 +485,7 @@ async def test_paper_repository_operations():
     with pytest.raises(ValueError, match="Disallowed"):
         await paper_repository.update_paper_analysis(db_upd, pid, bad_column="nope")
     await paper_repository.update_paper_analysis(db_upd, pid, chat_id=cid, refined_summary="ok")
-    await paper_repository.save_references_raw(db_upd, pid, "raw refs")
-    assert db_upd.commits == 2
+    assert db_upd.commits == 1
 
     # delete_paper_analysis
     db_del = _FakeAsyncSession([_FakeResult(scalar=None), _FakeResult(scalar=paper)])
@@ -486,7 +494,7 @@ async def test_paper_repository_operations():
 
     # save_triples & get_paper_triples
     db_tr = _FakeAsyncSession()
-    await paper_repository.save_triples(
+    await triple_repository.save_triples(
         db_tr,
         pid,
         cid,
@@ -497,16 +505,18 @@ async def test_paper_repository_operations():
     )
     assert len(db_tr.added) == 2
     triple_row = SimpleNamespace(
+        id=uuid.uuid4(),
         subject="A",
         relation="USES",
         object="B",
         confidence=0.9,
         faithfulness_score=0.8,
         is_supported=True,
+        verified_override=None,
         rejected_reason=None,
     )
     db_tr_get = _FakeAsyncSession([_FakeResult(scalars=[triple_row])])
-    assert (await paper_repository.get_paper_triples(db_tr_get, pid, supported_only=True))[0][
+    assert (await triple_repository.get_paper_triples(db_tr_get, pid, supported_only=True))[0][
         "subject"
     ] == "A"
 
@@ -674,10 +684,10 @@ async def test_paper_repository_operations():
         "gap_keys": ["k1"],
         "gaps_detail": [{"gap": "g1"}],
     }
-    await paper_repository.save_snapshot(db_snap, cid, pid, **snap_kwargs)
-    updated_snap = await paper_repository.save_snapshot(db_snap, cid, pid, **snap_kwargs)
+    await snapshot_repository.save_snapshot(db_snap, cid, pid, **snap_kwargs)
+    updated_snap = await snapshot_repository.save_snapshot(db_snap, cid, pid, **snap_kwargs)
     assert updated_snap is existing_snap and len(updated_snap.paper_label) == 255
-    assert await paper_repository.get_chat_snapshots(db_snap, cid) == [existing_snap]
+    assert await snapshot_repository.get_chat_snapshots(db_snap, cid) == [existing_snap]
 
 
 # ── services/redis_service.py ─────────────────────────────────────────────────
@@ -747,17 +757,6 @@ async def test_redis_service_lifecycle_memory_tokens_and_rate_limits(monkeypatch
     assert await redis_service.get_chat_version("c1") == 0
     assert await redis_service.bump_chat_version("c1") == 1
     assert await redis_service.get_chat_version("c1") == 1
-
-    # Memory push/trim/malformed JSON/clear
-    for i in range(MAX_MEMORY_MSGS + 2):
-        await redis_service.push_message("c1", "user", f"m{i}")
-    fake.lists["chat_memory:c1"].append("{bad-json")
-    fake.lists["chat_memory:c1"].append(json.dumps({"role": "user"}))  # missing content
-    mem = await redis_service.get_memory("c1")
-    assert len(mem) == MAX_MEMORY_MSGS
-    assert mem[0]["content"] == "m2"
-    await redis_service.clear_memory("c1")
-    assert await redis_service.get_memory("c1") == []
 
     # Blocklist & refresh tokens (including bytes return and empty jti)
     await redis_service.blocklist_token("", 60)
@@ -1010,9 +1009,10 @@ async def test_chat_service_process_stream_history_and_delete(monkeypatch, tmp_p
             "abstained": False,
         }
 
+    chat_uid = str(uuid.uuid4())
     monkeypatch.setattr(chat_service, "run_qa_system", _qa_ok)
     res = await chat_service.process_chat(
-        "c1", "x" * (MAX_Q_CHARS + 50), "qwen3.5:4b", _FakeAsyncSession()
+        chat_uid, "x" * (MAX_Q_CHARS + 50), "qwen3.5:4b", _FakeAsyncSession()
     )  # type: ignore[arg-type]
     assert res["answer"] == "Grounded answer"
     assert len(saved) == 2
@@ -1021,7 +1021,7 @@ async def test_chat_service_process_stream_history_and_delete(monkeypatch, tmp_p
         raise RuntimeError("qa down")
 
     monkeypatch.setattr(chat_service, "run_qa_system", _qa_boom)
-    err_res = await chat_service.process_chat("c1", "hello", "qwen3.5:4b", _FakeAsyncSession())  # type: ignore[arg-type]
+    err_res = await chat_service.process_chat(chat_uid, "hello", "qwen3.5:4b", _FakeAsyncSession())  # type: ignore[arg-type]
     assert err_res["source"] == "error" and err_res["answer"] == "Something went wrong."
 
     # stream_chat_events happy, empty response, and failure
@@ -1037,7 +1037,7 @@ async def test_chat_service_process_stream_history_and_delete(monkeypatch, tmp_p
     events = [
         ev
         async for ev in chat_service.stream_chat_events(
-            "c1",
+            chat_uid,
             "question",
             "qwen3.5:4b",
             _FakeAsyncSession(),  # type: ignore[arg-type]
@@ -1048,38 +1048,21 @@ async def test_chat_service_process_stream_history_and_delete(monkeypatch, tmp_p
     assert events[-1]["answer"] == "Hello world [1][9]|n=1"
     assert len(saved) == 2
 
-    async def _stream_non_empty(**_kwargs):
-        yield {"type": "sources", "sources": [], "confidence": 0.5, "abstained": False}
-        yield "delta-chunk"
-
-    monkeypatch.setattr(chat_service, "stream_qa_with_sources", _stream_non_empty)
-    saved.clear()
-    chunks_ok = [
-        ch
-        async for ch in chat_service.stream_chat(
-            "c1",
-            "q",
-            "qwen3.5:4b",
-            _FakeAsyncSession(),  # type: ignore[arg-type]
-        )
-    ]
-    assert chunks_ok == ["delta-chunk"]
-
     async def _stream_empty(**_kwargs):
         yield {"type": "sources", "sources": [], "confidence": 0.0, "abstained": True}
 
     monkeypatch.setattr(chat_service, "stream_qa_with_sources", _stream_empty)
     saved.clear()
-    chunks = [
-        ch
-        async for ch in chat_service.stream_chat(
-            "c1",
+    empty_events = [
+        ev
+        async for ev in chat_service.stream_chat_events(
+            chat_uid,
             "q",
             "qwen3.5:4b",
             _FakeAsyncSession(),  # type: ignore[arg-type]
         )
     ]
-    assert chunks == []
+    assert empty_events[-1]["type"] == "sources"
     assert len(saved) == 1  # only user message persisted
 
     async def _stream_boom(**_kwargs):
@@ -1091,7 +1074,7 @@ async def test_chat_service_process_stream_history_and_delete(monkeypatch, tmp_p
     boom_events = [
         ev
         async for ev in chat_service.stream_chat_events(
-            "c1",
+            chat_uid,
             "q",
             "qwen3.5:4b",
             _FakeAsyncSession(),  # type: ignore[arg-type]
@@ -1105,12 +1088,30 @@ async def test_chat_service_process_stream_history_and_delete(monkeypatch, tmp_p
         chat_service,
         "get_chat_messages",
         lambda _db, _cid: _aval(
-            [SimpleNamespace(role="user", content="hi", source=None, confidence=None, sources=None)]
+            [
+                SimpleNamespace(
+                    id="m1",
+                    role="user",
+                    content="hi",
+                    source=None,
+                    query_type=None,
+                    confidence=None,
+                    sources=None,
+                )
+            ]
         ),
     )
     hist = await chat_service.load_chat_history("c1", _FakeAsyncSession())  # type: ignore[arg-type]
     assert hist == [
-        {"role": "user", "content": "hi", "source": None, "confidence": None, "sources": []}
+        {
+            "id": "m1",
+            "role": "user",
+            "content": "hi",
+            "source": None,
+            "query_type": None,
+            "confidence": None,
+            "sources": [],
+        }
     ]
 
     # delete_chat_session cleans directory and handles Neo4j False + Exception
@@ -1118,27 +1119,29 @@ async def test_chat_service_process_stream_history_and_delete(monkeypatch, tmp_p
     chat_dir.mkdir()
     (chat_dir / "file.pdf").write_bytes(b"%PDF-1.4")
 
-    import src.research_intelligence_system.knowledge_graph.graph_builder as gb_mod
+    import src.paperloom.knowledge_graph.store as neo_store
 
-    class _FakeGraphBuilderFalse:
-        async def delete_chat_graph(self, _cid: str) -> bool:
+    class _FakeNeo4jFalse:
+        def delete_chat_graph(self, _cid: str) -> bool:
             return False
 
-    monkeypatch.setattr(gb_mod, "GraphBuilder", _FakeGraphBuilderFalse)
+    monkeypatch.setattr(neo_store, "Neo4jService", _FakeNeo4jFalse)
     monkeypatch.setattr(chat_service, "invalidate_qa_cache", lambda _cid: None)
     monkeypatch.setattr(chat_service, "invalidate_retriever_cache", lambda _cid: None)
     monkeypatch.setattr(chat_service, "async_delete_by_chat", lambda _cid: _aval(None))
 
-    await chat_service.delete_chat_session("c1")
+    res_false = await chat_service.delete_chat_session("c1")
+    assert "neo4j:returned_false" in res_false["failures"]
     assert not chat_dir.exists()
     assert await fake_r.get("chat_version:c1") == "1"
 
-    class _FakeGraphBuilderErr:
-        async def delete_chat_graph(self, _cid: str) -> bool:
+    class _FakeNeo4jErr:
+        def delete_chat_graph(self, _cid: str) -> bool:
             raise RuntimeError("neo4j down")
 
-    monkeypatch.setattr(gb_mod, "GraphBuilder", _FakeGraphBuilderErr)
-    await chat_service.delete_chat_session("c1")
+    monkeypatch.setattr(neo_store, "Neo4jService", _FakeNeo4jErr)
+    res_err = await chat_service.delete_chat_session("c1")
+    assert any("neo4j:neo4j down" in f for f in res_err["failures"])
 
 
 # ── api/deps.py & api/main.py & api/health_router.py ──────────────────────────
@@ -1212,19 +1215,20 @@ async def test_main_lifespan_middleware_and_health(monkeypatch):
     monkeypatch.setattr(main_mod, "dispose_engine", lambda: _aval(None))
     monkeypatch.setattr(main_mod, "close_qdrant_client", lambda: called.append("qdrant"))
     monkeypatch.setattr(main_mod, "close_neo4j_driver", lambda: called.append("neo4j"))
-    monkeypatch.setattr(main_mod, "close_evolution_pool", lambda: called.append("evo"))
+    monkeypatch.setattr(main_mod, "shutdown_executors", lambda: called.append("executors"))
+    monkeypatch.setenv("PAPERLOOM_DISABLE_JOB_RUNNER", "1")
 
     async def _prewarm_err(**_kw):
         raise RuntimeError("ollama offline")
 
     monkeypatch.setattr(main_mod.ollama_client, "check_health", _prewarm_err)
-    monkeypatch.setenv("AMARIS_API_PREWARM_OLLAMA", "1")
-    monkeypatch.setenv("AMARIS_DISABLE_PREWARM", "0")
+    monkeypatch.setenv("PAPERLOOM_API_PREWARM_OLLAMA", "1")
+    monkeypatch.setenv("PAPERLOOM_DISABLE_PREWARM", "0")
 
     app = create_app()
     async with lifespan(app):
         await asyncio.sleep(0)
-    assert called == ["log", "qdrant", "neo4j", "evo"]
+    assert called == ["log", "qdrant", "neo4j", "executors"]
 
     # Production mode disables docs and redacts unhandled exception detail
     monkeypatch.setattr(settings, "ENVIRONMENT", "production")
@@ -1405,7 +1409,7 @@ async def test_auth_router_all_routes(monkeypatch):
         )
         assert r_login_ok.status_code == 200
         assert r_login_ok.json()["session_id"] == "sess-1"
-        assert "amaris_refresh=ref.ok" in r_login_ok.headers["set-cookie"]
+        assert "paperloom_refresh=ref.ok" in r_login_ok.headers["set-cookie"]
 
         # refresh missing -> 401, invalid -> 401 + clear cookie, cookie happy -> 200
         client.cookies.clear()
@@ -1426,9 +1430,11 @@ async def test_auth_router_all_routes(monkeypatch):
                 {"access_token": "a2", "refresh_token": "r2", "token_type": "bearer"}
             ),
         )
-        client.cookies.set("amaris_refresh", "cookie-ref", path="/api/v1/auth")
+        client.cookies.set("paperloom_refresh", "cookie-ref", path="/api/v1/auth")
         r_ref_ok = await client.post("/api/v1/auth/refresh")
-        assert r_ref_ok.status_code == 200 and "amaris_refresh=r2" in r_ref_ok.headers["set-cookie"]
+        assert (
+            r_ref_ok.status_code == 200 and "paperloom_refresh=r2" in r_ref_ok.headers["set-cookie"]
+        )
 
         # logout
         called_logout: list[tuple[str, str | None]] = []
@@ -1438,7 +1444,7 @@ async def test_auth_router_all_routes(monkeypatch):
 
         monkeypatch.setattr(auth_router, "logout_user", _fake_logout)
         client.cookies.clear()
-        client.cookies.set("amaris_refresh", "ref.cookie", path="/api/v1/auth")
+        client.cookies.set("paperloom_refresh", "ref.cookie", path="/api/v1/auth")
         r_logout = await client.post(
             "/api/v1/auth/logout",
             headers={"Authorization": "Bearer acc.tok"},
@@ -1458,7 +1464,11 @@ async def test_auth_router_all_routes(monkeypatch):
         r_sess = await client.get("/api/v1/auth/session/sid1")
         assert r_sess.status_code == 200 and r_sess.json()["refresh_token"] == "r1"
 
-        monkeypatch.setattr(auth_router, "revoke_session", lambda _sid: _aval(None))
+        app.dependency_overrides[deps.get_current_user] = lambda: {
+            "sub": "u1",
+            "username": "alice",
+        }
+        monkeypatch.setattr(auth_router, "revoke_session", lambda *_a, **_kw: _aval(True))
         r_del = await client.delete("/api/v1/auth/session/sid1")
         assert r_del.status_code == 200
 
@@ -1501,7 +1511,7 @@ async def test_chat_router_all_routes(monkeypatch):
     monkeypatch.setattr(
         chat_router, "process_chat", lambda **_kw: _aval({"answer": "ok", "sources": []})
     )
-    monkeypatch.setattr(chat_router, "delete_chat_session", lambda _cid: _aval(None))
+    monkeypatch.setattr(chat_router, "delete_chat_session", lambda _cid: _aval({"failures": []}))
     monkeypatch.setattr(chat_router, "AsyncSessionLocal", lambda: _FakeAsyncSession())
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -1802,7 +1812,6 @@ async def test_paper_router_upload_and_storage_branches(monkeypatch, tmp_path):
         monkeypatch.setattr(
             paper_router, "create_job", lambda *_a, **_kw: _aval(SimpleNamespace(id=jid))
         )
-        monkeypatch.setattr(paper_router, "enqueue_job", lambda *_a: _aval(None))
 
         r_ok = await client.post(
             f"/api/v1/chats/{cid}/upload",
@@ -1821,20 +1830,6 @@ async def test_paper_router_upload_and_storage_branches(monkeypatch, tmp_path):
         )
         assert r_dup.status_code == 409 and r_dup.json()["duplicate"] is True
         fake_db.commit_error = None
-
-        # Enqueue failure -> 503 + cleanup
-        monkeypatch.setattr(paper_router, "finish_job", lambda *_a, **_kw: _aval(None))
-        monkeypatch.setattr(paper_router, "delete_paper_analysis", lambda *_a: _aval(True))
-
-        async def _enq_boom(*_a):
-            raise RuntimeError("redis down")
-
-        monkeypatch.setattr(paper_router, "enqueue_job", _enq_boom)
-        r_503 = await client.post(
-            f"/api/v1/chats/{cid}/upload",
-            files={"file": ("Fail.pdf", b"%PDF-1.4 fail", "application/pdf")},
-        )
-        assert r_503.status_code == 503
 
 
 @pytest.mark.asyncio
@@ -1930,15 +1925,6 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
         monkeypatch.setattr(
             paper_router, "create_job", lambda *_a, **_kw: _aval(SimpleNamespace(id=jid))
         )
-        monkeypatch.setattr(paper_router, "finish_job", lambda *_a, **_kw: _aval(None))
-
-        async def _enq_fail(*_a):
-            raise RuntimeError("redis down")
-
-        monkeypatch.setattr(paper_router, "enqueue_job", _enq_fail)
-        assert (await client.post(f"/api/v1/chats/{cid}/analyze")).status_code == 503
-
-        monkeypatch.setattr(paper_router, "enqueue_job", lambda *_a: _aval(None))
         r_an = await client.post(f"/api/v1/chats/{cid}/analyze?resume=true&force=true")
         assert r_an.status_code == 200 and r_an.json()["resume"] is False
 
@@ -1953,10 +1939,10 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
         )
         monkeypatch.setattr(paper_router, "request_job_cancel", lambda *_a: _aval(True))
 
-        async def _sig_fail(_jid):
-            raise RuntimeError("redis fail")
+        async def _sig_ok(_jid):
+            return None
 
-        monkeypatch.setattr(paper_router, "signal_job_cancel", _sig_fail)
+        monkeypatch.setattr(paper_router, "signal_job_cancel", _sig_ok)
         r_can = await client.post(f"/api/v1/chats/{cid}/analysis/cancel")
         assert r_can.status_code == 200 and r_can.json()["status"] == "cancelling"
 
@@ -1982,14 +1968,19 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
         assert r_as_ok.status_code == 200 and r_as_ok.json()["status"] == "complete"
 
         # get_analysis 404 + full payload
-        monkeypatch.setattr(paper_router, "get_chat_analyses", lambda *_a: _aval([]))
+        from src.paperloom.services import analysis_payload
+
+        monkeypatch.setattr(analysis_payload, "get_chat_analyses", lambda *_a: _aval([]))
         assert (await client.get(f"/api/v1/chats/{cid}/analysis")).status_code == 404
 
         analysis_row = SimpleNamespace(
             id=pid,
             filename="abc_My_Paper.pdf",
+            file_size_bytes=123,
+            parser_used="pymupdf",
             paper_year=2024,
             analysis_status="complete",
+            failed_stages=[],
             error_message=None,
             entities={"models": ["SciBERT"]},
             summaries={"abstract": "s"},
@@ -2000,7 +1991,6 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
             research_gaps=["g1"],
             future_directions=["f1"],
             novelty_score=7.0,
-            triples=[],
             hallucination_score=0.1,
             faithfulness_score=0.9,
             hallucinated_sentences=[],
@@ -2021,9 +2011,11 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
             closure_rate=0.0,
             velocity=1.0,
         )
-        monkeypatch.setattr(paper_router, "get_chat_analyses", lambda *_a: _aval([analysis_row]))
         monkeypatch.setattr(
-            paper_router,
+            analysis_payload, "get_chat_analyses", lambda *_a: _aval([analysis_row])
+        )
+        monkeypatch.setattr(
+            analysis_payload,
             "get_comparison",
             lambda *_a: _aval(
                 SimpleNamespace(
@@ -2032,7 +2024,7 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
             ),
         )
         monkeypatch.setattr(
-            paper_router,
+            analysis_payload,
             "get_literature_review",
             lambda *_a: _aval(
                 SimpleNamespace(
@@ -2048,16 +2040,19 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
                 )
             ),
         )
-        monkeypatch.setattr(paper_router, "get_chat_tables_grouped", lambda *_a: _aval({}))
-        monkeypatch.setattr(paper_router, "get_chat_figures_grouped", lambda *_a: _aval({}))
+        monkeypatch.setattr(analysis_payload, "get_chat_tables_grouped", lambda *_a: _aval({}))
+        monkeypatch.setattr(analysis_payload, "get_chat_figures_grouped", lambda *_a: _aval({}))
         monkeypatch.setattr(
-            paper_router,
+            analysis_payload,
             "get_chat_references_grouped",
             lambda *_a: _aval(
                 {str(pid): [{"linked_paper_id": str(pid)}, {"linked_paper_id": None}]}
             ),
         )
-        monkeypatch.setattr(paper_router, "get_chat_snapshots", lambda *_a: _aval([snap]))
+        monkeypatch.setattr(
+            analysis_payload, "get_chat_triples_grouped", lambda *_a, **_kw: _aval({})
+        )
+        monkeypatch.setattr(analysis_payload, "get_chat_snapshots", lambda *_a: _aval([snap]))
         r_full = await client.get(f"/api/v1/chats/{cid}/analysis")
         assert r_full.status_code == 200
         assert r_full.json()["papers"][0]["reference_stats"] == {"total": 2, "linked": 1}
@@ -2157,7 +2152,7 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
         async def _qdrant_fail(*_a, **_kw):
             raise RuntimeError("qdrant down")
 
-        import src.research_intelligence_system.knowledge_graph.neo4j_service as neo_mod
+        import src.paperloom.knowledge_graph.store as neo_mod
 
         class _NeoFail:
             def delete_paper_graph(self, *_a, **_kw):

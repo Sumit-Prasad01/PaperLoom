@@ -1,12 +1,13 @@
-"""Resilient Streamlit API client with retries, auto JWT refresh, and user-scoped caches."""
+"""Resilient httpx API client for PaperLoom Streamlit UI (single retry/refresh path)."""
 
 from __future__ import annotations
 
+import http.cookiejar
 import logging
 import time
 from typing import Any
 
-import requests
+import httpx
 import streamlit as st
 
 from frontend import state
@@ -19,9 +20,21 @@ _DEFAULT_MUTATION_TIMEOUT = 60.0
 _GET_RETRIES = 2
 
 
+class _RejectAllCookies(http.cookiejar.DefaultCookiePolicy):
+    """Prevent cross-session refresh-cookie leakage across Streamlit users."""
+
+    def set_ok(self, cookie: Any, request: Any) -> bool:
+        return False
+
+    def return_ok(self, cookie: Any, request: Any) -> bool:
+        return False
+
+
 @st.cache_resource
-def get_http_session() -> requests.Session:
-    return requests.Session()
+def get_http_session() -> httpx.Client:
+    client = httpx.Client(timeout=_DEFAULT_MUTATION_TIMEOUT)
+    client.cookies.jar.set_policy(_RejectAllCookies())
+    return client
 
 
 def auth_headers() -> dict[str, str]:
@@ -40,16 +53,12 @@ def _notify_error(message: str, icon: str = "⚠️") -> None:
     st.error(message)
 
 
-def refresh_access_token(backend_url: str, session: requests.Session | None = None) -> bool:
+def refresh_access_token(backend_url: str, session: httpx.Client | None = None) -> bool:
     refresh_tok = state.get_refresh_token()
     sess = session or get_http_session()
     payload: dict[str, Any] = {"refresh_token": refresh_tok} if refresh_tok else {}
     try:
-        r = sess.post(
-            f"{backend_url}/auth/refresh",
-            json=payload,
-            timeout=10,
-        )
+        r = sess.post(f"{backend_url}/auth/refresh", json=payload, timeout=10.0)
         if r.status_code == 200:
             data = r.json()
             user_obj = data.get("user") if isinstance(data.get("user"), dict) else {}
@@ -73,12 +82,13 @@ def api_request(
     show_error: bool = True,
     retries: int | None = None,
     timeout: float | None = None,
-    session: requests.Session | None = None,
+    session: httpx.Client | None = None,
     include_auth: bool = True,
+    auth_token_override: str | None = None,
     **kw: Any,
-) -> requests.Response | None:
-    meth = method.lower()
-    is_get = meth == "get"
+) -> httpx.Response | None:
+    meth = method.upper()
+    is_get = meth == "GET"
     max_retries = _GET_RETRIES if (retries is None and is_get) else int(retries or 0)
     req_timeout = (
         timeout
@@ -87,21 +97,26 @@ def api_request(
     )
     sess = session or get_http_session()
     url = f"{backend_url}{path}"
+    cur_token = auth_token_override
 
     last_exc: Exception | None = None
     refreshed = False
     for attempt in range(max_retries + 1):
         try:
-            headers = auth_headers() if include_auth else {}
-            resp = getattr(sess, meth)(
-                url,
-                headers=headers,
-                timeout=req_timeout,
-                **kw,
-            )
+            if not include_auth:
+                headers: dict[str, str] = {}
+            elif cur_token is not None:
+                headers = {"Authorization": f"Bearer {cur_token}"}
+            else:
+                headers = auth_headers()
+            extra_headers = kw.pop("headers", None)
+            if isinstance(extra_headers, dict):
+                headers = {**headers, **extra_headers}
+            resp = sess.request(meth, url, headers=headers, timeout=req_timeout, **kw)
             if include_auth and resp.status_code == 401 and not refreshed:
                 refreshed = True
                 if refresh_access_token(backend_url, session=sess):
+                    cur_token = state.get_token() or cur_token
                     continue
                 if show_error:
                     _notify_error("Session expired — please sign in again.", icon="🔒")
@@ -133,35 +148,18 @@ def api_request(
 
 
 def _cached_get_json(backend_url: str, path: str, token: str) -> Any | None:
-    """GET JSON helper with bounded retries and 401 refresh for cached UI reads."""
-    sess = get_http_session()
-    cur_token = token
-    refreshed = False
-    for attempt in range(_GET_RETRIES + 1):
-        try:
-            r = sess.get(
-                f"{backend_url}{path}",
-                headers={"Authorization": f"Bearer {cur_token}"},
-                timeout=_DEFAULT_GET_TIMEOUT,
-            )
-            if r.status_code == 401 and not refreshed:
-                refreshed = True
-                if refresh_access_token(backend_url, session=sess):
-                    cur_token = state.get_token() or cur_token
-                    continue
-                return None
-            if r.status_code in _RETRYABLE_STATUS and attempt < _GET_RETRIES:
-                time.sleep(0.25 * (attempt + 1))
-                continue
-            if r.status_code == 200:
-                return r.json()
-            logger.warning("cached GET %s HTTP %s", path, r.status_code)
-            return None
-        except Exception as exc:  # noqa: BLE001
-            if attempt < _GET_RETRIES:
-                time.sleep(0.25 * (attempt + 1))
-                continue
-            logger.warning("cached GET %s error: %s", path, exc)
+    r = api_request(
+        backend_url,
+        "GET",
+        path,
+        show_error=False,
+        auth_token_override=token,
+    )
+    if r is None:
+        return None
+    if r.status_code == 200:
+        return r.json()
+    logger.warning("cached GET %s HTTP %s", path, r.status_code)
     return None
 
 
@@ -186,8 +184,17 @@ def fetch_analysis_cached(
     return _cached_get_json(backend_url, f"/chats/{chat_id}/analysis", _token)
 
 
+@st.cache_data(ttl=60, max_entries=4, show_spinner=False)
+def fetch_health_cached(backend_url: str) -> dict[str, Any] | None:
+    r = api_request(
+        backend_url, "GET", "/health", show_error=False, include_auth=False, timeout=5.0
+    )
+    if r is not None and r.status_code == 200:
+        return r.json()
+    return None
+
+
 def invalidate_data_caches() -> None:
-    """Clear all short-TTL user-facing caches after mutations or logout (fixes H-20)."""
     fetch_chats_cached.clear()
     fetch_analysis_cached.clear()
     try:

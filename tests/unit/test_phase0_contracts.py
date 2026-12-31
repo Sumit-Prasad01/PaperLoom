@@ -12,28 +12,24 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from langchain_core.documents import Document
 
 from frontend import analysis_ui
-from src.research_intelligence_system.domain.schemas import LiteratureReviewOutput, ThemesOutput
-from src.research_intelligence_system.knowledge_graph import (
+from src.paperloom.domain.schemas import LiteratureReviewOutput, ThemesOutput
+from src.paperloom.domain.text_chunks import Document
+from src.paperloom.knowledge_graph import (
     graph_evolution_tracker as evo_mod,
 )
-from src.research_intelligence_system.knowledge_graph import graphrag
-from src.research_intelligence_system.knowledge_graph.graph_evolution_tracker import (
+from src.paperloom.knowledge_graph import graphrag
+from src.paperloom.knowledge_graph.graph_evolution_tracker import (
     GraphEvolutionTracker,
 )
-from src.research_intelligence_system.knowledge_graph.neo4j_service import Neo4jService
-from src.research_intelligence_system.pipeline import ingest, stages
-from src.research_intelligence_system.rag import qa, retriever, verifier
-from src.research_intelligence_system.rag.pdf_backends import ParsedDocument
+from src.paperloom.knowledge_graph.store import Neo4jService
+from src.paperloom.pipeline import ingest, stages
+from src.paperloom.rag import qa, retriever, verifier
+from src.paperloom.rag.pdf import ParsedDocument
 from tests.fakes import FakeCrossEncoder
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="F-01: snapshots count full graph after all papers are built and scramble order on rerun",
-)
 @pytest.mark.asyncio
 async def test_f01_evolution_snapshots_are_cumulative_and_order_stable(monkeypatch) -> None:
     saved: dict[str, dict[str, Any]] = {}
@@ -46,27 +42,22 @@ async def test_f01_evolution_snapshots_are_cumulative_and_order_stable(monkeypat
         saved[paper_id] = {"chat_id": chat_id, "paper_id": paper_id, **kw}
         return SimpleNamespace(**saved[paper_id])
 
-    # Simulate a Neo4j graph that already contains all 3 papers (2 unique nodes per paper = 6 total)
-    # and respects a prefix paper_id filter if the query supplies one.
     class _PrefixAwareNeo4j:
-        def _run(self, query: str, **params: Any) -> list[dict[str, int]]:
+        def count_entity_graph(
+            self, _chat_id: str, prefix_paper_ids: list[str] | None = None
+        ) -> tuple[int, int]:
             all_papers = {"p1": 2, "p2": 2, "p3": 2}
-            prefix = params.get("paper_ids") or params.get("prefix_ids")
-            if prefix:
-                total = sum(v for k, v in all_papers.items() if k in set(prefix))
-            elif "paper_id" in params and "$paper_id" in query:
-                total = all_papers.get(str(params["paper_id"]), 6)
+            if prefix_paper_ids is not None:
+                total = sum(v for k, v in all_papers.items() if k in set(prefix_paper_ids))
             else:
                 total = sum(all_papers.values())
-            key = "node_count" if "node_count" in query else "edge_count"
-            return [{key: total}]
+            return total, total
 
-    import src.research_intelligence_system.database.paper_repository as paper_repo
-    import src.research_intelligence_system.knowledge_graph.neo4j_service as neo_mod
+    import src.paperloom.database.repos.snapshots as snap_repo
 
-    monkeypatch.setattr(neo_mod, "Neo4jService", _PrefixAwareNeo4j)
-    monkeypatch.setattr(paper_repo, "get_chat_snapshots", _get_snaps)
-    monkeypatch.setattr(paper_repo, "save_snapshot", _save_snap)
+    monkeypatch.setattr(evo_mod, "Neo4jService", _PrefixAwareNeo4j)
+    monkeypatch.setattr(snap_repo, "get_chat_snapshots", _get_snaps)
+    monkeypatch.setattr(snap_repo, "save_snapshot", _save_snap)
 
     tracker = GraphEvolutionTracker()
     await tracker.record_snapshot(
@@ -112,13 +103,8 @@ async def test_f01_evolution_snapshots_are_cumulative_and_order_stable(monkeypat
         research_gaps=[],
     )
     assert saved["p1"]["snapshot_order"] == 1
-    evo_mod.close_evolution_pool()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="F-02: ingest_pdf skips cleanup when paper_id is pre-reserved by API/worker",
-)
 @pytest.mark.asyncio
 async def test_f02_prereserved_ingest_failure_rolls_back_all_artifacts(
     monkeypatch, tmp_path: Path
@@ -377,10 +363,6 @@ def test_f06_filter_triples_fails_closed_when_reranker_errors(monkeypatch) -> No
     assert out[0]["is_supported"] is not True
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="F-08: ACHIEVES materialization merges EVALUATED_ON by paper_id only, overwriting multi-metric edges",
-)
 def test_f08_multi_metric_achieves_edges_are_keyed_by_metric() -> None:
     queries: list[tuple[str, dict[str, Any]]] = []
 
@@ -420,9 +402,12 @@ def test_f08_multi_metric_achieves_edges_are_keyed_by_metric() -> None:
             {"subject": "Transformer", "relation": "ACHIEVES", "object": "0.83 COMET on WMT14"},
         ],
     )
-    eval_merges = [q for q, _ in queries if "MERGE (s)-[ev:EVALUATED_ON" in q]
-    assert len(eval_merges) == 2
-    assert all("metric:" in q for q in eval_merges)
+    eval_merges = [(q, p) for q, p in queries if "MERGE (s)-[ev:EVALUATED_ON" in q]
+    assert len(eval_merges) == 1
+    q, params = eval_merges[0]
+    assert "metric:" in q
+    metrics = {r["achieves"]["metric"] for r in params["rows"]}
+    assert metrics == {"BLEU", "COMET"}
 
 
 @pytest.mark.asyncio

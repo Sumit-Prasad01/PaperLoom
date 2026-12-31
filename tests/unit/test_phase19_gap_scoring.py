@@ -12,14 +12,14 @@ from evaluation.runners.gap_runner import (
     _rank_metrics,
     run_gap_eval,
 )
-from src.research_intelligence_system.domain.prompts import PROMPT_VERSIONS
-from src.research_intelligence_system.domain.schemas import (
+from src.paperloom.domain.prompts import PROMPT_VERSIONS
+from src.paperloom.domain.schemas import (
     CrossPaperGapItem,
     CrossPaperGapOutput,
     GapInterpretationOutput,
     ResearchGapItem,
 )
-from src.research_intelligence_system.knowledge_graph.gap_scoring import (
+from src.paperloom.knowledge_graph.gap_scoring import (
     assess_domain_compatibility,
     build_adjacency,
     compute_gap_composite_score,
@@ -30,10 +30,10 @@ from src.research_intelligence_system.knowledge_graph.gap_scoring import (
     score_plausibility,
     score_workspace_novelty,
 )
-from src.research_intelligence_system.knowledge_graph.graph_evolution_tracker import (
+from src.paperloom.knowledge_graph.graph_evolution_tracker import (
     GraphEvolutionTracker,
 )
-from src.research_intelligence_system.pipeline import stages
+from src.paperloom.pipeline import stages
 
 
 def test_zero_eval_corpus_coupling_in_runtime_src():

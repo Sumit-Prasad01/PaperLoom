@@ -8,8 +8,8 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from alembic import context
-from src.research_intelligence_system.config.settings import settings
-from src.research_intelligence_system.database.models import Base
+from src.paperloom.config.settings import settings
+from src.paperloom.database.models import Base
 
 config = context.config
 

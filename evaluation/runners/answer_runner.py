@@ -8,8 +8,6 @@ import re
 import time
 from typing import Any
 
-from langchain_core.documents import Document
-
 from evaluation.datasets import load_jsonl
 from evaluation.metrics import (
     build_provenance_metadata,
@@ -22,20 +20,21 @@ from evaluation.metrics import (
     sample_gpu_vram_mb,
     token_f1,
 )
-from src.research_intelligence_system.config.settings import settings
-from src.research_intelligence_system.constants import DENSE_FETCH_K, FINAL_TOP_K
-from src.research_intelligence_system.infra.ollama_client import ChatMessage, ollama_client
-from src.research_intelligence_system.rag.qa import (
+from src.paperloom.config.settings import settings
+from src.paperloom.constants import DENSE_FETCH_K, FINAL_TOP_K
+from src.paperloom.domain.text_chunks import Document
+from src.paperloom.infra.ollama_client import ChatMessage, ollama_client
+from src.paperloom.rag.qa import (
     ABSTENTION_MESSAGE,
     _build_prompt,
     assemble_budgeted_context,
 )
-from src.research_intelligence_system.rag.reranker import get_reranker
-from src.research_intelligence_system.rag.retriever import _BM25Index, _rrf_fuse
-from src.research_intelligence_system.rag.router import route_query
-from src.research_intelligence_system.rag.vector_store import active_embedding_dim
-from src.research_intelligence_system.utils.logger import get_logger
-from src.research_intelligence_system.utils.observability import begin_stage_usage, end_stage_usage
+from src.paperloom.rag.reranker import get_reranker
+from src.paperloom.rag.retriever import _BM25Index, _rrf_fuse
+from src.paperloom.rag.router import route_query
+from src.paperloom.rag.vector_store import active_embedding_dim
+from src.paperloom.utils.logger import get_logger
+from src.paperloom.utils.observability import begin_stage_usage, end_stage_usage
 from tests.fakes import FakeCrossEncoder, FakeEmbeddings, FakeLLM
 
 logger = get_logger(__name__)
@@ -167,7 +166,7 @@ def _overlap_score(a: str, b: str, *, strip_stopwords: bool = False) -> float:
 def _get_retrieval_stack(mode: str):
     if mode == "fake":
         return FakeEmbeddings(dim=active_embedding_dim()), FakeCrossEncoder()
-    from src.research_intelligence_system.rag.vector_store import _store
+    from src.paperloom.rag.vector_store import _store
 
     reranker = get_reranker()
     if reranker is None:

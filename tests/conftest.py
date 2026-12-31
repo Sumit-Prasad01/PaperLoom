@@ -10,7 +10,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Prevent import-time model loading/downloads during tests.
-os.environ.setdefault("AMARIS_DISABLE_PREWARM", "1")
+os.environ.setdefault("PAPERLOOM_DISABLE_PREWARM", "1")
 os.environ.setdefault("SECRET_KEY", "test-secret-key-for-unit-tests-only")
 os.environ.setdefault(
     "DATABASE_URL",

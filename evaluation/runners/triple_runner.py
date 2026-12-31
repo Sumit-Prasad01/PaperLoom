@@ -17,24 +17,24 @@ from evaluation.metrics import (
     sample_gpu_vram_mb,
     triple_precision_recall_f1,
 )
-from src.research_intelligence_system.config.settings import settings
-from src.research_intelligence_system.domain.schemas import (
+from src.paperloom.config.settings import settings
+from src.paperloom.domain.schemas import (
     RELATION_ALIASES,
     VALID_RELATIONS,
     ExtractedEntities,
     KnowledgeTriple,
     TripleListOutput,
 )
-from src.research_intelligence_system.infra.ollama_client import ollama_client
-from src.research_intelligence_system.knowledge_graph.canonicalize import (
+from src.paperloom.infra.ollama_client import ollama_client
+from src.paperloom.knowledge_graph.canonicalize import (
     canonicalize_entities,
     canonicalize_triples,
     evaluate_alias_pairs,
     parse_achieves_object,
 )
-from src.research_intelligence_system.pipeline import stages
-from src.research_intelligence_system.rag import verifier
-from src.research_intelligence_system.utils.observability import begin_stage_usage, end_stage_usage
+from src.paperloom.pipeline import stages
+from src.paperloom.rag import verifier
+from src.paperloom.utils.observability import begin_stage_usage, end_stage_usage
 from tests.fakes import FakeCrossEncoder, _ScoreArray
 
 _SWEEP_THRESHOLDS: tuple[float, ...] = (0.35, 0.45, 0.55, 0.65, 0.75, 0.85)

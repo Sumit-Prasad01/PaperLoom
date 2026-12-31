@@ -23,15 +23,14 @@ from unittest.mock import MagicMock
 import httpx
 import pymupdf
 import pytest
-from langchain_core.documents import Document
 
 from evaluation import metrics
 from evaluation import run as eval_run
 from evaluation.datasets import corpus_loader, download_papers
-from src.research_intelligence_system.config.settings import settings
-from src.research_intelligence_system.rag import (
+from src.paperloom.config.settings import settings
+from src.paperloom.domain.text_chunks import Document
+from src.paperloom.rag import (
     chunking,
-    pdf_backends,
     pdf_parser,
     qa,
     reranker,
@@ -39,14 +38,17 @@ from src.research_intelligence_system.rag import (
     vector_store,
     verifier,
 )
-from src.research_intelligence_system.utils import (
+from src.paperloom.rag import pdf as pdf_pkg
+from src.paperloom.rag.pdf import docling_backend, pymupdf_backend
+from src.paperloom.rag.pdf import protocol as pdf_protocol
+from src.paperloom.utils import (
     custom_exception,
     exporters,
     hf_loader,
     observability,
     text_utils,
 )
-from src.research_intelligence_system.utils import logger as app_logger
+from src.paperloom.utils import logger as app_logger
 from tests.fakes import FakeCrossEncoder
 
 
@@ -179,17 +181,19 @@ class TestVectorStore:
         assert vector_store._get_cached(key1)[0][0].metadata["k"] == 1
 
         # Expired entry removed on read
-        now = time.time()
-        monkeypatch.setattr(vector_store.time, "time", lambda: now + vector_store._CACHE_TTL + 5)
+        now = time.monotonic()
+        monkeypatch.setattr(
+            vector_store.time, "monotonic", lambda: now + vector_store._CACHE_TTL + 5
+        )
         assert vector_store._get_cached(key1) is None
 
         # Overflow evicts expired first, then oldest active
         monkeypatch.setattr(vector_store, "_MAX_CACHE_SIZE", 2)
-        monkeypatch.setattr(vector_store.time, "time", lambda: 100.0)
+        monkeypatch.setattr(vector_store.time, "monotonic", lambda: 100.0)
         vector_store._set_cache("c1:old", docs)
-        monkeypatch.setattr(vector_store.time, "time", lambda: 105.0)
+        monkeypatch.setattr(vector_store.time, "monotonic", lambda: 105.0)
         vector_store._set_cache("c2:new", docs)
-        monkeypatch.setattr(vector_store.time, "time", lambda: 106.0)
+        monkeypatch.setattr(vector_store.time, "monotonic", lambda: 106.0)
         vector_store._set_cache("c1:newest", docs)
         assert "c1:old" not in vector_store._search_cache
         vector_store.invalidate_search_cache("c1")
@@ -197,9 +201,9 @@ class TestVectorStore:
         assert "c2:new" in vector_store._search_cache
 
         # Expired eviction path (fill cache to _MAX_CACHE_SIZE=2 first)
-        monkeypatch.setattr(vector_store.time, "time", lambda: 105.0)
+        monkeypatch.setattr(vector_store.time, "monotonic", lambda: 105.0)
         vector_store._set_cache("c2:other", docs)
-        monkeypatch.setattr(vector_store.time, "time", lambda: 500.0)
+        monkeypatch.setattr(vector_store.time, "monotonic", lambda: 500.0)
         vector_store._set_cache("c3:fresh", docs)
         assert "c2:new" not in vector_store._search_cache
         assert "c2:other" not in vector_store._search_cache
@@ -556,11 +560,18 @@ class TestRetriever:
                 None,
             ),
         ]
-        monkeypatch.setattr(retriever, "_store", SimpleNamespace(client=fake_client))
+        monkeypatch.setattr(
+            retriever,
+            "scroll_chunks",
+            lambda _cid, **_kw: [
+                Document(page_content="alpha beta", metadata={"chunk_id": "1"}),
+                Document(page_content="gamma delta", metadata={"chunk_id": "2"}),
+            ],
+        )
         idx = retriever._build_bm25("chat-1")
         assert len(idx.docs) == 2
 
-        fake_client.scroll.side_effect = [([], None)]
+        monkeypatch.setattr(retriever, "scroll_chunks", lambda _cid, **_kw: [])
         with pytest.raises(retriever.CustomException, match="No documents"):
             retriever._build_bm25("empty-chat")
 
@@ -574,7 +585,7 @@ class TestRetriever:
         )
         monkeypatch.setitem(
             sys.modules,
-            "src.research_intelligence_system.knowledge_graph.neo4j_service",
+            "src.paperloom.knowledge_graph.store",
             fake_neo4j_mod,
         )
         assert "Attention" in retriever._get_graph_context("c1", "Tell me about BERT")
@@ -584,7 +595,7 @@ class TestRetriever:
 
         monkeypatch.setitem(
             sys.modules,
-            "src.research_intelligence_system.knowledge_graph.neo4j_service",
+            "src.paperloom.knowledge_graph.store",
             SimpleNamespace(Neo4jService=_boom_neo4j),
         )
         assert retriever._get_graph_context("c1", "Tell me about BERT") == ""
@@ -728,12 +739,12 @@ class TestQA:
 
         monkeypatch.setitem(
             sys.modules,
-            "src.research_intelligence_system.database.database",
+            "src.paperloom.database.engine",
             SimpleNamespace(AsyncSessionLocal=lambda: _FakeSession()),
         )
         monkeypatch.setitem(
             sys.modules,
-            "src.research_intelligence_system.database.paper_repository",
+            "src.paperloom.database.repos.papers",
             SimpleNamespace(get_chat_analyses=_get_analyses),
         )
         txt = await qa._get_paper_context("c1")
@@ -744,7 +755,7 @@ class TestQA:
 
         monkeypatch.setitem(
             sys.modules,
-            "src.research_intelligence_system.database.paper_repository",
+            "src.paperloom.database.repos.papers",
             SimpleNamespace(get_chat_analyses=_empty_analyses),
         )
         assert await qa._get_paper_context("c1") == ""
@@ -754,7 +765,7 @@ class TestQA:
 
         monkeypatch.setitem(
             sys.modules,
-            "src.research_intelligence_system.database.paper_repository",
+            "src.paperloom.database.repos.papers",
             SimpleNamespace(get_chat_analyses=_broken_analyses),
         )
         assert await qa._get_paper_context("c1") == ""
@@ -1075,24 +1086,24 @@ class _NullCtx:
         return False
 
 
-# ── pdf_backends.py & pdf_parser.py ──────────────────────────────────────────
+# ── rag/pdf/* & pdf_parser.py ────────────────────────────────────────────────
 class TestPdfBackendsAndParser:
     def test_pymupdf_helpers_and_multipage_parse(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        assert pdf_backends.table_to_markdown([]) == ""
-        md = pdf_backends.table_to_markdown([["A|B", "C"], ["1"], ["", ""]])
+        assert pdf_protocol.table_to_markdown([]) == ""
+        md = pdf_protocol.table_to_markdown([["A|B", "C"], ["1"], ["", ""]])
         assert r"A\|B" in md and "| 1 |  |" in md
 
-        assert pdf_backends._is_equation_text("x") is False
-        assert pdf_backends._is_equation_text("∑ x = λ + μ") is True
-        assert pdf_backends._rect_overlaps((0, 0, 10, 10), (20, 20, 30, 30)) is False
-        assert pdf_backends._rect_overlaps((0, 0, 10, 10), (0, 0, 10, 10)) is True
-        assert pdf_backends._rect_overlaps((0, 0, 10, 10), (6, 0, 16, 10)) is False
+        assert pdf_protocol.is_equation_text("x") is False
+        assert pdf_protocol.is_equation_text("∑ x = λ + μ") is True
+        assert pymupdf_backend._rect_overlaps((0, 0, 10, 10), (20, 20, 30, 30)) is False
+        assert pymupdf_backend._rect_overlaps((0, 0, 10, 10), (0, 0, 10, 10)) is True
+        assert pymupdf_backend._rect_overlaps((0, 0, 10, 10), (6, 0, 16, 10)) is False
 
         # _order_two_column_blocks: single item, trailing References, single-column fallback
         single = [{"kind": "text", "bbox": (0, 0, 100, 10), "text": "only"}]
-        assert pdf_backends._order_two_column_blocks(single, 600.0) == single
+        assert pymupdf_backend._order_two_column_blocks(single, 600.0) == single
         with_refs = [
             {"kind": "text", "bbox": (20, 10, 580, 30), "text": "Wide Title"},
             {"kind": "text", "bbox": (20, 60, 280, 90), "text": "L1"},
@@ -1102,18 +1113,18 @@ class TestPdfBackendsAndParser:
             {"kind": "text", "bbox": (20, 200, 580, 220), "text": "Wide Footer"},
             {"kind": "text", "bbox": (20, 300, 580, 330), "text": "References\n[1] Ref"},
         ]
-        ordered = [b["text"] for b in pdf_backends._order_two_column_blocks(with_refs, 600.0)]
+        ordered = [b["text"] for b in pymupdf_backend._order_two_column_blocks(with_refs, 600.0)]
         assert ordered[0] == "Wide Title" and ordered[-1].startswith("References")
         assert ordered.index("L2") < ordered.index("R1")
 
         # Rich generated PDF: multi-page, two-column, centered block, table with |, image/logo, refs
         pdf_path = _build_rich_pdf(tmp_path / "rich.pdf")
-        assert pdf_backends.check_pdf_page_limit(str(pdf_path), max_pages=10) == 2
-        with pytest.raises(pdf_backends.CustomException, match="exceeding limit"):
-            pdf_backends.check_pdf_page_limit(str(pdf_path), max_pages=1)
+        assert pdf_protocol.check_pdf_page_limit(str(pdf_path), max_pages=10) == 2
+        with pytest.raises(pdf_protocol.CustomException, match="exceeding limit"):
+            pdf_protocol.check_pdf_page_limit(str(pdf_path), max_pages=1)
 
         monkeypatch.setattr(settings, "EXTRACT_FIGURES", True)
-        parsed = pdf_backends.PyMuPDFParser().parse(str(pdf_path))
+        parsed = pymupdf_backend.PyMuPDFParser().parse(str(pdf_path))
         assert parsed.parser_name == "pymupdf"
         assert len(parsed.pages) == 2
         assert parsed.tables and any("|" in t.markdown for t in parsed.tables)
@@ -1127,7 +1138,7 @@ class TestPdfBackendsAndParser:
         # Inline references split
         inline_pdf = _build_inline_refs_pdf(tmp_path / "inline_refs.pdf")
         monkeypatch.setattr(settings, "EXTRACT_FIGURES", False)
-        inline_parsed = pdf_backends.PyMuPDFParser().parse(str(inline_pdf))
+        inline_parsed = pymupdf_backend.PyMuPDFParser().parse(str(inline_pdf))
         assert "Inline Reference Paper" in inline_parsed.references_raw
         assert inline_parsed.figures == []
 
@@ -1229,10 +1240,10 @@ class TestPdfBackendsAndParser:
         )
         fake_converter = MagicMock()
         fake_converter.convert.return_value = SimpleNamespace(document=fake_doc)
-        monkeypatch.setattr(pdf_backends, "_get_docling_converter", lambda: fake_converter)
+        monkeypatch.setattr(docling_backend, "_get_docling_converter", lambda: fake_converter)
         monkeypatch.setattr(settings, "EXTRACT_FIGURES", True)
 
-        parsed = pdf_backends.DoclingParser().parse(str(pdf_path))
+        parsed = docling_backend.DoclingParser().parse(str(pdf_path))
         assert parsed.parser_name == "docling"
         assert len(parsed.tables) == 2
         assert len(parsed.figures) == 1 and parsed.figures[0].image_bytes is not None
@@ -1242,25 +1253,25 @@ class TestPdfBackendsAndParser:
 
         # Fallback figure extraction path when Docling returns zero image_bytes
         pic_with_img.get_image.return_value = None
-        fallback_fig = pdf_backends.ParsedFigure(
+        fallback_fig = pdf_protocol.ParsedFigure(
             page=0, caption="Fallback Fig", width=200, height=200, image_bytes=b"png"
         )
         with pytest.MonkeyPatch.context() as mp:
-            mp.setattr(pdf_backends, "extract_figures_from_pdf", lambda _p: [fallback_fig])
-            parsed_fb = pdf_backends.DoclingParser().parse(str(pdf_path))
+            mp.setattr(docling_backend, "extract_figures_from_pdf", lambda _p: [fallback_fig])
+            parsed_fb = docling_backend.DoclingParser().parse(str(pdf_path))
             assert parsed_fb.figures == [fallback_fig]
 
             # Fallback figure extraction failure logged and tolerated
             mp.setattr(
-                pdf_backends,
+                docling_backend,
                 "extract_figures_from_pdf",
                 lambda _p: (_ for _ in ()).throw(RuntimeError("fallback fail")),
             )
-            parsed_fb2 = pdf_backends.DoclingParser().parse(str(pdf_path))
+            parsed_fb2 = docling_backend.DoclingParser().parse(str(pdf_path))
             assert parsed_fb2.pages
 
         # _build_docling_pipeline_options CUDA + OCR, and lazy converter singleton
-        opts_cuda = pdf_backends._build_docling_pipeline_options(
+        opts_cuda = docling_backend._build_docling_pipeline_options(
             enable_ocr=True, device="cuda", extract_figures=False
         )
         assert opts_cuda.do_ocr is True
@@ -1279,7 +1290,9 @@ class TestPdfBackendsAndParser:
             {"image": b"", "width": 200, "height": 200, "ext": "png"},
             {"image": b"rawjpeg", "width": 200, "height": 200, "ext": "jpeg"},
         ]
-        monkeypatch.setattr(pdf_backends, "_match_nearest_figure_caption", lambda *_a, **_kw: "Fig")
+        monkeypatch.setattr(
+            pymupdf_backend, "_match_nearest_figure_caption", lambda *_a, **_kw: "Fig"
+        )
         with pytest.MonkeyPatch.context() as mp:
             import pymupdf as real_pymupdf
 
@@ -1289,15 +1302,13 @@ class TestPdfBackendsAndParser:
                 "Pixmap",
                 lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("conv fail")),
             )
-            extracted = pdf_backends.extract_figures_from_pdf(str(pdf_path))
+            extracted = pymupdf_backend.extract_figures_from_pdf(str(pdf_path))
             assert len(extracted) == 1 and extracted[0].image_ext == "jpeg"
 
         # Backend factory (including docling ImportError fallback)
-        assert isinstance(pdf_backends.get_pdf_parser("pymupdf"), pdf_backends.PyMuPDFParser)
-        assert isinstance(pdf_backends.get_pdf_parser("docling"), pdf_backends.DoclingParser)
-        assert isinstance(
-            pdf_backends.get_pdf_parser("unknown_backend"), pdf_backends.PyMuPDFParser
-        )
+        assert isinstance(pdf_pkg.get_pdf_parser("pymupdf"), pymupdf_backend.PyMuPDFParser)
+        assert isinstance(pdf_pkg.get_pdf_parser("docling"), docling_backend.DoclingParser)
+        assert isinstance(pdf_pkg.get_pdf_parser("unknown_backend"), pymupdf_backend.PyMuPDFParser)
         import builtins
 
         real_import = builtins.__import__
@@ -1308,7 +1319,7 @@ class TestPdfBackendsAndParser:
             return real_import(name, *args, **kwargs)
 
         monkeypatch.setattr(builtins, "__import__", _block_docling)
-        assert isinstance(pdf_backends.get_pdf_parser("docling"), pdf_backends.PyMuPDFParser)
+        assert isinstance(pdf_pkg.get_pdf_parser("docling"), pymupdf_backend.PyMuPDFParser)
 
     async def test_pdf_parser_orchestration_fallbacks_and_errors(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1318,9 +1329,9 @@ class TestPdfBackendsAndParser:
 
         fig_dir = tmp_path / "figs"
         figs = [
-            pdf_backends.ParsedFigure(page=0, image_bytes=None),
-            pdf_backends.ParsedFigure(page=0, image_bytes=b"img1", image_ext="weird"),
-            pdf_backends.ParsedFigure(page=1, image_bytes=b"img2", image_ext="JPG"),
+            pdf_protocol.ParsedFigure(page=0, image_bytes=None),
+            pdf_protocol.ParsedFigure(page=0, image_bytes=b"img1", image_ext="weird"),
+            pdf_protocol.ParsedFigure(page=1, image_bytes=b"img2", image_ext="JPG"),
         ]
         pdf_parser._persist_figure_images(figs, None)
         pdf_parser._persist_figure_images(figs, str(fig_dir))
@@ -1388,14 +1399,14 @@ class TestPdfBackendsAndParser:
             name = "pymupdf"
 
             def parse(self, _p: str):
-                return pdf_backends.ParsedDocument(pages=[], parser_name="pymupdf")
+                return pdf_protocol.ParsedDocument(pages=[], parser_name="pymupdf")
 
         monkeypatch.setattr(pdf_parser, "get_pdf_parser", lambda _b=None: _EmptyParser())
         with pytest.raises(pdf_parser.CustomException, match="No content extracted"):
             await pdf_parser.parse_pdf_document(str(pdf_path), backend="pymupdf")
 
         # Convenience wrappers
-        monkeypatch.setattr(pdf_parser, "get_pdf_parser", pdf_backends.get_pdf_parser)
+        monkeypatch.setattr(pdf_parser, "get_pdf_parser", pdf_pkg.get_pdf_parser)
         s_chunks, s_tables, s_refs = await pdf_parser.parse_pdf_structured(
             str(pdf_path), backend="pymupdf"
         )

@@ -9,7 +9,7 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     env:
-      AMARIS_DISABLE_PREWARM: "1"
+      PAPERLOOM_DISABLE_PREWARM: "1"
       FORCE_CPU: "true"
       HF_HUB_OFFLINE: "1"
       SECRET_KEY: "ci-only-placeholder-secret-key-at-least-32-bytes"
