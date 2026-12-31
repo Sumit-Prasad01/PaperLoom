@@ -243,7 +243,7 @@ async def execute_suite(
         else:
             raise ValueError(f"Unknown suite: {name}")
 
-    date_str = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+    date_str = dt.datetime.now(dt.UTC).strftime("%Y-%m-%d")
     report = (
         {
             "metadata": build_provenance_metadata(

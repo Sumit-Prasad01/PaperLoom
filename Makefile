@@ -6,7 +6,7 @@ endif
 
 PYTHON := $(if $(wildcard $(VENV_BIN)/python*),$(VENV_BIN)/python,python)
 
-.PHONY: install up down api ui test test-cov test-integration lint format smoke eval-gate eval-gate-negative
+.PHONY: install up down api ui test test-cov test-integration lint format typecheck smoke eval-gate eval-gate-negative
 
 install:
 	uv sync --frozen --group dev --inexact
@@ -34,6 +34,9 @@ test-integration:
 
 lint:
 	$(PYTHON) -m ruff check .
+
+typecheck:
+	$(PYTHON) -m mypy src api frontend evaluation scripts
 
 format:
 	$(PYTHON) -m ruff format .

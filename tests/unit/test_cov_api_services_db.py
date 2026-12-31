@@ -12,7 +12,7 @@ import json
 import os
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -124,7 +124,7 @@ class _FakeAsyncSession:
     async def refresh(self, obj: Any) -> None:
         if getattr(obj, "id", None) is None:
             obj.id = uuid.uuid4()
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         if hasattr(obj, "created_at") and getattr(obj, "created_at", None) is None:
             obj.created_at = now
         if hasattr(obj, "updated_at") and getattr(obj, "updated_at", None) is None:
@@ -845,7 +845,7 @@ async def test_auth_service_full_edge_cases(monkeypatch):
         await auth_service.decode_token(ref_wrong_type)
 
     no_jti = jwt.encode(
-        {"sub": "u1", "type": "access", "exp": datetime.now(timezone.utc) + timedelta(minutes=5)},
+        {"sub": "u1", "type": "access", "exp": datetime.now(UTC) + timedelta(minutes=5)},
         _TEST_SECRET,
         algorithm=ALGORITHM,
     )
@@ -918,7 +918,7 @@ async def test_auth_service_full_edge_cases(monkeypatch):
         await auth_service.rotate_refresh_token(_FakeAsyncSession(), access_tok)
 
     malformed = jwt.encode(
-        {"type": "refresh", "exp": datetime.now(timezone.utc) + timedelta(minutes=5)},
+        {"type": "refresh", "exp": datetime.now(UTC) + timedelta(minutes=5)},
         _TEST_SECRET,
         algorithm=ALGORITHM,
     )

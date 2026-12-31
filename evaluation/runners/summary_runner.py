@@ -95,6 +95,8 @@ async def run_summary_eval(
         for cls in (ExtractedEntities, SummaryPatchOutput)
     }
 
+    emb: Any
+    base_struct: Any
     if mode == "fake":
         emb = FakeEmbeddings(dim=active_embedding_dim())
         fake_ce = FakeCrossEncoder()
@@ -124,7 +126,7 @@ async def run_summary_eval(
             raise ValueError(f"Unexpected schema: {schema}")
 
         base_struct = _fake_struct
-        ollama_client.chat = _fake_chat  # type: ignore[method-assign]
+        ollama_client.chat = _fake_chat  # type: ignore[assignment,method-assign]
         verifier.score_pairs = lambda pairs, **_kw: [float(s) for s in fake_ce.predict(pairs)]  # type: ignore[assignment]
         embed_label = f"FakeEmbeddings({active_embedding_dim()}d)"
     else:
@@ -151,7 +153,7 @@ async def run_summary_eval(
             bucket["failed"] += 1
             raise
 
-    ollama_client.structured_chat = _tracked_struct  # type: ignore[method-assign]
+    ollama_client.structured_chat = _tracked_struct  # type: ignore[assignment,method-assign]
 
     configs = ("ollama_draft", "ollama_plus_critic")
     buckets: dict[str, dict[str, list[float]]] = {

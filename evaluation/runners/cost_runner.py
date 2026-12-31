@@ -87,8 +87,8 @@ async def run_cost_eval(
             raise ValueError(f"Unexpected schema {schema}")
 
         fake_ce = FakeCrossEncoder()
-        ollama_client.chat = _fake_chat  # type: ignore[method-assign]
-        ollama_client.structured_chat = _fake_struct  # type: ignore[method-assign]
+        ollama_client.chat = _fake_chat  # type: ignore[assignment,method-assign]
+        ollama_client.structured_chat = _fake_struct  # type: ignore[assignment,method-assign]
         verifier.score_pairs = lambda pairs, **_kw: [float(s) for s in fake_ce.predict(pairs)]  # type: ignore[assignment]
 
     async def _timed(paper_id: str, name: str, coro):

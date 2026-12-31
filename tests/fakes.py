@@ -309,7 +309,7 @@ class FakeRedis:
         self,
         first_list: str,
         second_list: str,
-        timeout: float = 0,
+        timeout: float = 0,  # noqa: ASYNC109 - mirrors redis-py blmove signature
         src: str = "LEFT",
         dest: str = "RIGHT",
     ) -> str | None:

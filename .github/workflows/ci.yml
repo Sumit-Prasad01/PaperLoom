@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    env:
+      AMARIS_DISABLE_PREWARM: "1"
+      FORCE_CPU: "true"
+      HF_HUB_OFFLINE: "1"
+      SECRET_KEY: "ci-only-placeholder-secret-key-at-least-32-bytes"
+      DATABASE_URL: "postgresql+asyncpg://ci:ci@127.0.0.1:5432/ci_db"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python and uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install locked dependencies
+        run: uv sync --frozen --group dev
+
+      - name: Ruff lint
+        run: uv run ruff check .
+
+      - name: Ruff format check
+        run: uv run ruff format --check .
+
+      - name: Mypy type check
+        run: uv run mypy src api frontend evaluation scripts
+
+      - name: Unit tests
+        run: uv run pytest -m "not integration and not gpu" --cov
+
+      - name: Offline evaluation regression gate
+        run: uv run python -m evaluation.regression_gate

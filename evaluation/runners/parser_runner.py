@@ -44,10 +44,13 @@ async def run_parser_eval(
             return found, False
         return sorted(Path("tests/fixtures").glob("*.pdf")), True
 
+    active_paths: list[Path]
     if pdf_paths is None:
-        pdf_paths, fallback_fixtures_used = await asyncio.to_thread(_discover_pdfs)
+        active_paths, fallback_fixtures_used = await asyncio.to_thread(_discover_pdfs)
+    else:
+        active_paths = list(pdf_paths)
     if limit is not None:
-        pdf_paths = pdf_paths[:limit]
+        active_paths = active_paths[:limit]
 
     selected_backends = backends or (["pymupdf"] if mode == "fake" else ["pymupdf", "docling"])
     results: dict[str, dict[str, float]] = {}
@@ -64,7 +67,7 @@ async def run_parser_eval(
         ref_chars: list[int] = []
         failures = 0
 
-        for path in pdf_paths:
+        for path in active_paths:
             t0 = time.perf_counter()
             ok = True
             err_msg = ""
@@ -112,7 +115,7 @@ async def run_parser_eval(
                 }
             )
 
-        fail_rate = failures / len(pdf_paths) if pdf_paths else 0.0
+        fail_rate = failures / len(active_paths) if active_paths else 0.0
         lat_ci = cluster_bootstrap_ci(latencies, lat_groups, n_resamples=500, seed=seed)
         agg = {
             "avg_parse_ms": lat_ci["mean"],
@@ -157,7 +160,7 @@ async def run_parser_eval(
             split="all",
             extra={
                 "source": source,
-                "pdf_count": len(pdf_paths),
+                "pdf_count": len(active_paths),
                 "fallback_fixtures_used": fallback_fixtures_used,
                 "vram_mb": vram_mb,
             },

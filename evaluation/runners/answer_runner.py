@@ -268,7 +268,8 @@ async def run_answer_eval(
 
         fake = FakeLLM(handler=_fake_handler)
 
-        async def _call_llm(prompt: str, _model: str) -> str:
+        async def _call_llm(prompt: str, target_model: str) -> str:
+            _ = target_model
             return fake.invoke(prompt).content
 
         ans_name = judge_name = "FakeLLM(deterministic)"

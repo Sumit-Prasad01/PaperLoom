@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+from typing import Any
 
 from sqlalchemy import select
 
@@ -25,7 +26,7 @@ async def find_orphan_chats(delete_orphans: bool = False) -> list[str]:
             return []
 
         async with AsyncSessionLocal() as db:
-            result = await db.execute(select(Chat.id).where(Chat.is_deleted.is_(False)))
+            result: Any = await db.execute(select(Chat.id).where(Chat.is_deleted.is_(False)))
             active_chats = {str(row[0]) for row in result.all()}
 
         orphans = sorted(graph_chats - active_chats)

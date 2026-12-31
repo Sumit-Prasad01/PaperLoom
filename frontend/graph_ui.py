@@ -88,7 +88,7 @@ def filter_graph_elements(
         if str(e.get("source")) in kept_ids
         and str(e.get("target")) in kept_ids
         and (relations is None or e.get("relation") in relations)
-        and float(e.get("confidence") if e.get("confidence") is not None else 1.0)
+        and float(raw_c if (raw_c := e.get("confidence")) is not None else 1.0)
         >= float(min_confidence)
         and (not paper_id or not e.get("paper_id") or str(e.get("paper_id")) == str(paper_id))
     ]
@@ -390,7 +390,7 @@ def render_knowledge_graph_tab(
             str(e["source"]),
             str(e["target"]),
             str(e.get("relation") or "RELATED_TO"),
-            float(e.get("confidence") if e.get("confidence") is not None else 1.0),
+            float(raw_c if (raw_c := e.get("confidence")) is not None else 1.0),
             float(e["faithfulness_score"]) if e.get("faithfulness_score") is not None else None,
         )
         for e in edges

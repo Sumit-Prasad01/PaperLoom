@@ -6,7 +6,7 @@ import csv
 import io
 import re
 from collections.abc import Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from src.research_intelligence_system.utils.text_utils import clean_paper_title
@@ -210,7 +210,7 @@ def build_lit_review_markdown(lit: dict[str, Any]) -> str:
         "# Literature Review",
         "",
         f"**Overall Quality:** {float(lit.get('overall_quality') or 0.0):.1f}/10",
-        f"**Exported (UTC):** {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
+        f"**Exported (UTC):** {datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}",
         "",
     ]
     if themes:
@@ -242,9 +242,7 @@ def build_lit_review_docx(lit: dict[str, Any]) -> bytes:
     doc = Document()
     doc.add_heading("Literature Review", level=0)
     doc.add_paragraph(f"Overall Quality: {float(lit.get('overall_quality') or 0.0):.1f}/10")
-    doc.add_paragraph(
-        f"Exported (UTC): {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}"
-    )
+    doc.add_paragraph(f"Exported (UTC): {datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}")
 
     themes = [t if isinstance(t, str) else t.get("gap", str(t)) for t in (lit.get("themes") or [])]
     if themes:
@@ -282,7 +280,7 @@ def build_lit_review_docx(lit: dict[str, Any]) -> bytes:
 def build_lit_review_latex(lit: dict[str, Any], bib_stem: str = "references") -> str:
     """Render literature review as a self-contained LaTeX document paired with a .bib file."""
     themes = [t if isinstance(t, str) else t.get("gap", str(t)) for t in (lit.get("themes") or [])]
-    utc_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    utc_date = datetime.now(UTC).strftime("%Y-%m-%d")
     lines = [
         r"\documentclass[11pt]{article}",
         r"\usepackage[utf8]{inputenc}",

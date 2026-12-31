@@ -425,7 +425,7 @@ async def run_triple_eval(
         [m["f1"] for m in mat_metrics], groups, n_resamples=n_resamples, seed=seed
     )
 
-    agg = {
+    agg: dict[str, Any] = {
         "before_filter": {
             "precision": mean(m["precision"] for m in before_metrics),
             "recall": mean(m["recall"] for m in before_metrics),

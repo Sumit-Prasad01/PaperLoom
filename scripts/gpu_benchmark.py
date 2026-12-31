@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -110,7 +110,7 @@ def _write_report(rows: list[dict[str, Any]], gpu_info: dict[str, Any], device: 
     lines = [
         "# AMARIS GPU VRAM Budget & Measured Benchmarks",
         "",
-        f"- **Generated:** {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
+        f"- **Generated:** {datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}",
         f"- **Device:** `{gpu_info.get('device', device)}`",
         f"- **CUDA available:** `{gpu_info.get('cuda_available', False)}`",
         f"- **Total VRAM:** `{gpu_info.get('total_mb', 0):.1f} MB`",

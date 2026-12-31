@@ -94,7 +94,7 @@ async def backfill(dry_run: bool = False) -> None:
                 )
             _store.client.delete(
                 collection_name=col,
-                points_selector=PointIdsList(points=point_ids),
+                points_selector=PointIdsList(points=list(point_ids)),
             )
             print(
                 f"[BACKFILLED] chat={chat_id} papers={len(resolvable)} removed_legacy={len(point_ids)}"

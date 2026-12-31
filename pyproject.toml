@@ -7,7 +7,7 @@ name = "research-intelligence-system"
 version = "0.1.0"
 description = "AMARIS: Autonomous Multi-Agent Research Intelligence System (Local Ollama + PDF-Only)"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 authors = [{ name = "Sumit Prasad" }]
 dependencies = [
     "aiofiles>=24.1.0",
@@ -21,6 +21,7 @@ dependencies = [
     "langchain-core>=0.3.0",
     "langchain-text-splitters>=0.3.0",
     "neo4j>=5.26.0",
+    "networkx>=3.0",
     "pandas>=2.2.0",
     "plotly>=5.24.0",
     "pydantic[email]>=2.9.0",
@@ -59,7 +60,7 @@ include = ["api*", "evaluation*", "frontend*", "src*"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py311"
 exclude = [".venv"]
 
 [tool.ruff.lint]
@@ -89,3 +90,4 @@ show_missing = true
 python_version = "3.11"
 ignore_missing_imports = true
 check_untyped_defs = true
+exclude = ["scripts[\\\\/]canonicalize_existing_graphs\\.py$"]

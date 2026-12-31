@@ -486,7 +486,7 @@ def build_provenance_metadata(
         "git_commit": commit,
         "git_dirty": git_dirty,
         "python": platform.python_version(),
-        "timestamp_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "timestamp_utc": dt.datetime.now(dt.UTC).isoformat(),
         "dataset_schema_version": ds_version,
         "dataset_sha256": ds_hashes,
         "prompt_versions": prompt_versions,

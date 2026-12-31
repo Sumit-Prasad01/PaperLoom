@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import bcrypt
@@ -83,7 +83,7 @@ def _create_token(
     user_id: str, username: str, token_type: str, ttl_minutes: int
 ) -> tuple[str, str]:
     jti = str(uuid.uuid4())
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     payload = {
         "sub": user_id,
         "username": username,
@@ -230,7 +230,7 @@ async def logout_user(token: str, refresh_token: str | None = None) -> None:
         access_sub = str(payload.get("sub")) if payload.get("sub") else None
         jti = payload.get("jti")
         exp = int(payload.get("exp") or 0)
-        ttl = exp - int(datetime.now(timezone.utc).timestamp())
+        ttl = exp - int(datetime.now(UTC).timestamp())
         if jti and ttl > 0:
             await blocklist_token(str(jti), ttl)
     except jwt.PyJWTError as exc:

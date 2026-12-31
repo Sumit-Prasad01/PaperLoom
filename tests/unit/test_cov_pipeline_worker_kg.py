@@ -8,7 +8,7 @@ import math
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -973,7 +973,7 @@ async def test_analysis_runner_happy_path_two_papers_and_helpers(
         id=uuid.uuid4(),
         filename="later_paper.pdf",
         paper_year=2024,
-        created_at=datetime(2024, 1, 2, tzinfo=timezone.utc),
+        created_at=datetime(2024, 1, 2, tzinfo=UTC),
         entities={},
         summaries={},
         refined_summary="s1",
@@ -993,7 +993,7 @@ async def test_analysis_runner_happy_path_two_papers_and_helpers(
         id=uuid.uuid4(),
         filename="earlier_paper.pdf",
         paper_year=2021,
-        created_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+        created_at=datetime(2024, 1, 1, tzinfo=UTC),
         entities={},
         summaries={},
         refined_summary="s2",
@@ -1228,7 +1228,7 @@ async def test_analysis_runner_resume_skip_non_fatal_cancel_and_all_failed(
         id=uuid.uuid4(),
         filename="paper1.pdf",
         paper_year=2023,
-        created_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+        created_at=datetime(2024, 1, 1, tzinfo=UTC),
         entities={"models": ["BERT"]},
         summaries={"comprehensive": "Cached summary"},
         refined_summary="Cached refined",
@@ -1611,7 +1611,11 @@ async def test_worker_run_forever_processes_job_and_handles_poll_error(
     poll_count = 0
 
     async def _blmove(
-        src: str, dst: str, timeout: float = 0, s_dir: str = "LEFT", d_dir: str = "RIGHT"
+        src: str,
+        dst: str,
+        timeout: float = 0,  # noqa: ASYNC109 - mirrors redis-py blmove signature
+        s_dir: str = "LEFT",
+        d_dir: str = "RIGHT",
     ) -> Any:
         nonlocal poll_count
         poll_count += 1

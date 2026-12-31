@@ -7,7 +7,7 @@ import logging
 import os
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from logging.handlers import TimedRotatingFileHandler
 from typing import Any
 
@@ -27,7 +27,7 @@ def _redact(text: str) -> str:
 class _JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "level": record.levelname,
             "logger": record.name,
             "message": _redact(record.getMessage()),
@@ -40,7 +40,7 @@ class _JsonFormatter(logging.Formatter):
 
 class _TextFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
-        base = f"{datetime.now(timezone.utc).isoformat()} | {record.levelname} | {record.name} | {record.getMessage()}"
+        base = f"{datetime.now(UTC).isoformat()} | {record.levelname} | {record.name} | {record.getMessage()}"
         return _redact(base)
 
 

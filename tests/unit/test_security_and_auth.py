@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import jwt
@@ -59,7 +59,7 @@ async def test_auth_bcrypt_pyjwt_and_h01_blocklist(monkeypatch):
             "sub": "u1",
             "jti": "expired-jti",
             "type": "access",
-            "exp": datetime.now(timezone.utc) - timedelta(minutes=5),
+            "exp": datetime.now(UTC) - timedelta(minutes=5),
         },
         settings.SECRET_KEY,
         algorithm=ALGORITHM,

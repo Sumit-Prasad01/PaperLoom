@@ -8,7 +8,7 @@ import io
 import json
 import logging
 import zipfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
@@ -53,7 +53,7 @@ def _build_summary_txt(paper: dict[str, Any]) -> str:
         f"Quality Score:      {quality:.1f}/10",
         f"Faithfulness:       {faith:.0%}",
         f"Hallucination Rate: {hall:.0%}",
-        f"Generated (UTC):    {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
+        f"Generated (UTC):    {datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}",
         "=" * 60,
         "",
         "COMPREHENSIVE SUMMARY",
@@ -233,7 +233,7 @@ def _build_graphml(papers: list[dict[str, Any]]) -> str:
 def _build_metadata_json(analysis: dict[str, Any]) -> str:
     papers = analysis.get("papers") or []
     meta = {
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
         "export_version": _EXPORT_FORMAT_VERSION,
         "papers": [
             {
@@ -318,7 +318,7 @@ def build_export_zip(
         _write("metadata.json", _build_metadata_json(analysis))
         manifest = {
             "format_version": _EXPORT_FORMAT_VERSION,
-            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "generated_at": datetime.now(UTC).isoformat(),
             "paper_count": len(papers),
             "files": sorted(files_written) + ["manifest.json"],
         }
@@ -347,7 +347,7 @@ def render_export_button(analysis: dict[str, Any]) -> None:
             str(papers[0].get("filename") or "analysis") if papers else "analysis",
             default="analysis",
         ).replace(" ", "_")
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+        stamp = datetime.now(UTC).strftime("%Y%m%d")
 
         with st.expander("📦 Export Results & Local Bibliography Import"):
             st.markdown(

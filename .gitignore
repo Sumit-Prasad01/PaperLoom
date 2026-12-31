@@ -83,6 +83,5 @@ docs/*
 !docs/GPU_BUDGET.md
 !docs/LOCAL_MODELS_OPTIMIZATION_PLAN.md
 evaluation/datasets/pdfs/
-uv.lock
 AGENTS.md
 .agents/*
