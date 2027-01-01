@@ -37,6 +37,7 @@ from src.paperloom.utils.observability import (
 logger = get_logger(__name__)
 _LOOP = "uvloop" if sys.platform != "win32" else "asyncio"
 _SESSION_PATH_RE = re.compile(r"(/auth/session/)[^/]+")
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
 @asynccontextmanager
@@ -111,7 +112,8 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def _timing(request: Request, call_next):
-        req_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+        raw_req_id = (request.headers.get("X-Request-ID") or "").strip()
+        req_id = raw_req_id if _REQUEST_ID_RE.fullmatch(raw_req_id) else uuid.uuid4().hex
         t_req = request_id_var.set(req_id)
         t_usr = user_id_var.set(None)
         t_chat = chat_id_var.set(None)
@@ -130,6 +132,13 @@ def create_app() -> FastAPI:
         res.headers.setdefault("X-Content-Type-Options", "nosniff")
         res.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         res.headers.setdefault("X-Frame-Options", "DENY")
+        res.headers.setdefault(
+            "Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"
+        )
+        if settings.is_production:
+            res.headers.setdefault(
+                "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+            )
         safe_path = _SESSION_PATH_RE.sub(r"\1[redacted]", request.url.path)
         t_log = request_id_var.set(req_id)
         try:
@@ -153,7 +162,7 @@ app = create_app()
 if __name__ == "__main__":
     uvicorn.run(
         "api.main:app",
-        host="0.0.0.0",
+        host="127.0.0.1",
         port=8000,
         reload=False,
         workers=1,

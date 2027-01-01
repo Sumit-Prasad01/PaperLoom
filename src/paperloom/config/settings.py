@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     OLLAMA_MODEL: str = "qwen3.5:4b"
     OLLAMA_VLM_MODEL: str = "qwen3.5:4b"
     OLLAMA_EMBEDDING_MODEL: str = "embeddinggemma-2:740m"
+    ALLOWED_LLM_MODELS: str = ""
     OLLAMA_THINK: bool = False
     OLLAMA_NUM_CTX: int = 8192
     OLLAMA_KEEP_ALIVE: str = "5m"
@@ -83,6 +84,13 @@ class Settings(BaseSettings):
     def trusted_proxy_set(self) -> list[str]:
         return [ip.strip() for ip in (self.TRUSTED_PROXIES or "").split(",") if ip.strip()]
 
+    @property
+    def allowed_llm_models(self) -> frozenset[str]:
+        configured = [m.strip() for m in (self.ALLOWED_LLM_MODELS or "").split(",") if m.strip()]
+        if configured:
+            return frozenset(configured)
+        return frozenset(m.strip() for m in (self.OLLAMA_MODEL, self.OLLAMA_VLM_MODEL) if m.strip())
+
 
 _WEAK_SECRET_MARKERS = (
     "replace-with",
@@ -94,7 +102,7 @@ _WEAK_SECRET_MARKERS = (
 
 
 def validate_startup_security(cfg: Settings | None = None) -> None:
-    """Fail fast when SECRET_KEY is missing, short (<32 chars), or placeholder."""
+    """Fail fast on weak SECRET_KEY or unsafe production cookie/CORS settings."""
     target = cfg or settings
     key = (target.SECRET_KEY or "").strip()
     lowered = key.lower()
@@ -102,6 +110,14 @@ def validate_startup_security(cfg: Settings | None = None) -> None:
         raise RuntimeError(
             "Insecure SECRET_KEY: must be at least 32 characters and not a placeholder value."
         )
+    if target.is_production:
+        if not target.COOKIE_SECURE:
+            raise RuntimeError("Insecure production config: COOKIE_SECURE must be True.")
+        origin = (target.FRONTEND_ORIGIN_URL or "").strip()
+        if not origin or origin == "*" or not origin.startswith("https://"):
+            raise RuntimeError(
+                "Insecure production config: FRONTEND_ORIGIN_URL must be a non-wildcard https:// origin."
+            )
 
 
 settings = Settings()

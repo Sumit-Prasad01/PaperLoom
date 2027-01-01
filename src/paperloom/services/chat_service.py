@@ -10,6 +10,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.paperloom.config.settings import settings
 from src.paperloom.constants import BASE_DIR, MAX_HISTORY, MAX_Q_CHARS
 from src.paperloom.database.repos.workspaces import get_chat_messages, save_message
 from src.paperloom.rag.qa import (
@@ -96,12 +97,24 @@ async def stream_chat_events(
     chat_id: str,
     user_message: str,
     llm_id: str,
-    db: AsyncSession,
+    db: AsyncSession | None = None,
 ) -> AsyncIterator[str | dict[str, Any]]:
-    """Persist user message, stream tokens incrementally, persist reply with query_type."""
+    """Persist user message, stream tokens incrementally, persist reply with query_type.
+
+    When ``db`` is ``None`` (default for SSE routes, F-15), short-lived sessions are opened only
+    around the initial history load/user-message write and final assistant write so no DB pool
+    connection is held idle while tokens stream.
+    """
+    from src.paperloom.database.engine import AsyncSessionLocal
+
     clean_msg = user_message.strip()[:MAX_Q_CHARS]
-    history = await _load_history_context(db, chat_id)
-    await save_message(db, chat_id, "user", clean_msg)
+    if db is not None:
+        history = await _load_history_context(db, chat_id)
+        await save_message(db, chat_id, "user", clean_msg)
+    else:
+        async with AsyncSessionLocal() as pre_db:
+            history = await _load_history_context(pre_db, chat_id)
+            await save_message(pre_db, chat_id, "user", clean_msg)
 
     full = ""
     sources: list[dict[str, Any]] = []
@@ -130,16 +143,29 @@ async def stream_chat_events(
 
     if full:
         full = sanitize_citations(full.strip(), len(sources))
-        await save_message(
-            db,
-            chat_id,
-            "assistant",
-            full,
-            source="stream",
-            confidence=float(confidence),
-            sources=sources,
-            query_type=query_type or None,
-        )
+        if db is not None:
+            await save_message(
+                db,
+                chat_id,
+                "assistant",
+                full,
+                source="stream",
+                confidence=float(confidence),
+                sources=sources,
+                query_type=query_type or None,
+            )
+        else:
+            async with AsyncSessionLocal() as post_db:
+                await save_message(
+                    post_db,
+                    chat_id,
+                    "assistant",
+                    full,
+                    source="stream",
+                    confidence=float(confidence),
+                    sources=sources,
+                    query_type=query_type or None,
+                )
     yield {
         "type": "sources",
         "sources": sources,
@@ -166,6 +192,21 @@ async def load_chat_history(chat_id: str, db: AsyncSession) -> list[dict[str, An
     ]
 
 
+def _safe_chat_dir(chat_id: str) -> str | None:
+    raw = str(chat_id or "")
+    if not raw or "\x00" in raw or os.path.basename(raw.replace("\\", "/")) != raw:
+        return None
+    base_real = os.path.realpath(BASE_DIR)
+    chat_dir = os.path.realpath(os.path.join(base_real, raw))
+    try:
+        in_base = os.path.commonpath([base_real, chat_dir]) == base_real
+    except ValueError:
+        return None
+    if not in_base or chat_dir == base_real:
+        return None
+    return chat_dir
+
+
 async def delete_chat_session(chat_id: str) -> dict[str, list[str]]:
     """Best-effort idempotent cleanup across Redis, caches, Qdrant, Neo4j, and local files."""
     from src.paperloom.knowledge_graph.store import Neo4jService
@@ -176,7 +217,7 @@ async def delete_chat_session(chat_id: str) -> dict[str, list[str]]:
         try:
             await async_delete_by_chat(chat_id)
         except Exception as exc:  # noqa: BLE001
-            failures.append(f"qdrant:{exc}")
+            failures.append("qdrant:error" if settings.is_production else f"qdrant:{exc}")
             logger.warning(f"[CHAT DELETE] Qdrant cleanup failed for chat_id={chat_id}: {exc}")
 
     async def _safe_graph() -> None:
@@ -186,7 +227,7 @@ async def delete_chat_session(chat_id: str) -> dict[str, list[str]]:
                 failures.append("neo4j:returned_false")
                 logger.warning(f"[CHAT DELETE] Neo4j reported failure for chat_id={chat_id}")
         except Exception as exc:  # noqa: BLE001
-            failures.append(f"neo4j:{exc}")
+            failures.append("neo4j:error" if settings.is_production else f"neo4j:{exc}")
             logger.warning(f"[CHAT DELETE] Neo4j cleanup failed for chat_id={chat_id}: {exc}")
 
     await asyncio.gather(
@@ -196,11 +237,15 @@ async def delete_chat_session(chat_id: str) -> dict[str, list[str]]:
         _safe_qdrant(),
         _safe_graph(),
     )
-    chat_dir = os.path.join(BASE_DIR, str(chat_id))
+    chat_dir = _safe_chat_dir(chat_id)
+    if chat_dir is None:
+        failures.append("disk:invalid_chat_dir")
+        logger.warning(f"[CHAT DELETE] Refused unsafe chat_dir for chat_id={chat_id}")
+        return {"failures": failures}
     try:
         if await asyncio.to_thread(os.path.exists, chat_dir):
             await asyncio.to_thread(shutil.rmtree, chat_dir)
     except OSError as exc:
-        failures.append(f"disk:{exc}")
+        failures.append("disk:error" if settings.is_production else f"disk:{exc}")
         logger.warning(f"[CHAT DELETE] Disk cleanup failed for chat_id={chat_id}: {exc}")
     return {"failures": failures}

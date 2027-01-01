@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import os
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -53,7 +52,7 @@ from src.paperloom.database.repos import (
 from src.paperloom.database.repos import (
     workspaces as chat_repository,
 )
-from src.paperloom.services import auth_service, chat_service, redis_service
+from src.paperloom.services import auth_service, chat_service, paper_service, redis_service
 from tests.fakes import FakeRedis
 
 _TEST_SECRET = "unit-test-secret-key-at-least-32-chars!!"
@@ -1232,6 +1231,8 @@ async def test_main_lifespan_middleware_and_health(monkeypatch):
 
     # Production mode disables docs and redacts unhandled exception detail
     monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "COOKIE_SECURE", True)
+    monkeypatch.setattr(settings, "FRONTEND_ORIGIN_URL", "https://app.local")
     prod_app = create_app()
     assert prod_app.docs_url is None and prod_app.openapi_url is None
 
@@ -1649,53 +1650,39 @@ async def test_graph_router_all_routes(monkeypatch):
 
 
 def test_paper_router_fs_helpers(monkeypatch, tmp_path):
-    monkeypatch.setattr(paper_router, "BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(paper_service, "BASE_DIR", str(tmp_path))
 
     # _sanitize_filename
-    assert paper_router._sanitize_filename("..\\..\\bad name!.pdf") == "bad_name_.pdf"
-    assert paper_router._sanitize_filename("...") == "document.pdf"
-    assert len(paper_router._sanitize_filename("a" * 250 + ".pdf")) == 180
+    assert paper_service._sanitize_filename("..\\..\\bad name!.pdf") == "bad_name_.pdf"
+    assert paper_service._sanitize_filename("...") == "document.pdf"
+    assert len(paper_service._sanitize_filename("a" * 250 + ".pdf")) == 180
 
-    # _scan_dirs_bytes (ignores missing dirs and OSError)
     cdir = tmp_path / "c1"
     cdir.mkdir()
     f1 = cdir / "a.bin"
-    f2 = cdir / "b.bin"
     f1.write_bytes(b"12345")
-    f2.write_bytes(b"67")
-    assert paper_router._scan_dirs_bytes(str(tmp_path), ["c1", "missing"]) == 7
-
-    real_getsize = os.path.getsize
-
-    def _flaky_size(path: str) -> int:
-        if path.endswith("b.bin"):
-            raise OSError("locked")
-        return real_getsize(path)
-
-    monkeypatch.setattr(paper_router.os.path, "getsize", _flaky_size)
-    assert paper_router._scan_dirs_bytes(str(tmp_path), ["c1"]) == 5
 
     # _resolve_paper_pdf_path (empty, missing dir, exact match only, no suffix fallback, traversal miss)
-    assert paper_router._resolve_paper_pdf_path("c1", "") is None
-    assert paper_router._resolve_paper_pdf_path("missing", "a.pdf") is None
+    assert paper_service._resolve_paper_pdf_path("c1", "") is None
+    assert paper_service._resolve_paper_pdf_path("missing", "a.pdf") is None
     pdf_prefixed = cdir / "deadbeef_paper.pdf"
     pdf_prefixed.write_bytes(b"%PDF-1.4")
-    assert paper_router._resolve_paper_pdf_path("c1", "deadbeef_paper.pdf") == str(
+    assert paper_service._resolve_paper_pdf_path("c1", "deadbeef_paper.pdf") == str(
         pdf_prefixed.resolve()
     )
-    assert paper_router._resolve_paper_pdf_path("c1", "paper.pdf") is None
-    assert paper_router._resolve_paper_pdf_path("c1", "../deadbeef_paper.pdf") is None
-    assert paper_router._resolve_paper_pdf_path("c1", "nonexistent.pdf") is None
+    assert paper_service._resolve_paper_pdf_path("c1", "paper.pdf") is None
+    assert paper_service._resolve_paper_pdf_path("c1", "../deadbeef_paper.pdf") is None
+    assert paper_service._resolve_paper_pdf_path("c1", "nonexistent.pdf") is None
 
     # _remove_file_sync & _remove_dir_sync error paths
     monkeypatch.setattr(
-        paper_router.os, "remove", lambda _p: (_ for _ in ()).throw(OSError("busy"))
+        paper_service.os, "remove", lambda _p: (_ for _ in ()).throw(OSError("busy"))
     )
-    paper_router._remove_file_sync(str(f1))
+    paper_service._remove_file_sync(str(f1))
     monkeypatch.setattr(
-        paper_router.shutil, "rmtree", lambda _p: (_ for _ in ()).throw(OSError("busy"))
+        paper_service.shutil, "rmtree", lambda _p: (_ for _ in ()).throw(OSError("busy"))
     )
-    paper_router._remove_dir_sync(str(cdir))
+    paper_service._remove_dir_sync(str(cdir))
 
 
 @pytest.mark.asyncio
@@ -1710,7 +1697,7 @@ async def test_paper_router_upload_and_storage_branches(monkeypatch, tmp_path):
 
     app.dependency_overrides[database.get_db] = _ov_db
     app.dependency_overrides[deps.get_current_user] = lambda: {"sub": uid, "username": "alice"}
-    monkeypatch.setattr(paper_router, "BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(paper_service, "BASE_DIR", str(tmp_path))
     monkeypatch.setattr(paper_router, "enforce_rate_limit", lambda *_a, **_kw: _aval(None))
     monkeypatch.setattr(
         paper_router,
@@ -1718,15 +1705,11 @@ async def test_paper_router_upload_and_storage_branches(monkeypatch, tmp_path):
         lambda *_a: _aval(SimpleNamespace(id=cid, title="New Chat", llm_id="qwen3.5:4b")),
     )
 
-    # _user_storage_bytes empty chats -> 0, with chats -> scans disk
-    monkeypatch.setattr(paper_router, "get_user_chats", lambda *_a: _aval([]))
-    assert await paper_router._user_storage_bytes(fake_db, uid) == 0  # type: ignore[arg-type]
-    monkeypatch.setattr(
-        paper_router, "get_user_chats", lambda *_a: _aval([SimpleNamespace(id=cid)])
-    )
-    (tmp_path / str(cid)).mkdir()
-    (tmp_path / str(cid) / "seed.pdf").write_bytes(b"1234")
-    assert await paper_router._user_storage_bytes(fake_db, uid) == 4  # type: ignore[arg-type]
+    # _user_storage_bytes queries SQL SUM(file_size_bytes) scoped to user_id
+    storage_db = _FakeAsyncSession(results=[_FakeResult(scalar=0), _FakeResult(scalar=4096)])
+    assert await paper_service._user_storage_bytes(storage_db, uid) == 0  # type: ignore[arg-type]
+    assert await paper_service._user_storage_bytes(storage_db, uid) == 4096  # type: ignore[arg-type]
+    assert len(storage_db.executed) == 2
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         # wrong extension -> 400
@@ -1738,7 +1721,7 @@ async def test_paper_router_upload_and_storage_branches(monkeypatch, tmp_path):
 
         # MAX_FILES_PER_CHAT -> 400
         monkeypatch.setattr(
-            paper_router,
+            paper_service,
             "get_chat_analyses",
             lambda *_a: _aval([SimpleNamespace(id=uuid.uuid4())] * MAX_FILES_PER_CHAT),
         )
@@ -1749,9 +1732,9 @@ async def test_paper_router_upload_and_storage_branches(monkeypatch, tmp_path):
         assert r_max.status_code == 400
 
         # Quota already exceeded -> 413
-        monkeypatch.setattr(paper_router, "get_chat_analyses", lambda *_a: _aval([]))
+        monkeypatch.setattr(paper_service, "get_chat_analyses", lambda *_a: _aval([]))
         monkeypatch.setattr(
-            paper_router,
+            paper_service,
             "_user_storage_bytes",
             lambda *_a: _aval(MAX_USER_STORAGE_MB * 1024 * 1024),
         )
@@ -1762,7 +1745,7 @@ async def test_paper_router_upload_and_storage_branches(monkeypatch, tmp_path):
         assert r_quota.status_code == 413
 
         # Missing %PDF- magic bytes -> 400
-        monkeypatch.setattr(paper_router, "_user_storage_bytes", lambda *_a: _aval(0))
+        monkeypatch.setattr(paper_service, "_user_storage_bytes", lambda *_a: _aval(0))
         r_magic = await client.post(
             f"/api/v1/chats/{cid}/upload",
             files={"file": ("a.pdf", b"NOT_A_PDF", "application/pdf")},
@@ -1777,17 +1760,17 @@ async def test_paper_router_upload_and_storage_branches(monkeypatch, tmp_path):
         assert r_empty.status_code == 400
 
         # File exceeds MAX_MB -> 413 (patch MAX_MB down to 0 so tiny PDF trips check)
-        monkeypatch.setattr(paper_router, "MAX_MB", 0)
+        monkeypatch.setattr(paper_service, "MAX_MB", 0)
         r_big = await client.post(
             f"/api/v1/chats/{cid}/upload",
             files={"file": ("a.pdf", b"%PDF-1.4", "application/pdf")},
         )
         assert r_big.status_code == 413
-        monkeypatch.setattr(paper_router, "MAX_MB", MAX_MB)
+        monkeypatch.setattr(paper_service, "MAX_MB", MAX_MB)
 
         # File exceeds remaining user quota -> 413
         monkeypatch.setattr(
-            paper_router,
+            paper_service,
             "_user_storage_bytes",
             lambda *_a: _aval(MAX_USER_STORAGE_MB * 1024 * 1024 - 2),
         )
@@ -1798,19 +1781,19 @@ async def test_paper_router_upload_and_storage_branches(monkeypatch, tmp_path):
         assert r_rem.status_code == 413
 
         # Happy path updates title from "New Chat"
-        monkeypatch.setattr(paper_router, "_user_storage_bytes", lambda *_a: _aval(0))
+        monkeypatch.setattr(paper_service, "_user_storage_bytes", lambda *_a: _aval(0))
         title_updates: list[str] = []
 
         async def _upd_title(_db, _cid, title):
             title_updates.append(title)
 
         monkeypatch.setattr(
-            paper_router, "get_chat", lambda *_a: _aval(SimpleNamespace(id=cid, title="New Chat"))
+            paper_service, "get_chat", lambda *_a: _aval(SimpleNamespace(id=cid, title="New Chat"))
         )
-        monkeypatch.setattr(paper_router, "update_chat_title", _upd_title)
+        monkeypatch.setattr(paper_service, "update_chat_title", _upd_title)
         jid = uuid.uuid4()
         monkeypatch.setattr(
-            paper_router, "create_job", lambda *_a, **_kw: _aval(SimpleNamespace(id=jid))
+            paper_service, "create_job", lambda *_a, **_kw: _aval(SimpleNamespace(id=jid))
         )
 
         r_ok = await client.post(
@@ -1846,7 +1829,8 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
 
     app.dependency_overrides[database.get_db] = _ov_db
     app.dependency_overrides[deps.get_current_user] = lambda: {"sub": uid, "username": "alice"}
-    monkeypatch.setattr(paper_router, "BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(paper_service, "BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(paper_router, "enforce_rate_limit", lambda *_a, **_kw: _aval(None))
     monkeypatch.setattr(
         paper_router,
         "get_owned_chat",
@@ -2075,18 +2059,18 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
 
         # remove_paper: 409 active job, 404 missing, 404 delete false, happy with Qdrant/Neo4j errs
         monkeypatch.setattr(
-            paper_router, "get_active_job", lambda *_a: _aval(SimpleNamespace(id=jid))
+            paper_service, "get_active_job", lambda *_a: _aval(SimpleNamespace(id=jid))
         )
         assert (await client.delete(f"/api/v1/chats/{cid}/papers/{pid}")).status_code == 409
 
-        monkeypatch.setattr(paper_router, "get_active_job", lambda *_a: _aval(None))
-        monkeypatch.setattr(paper_router, "get_paper_analysis", lambda *_a, **_kw: _aval(None))
+        monkeypatch.setattr(paper_service, "get_active_job", lambda *_a: _aval(None))
+        monkeypatch.setattr(paper_service, "get_paper_analysis", lambda *_a, **_kw: _aval(None))
         assert (await client.delete(f"/api/v1/chats/{cid}/papers/{pid}")).status_code == 404
 
         monkeypatch.setattr(
-            paper_router, "get_paper_analysis", lambda *_a, **_kw: _aval(analysis_row)
+            paper_service, "get_paper_analysis", lambda *_a, **_kw: _aval(analysis_row)
         )
-        monkeypatch.setattr(paper_router, "delete_paper_analysis", lambda *_a: _aval(False))
+        monkeypatch.setattr(paper_service, "delete_paper_analysis", lambda *_a: _aval(False))
         assert (await client.delete(f"/api/v1/chats/{cid}/papers/{pid}")).status_code == 404
 
         chat_dir = tmp_path / str(cid)
@@ -2124,7 +2108,7 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
         assert r_png_miss.status_code == 200
 
         # figure image endpoint: missing row -> 404, traversal -> 404, happy -> 200
-        monkeypatch.setattr(paper_router, "get_paper_figure_by_id", lambda *_a: _aval(None))
+        monkeypatch.setattr(paper_service, "get_paper_figure_by_id", lambda *_a: _aval(None))
         assert (
             await client.get(f"/api/v1/chats/{cid}/papers/{pid}/figures/{fid}.png")
         ).status_code == 404
@@ -2132,7 +2116,7 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
         outside = tmp_path / "outside.png"
         outside.write_bytes(b"secret")
         monkeypatch.setattr(
-            paper_router,
+            paper_service,
             "get_paper_figure_by_id",
             lambda *_a: _aval(SimpleNamespace(image_path=str(outside))),
         )
@@ -2141,7 +2125,7 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
         ).status_code == 404
 
         monkeypatch.setattr(
-            paper_router,
+            paper_service,
             "get_paper_figure_by_id",
             lambda *_a: _aval(SimpleNamespace(image_path=str(fig_file))),
         )
@@ -2158,13 +2142,13 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
             def delete_paper_graph(self, *_a, **_kw):
                 raise RuntimeError("neo4j down")
 
-        monkeypatch.setattr(paper_router, "delete_paper_analysis", lambda *_a: _aval(True))
-        monkeypatch.setattr(paper_router, "async_delete_by_paper", _qdrant_fail)
-        monkeypatch.setattr(paper_router, "async_delete_communities", _qdrant_fail)
+        monkeypatch.setattr(paper_service, "delete_paper_analysis", lambda *_a: _aval(True))
+        monkeypatch.setattr(paper_service, "async_delete_by_paper", _qdrant_fail)
+        monkeypatch.setattr(paper_service, "async_delete_communities", _qdrant_fail)
         monkeypatch.setattr(neo_mod, "Neo4jService", _NeoFail)
-        monkeypatch.setattr(paper_router, "invalidate_retriever_cache", lambda _c: None)
-        monkeypatch.setattr(paper_router, "invalidate_search_cache", lambda _c: None)
-        monkeypatch.setattr(paper_router, "bump_chat_version", lambda _c: _aval(1))
+        monkeypatch.setattr(paper_service, "invalidate_retriever_cache", lambda _c: None)
+        monkeypatch.setattr(paper_service, "invalidate_search_cache", lambda _c: None)
+        monkeypatch.setattr(paper_service, "bump_chat_version", lambda _c: _aval(1))
 
         r_del_paper = await client.delete(f"/api/v1/chats/{cid}/papers/{pid}")
         assert r_del_paper.status_code == 200 and r_del_paper.json()["deleted"] is True

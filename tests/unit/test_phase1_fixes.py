@@ -9,12 +9,12 @@ from typing import Any
 from docx import Document
 from streamlit.testing.v1 import AppTest
 
-from api import paper_router
 from src.paperloom.domain.prompts import (
     LIT_REVIEW_GENERATE_PROMPT,
     PROMPT_VERSIONS,
 )
 from src.paperloom.rag import verifier
+from src.paperloom.services import paper_service
 from src.paperloom.utils.exporters import (
     build_lit_review_docx,
     build_lit_review_latex,
@@ -121,7 +121,7 @@ def test_f10_prompt_version_and_all_exports_strip_para_markers() -> None:
 
 
 def test_f30_resolve_paper_pdf_path_exact_match_only(monkeypatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(paper_router, "BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(paper_service, "BASE_DIR", str(tmp_path))
     chat_dir = tmp_path / "chat-1"
     chat_dir.mkdir()
     p1 = chat_dir / "11111111_paper.pdf"
@@ -129,12 +129,16 @@ def test_f30_resolve_paper_pdf_path_exact_match_only(monkeypatch, tmp_path: Path
     p1.write_bytes(b"%PDF-1.4\n1")
     p2.write_bytes(b"%PDF-1.4\n2")
 
-    assert paper_router._resolve_paper_pdf_path("chat-1", "11111111_paper.pdf") == str(p1.resolve())
-    assert paper_router._resolve_paper_pdf_path("chat-1", "22222222_paper.pdf") == str(p2.resolve())
-    assert paper_router._resolve_paper_pdf_path("chat-1", "paper.pdf") is None
-    assert paper_router._resolve_paper_pdf_path("chat-1", "../11111111_paper.pdf") is None
-    assert paper_router._resolve_paper_pdf_path("chat-1", "sub/11111111_paper.pdf") is None
-    assert paper_router._resolve_paper_pdf_path("chat-1", r"chat-1\11111111_paper.pdf") is None
-    assert paper_router._resolve_paper_pdf_path("chat-1", "11111111_paper.pdf\x00.txt") is None
-    assert paper_router._resolve_paper_pdf_path("chat-1", ".") is None
-    assert paper_router._resolve_paper_pdf_path("../escape", "11111111_paper.pdf") is None
+    assert paper_service._resolve_paper_pdf_path("chat-1", "11111111_paper.pdf") == str(
+        p1.resolve()
+    )
+    assert paper_service._resolve_paper_pdf_path("chat-1", "22222222_paper.pdf") == str(
+        p2.resolve()
+    )
+    assert paper_service._resolve_paper_pdf_path("chat-1", "paper.pdf") is None
+    assert paper_service._resolve_paper_pdf_path("chat-1", "../11111111_paper.pdf") is None
+    assert paper_service._resolve_paper_pdf_path("chat-1", "sub/11111111_paper.pdf") is None
+    assert paper_service._resolve_paper_pdf_path("chat-1", r"chat-1\11111111_paper.pdf") is None
+    assert paper_service._resolve_paper_pdf_path("chat-1", "11111111_paper.pdf\x00.txt") is None
+    assert paper_service._resolve_paper_pdf_path("chat-1", ".") is None
+    assert paper_service._resolve_paper_pdf_path("../escape", "11111111_paper.pdf") is None

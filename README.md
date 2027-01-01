@@ -28,7 +28,7 @@ flowchart TB
 - **Multi-user auth:** async `bcrypt` password hashing, short-lived `PyJWT` HS256 access tokens (30 min), single-use rotating refresh tokens in Redis + `HttpOnly; SameSite=Lax` cookie (`paperloom_refresh`), owner-checked session revocation, proxy-safe rate limiting (`TRUSTED_PROXIES`).
 - **Single-process GPU serialization:** FastAPI runs the PostgreSQL `FOR UPDATE SKIP LOCKED` job loop in-process by default (`PAPERLOOM_DISABLE_JOB_RUNNER=1` disables it; `python -m src.paperloom.pipeline.job_runner --worker-only` runs standalone), so `ResourceCoordinator` truly serializes Ollama and `BAAI/bge-reranker-v2-m3` calls across ingest, analysis, and QA.
 - **PDF parsing:** `src/paperloom/rag/pdf/` (`protocol.py`, `pymupdf_backend.py`, `docling_backend.py` with locked `converter.convert()`) + `pdf_parser.py` orchestration, pre-parse page limit check, escaped Markdown tables, figure cropping, and sequential `qwen3.5:4b` figure descriptions. *(Phase 4 adds PyMuPDF fast-path + Docling complexity/OCR escalation.)*
-- **Retrieval & QA:** Qdrant dense (`embeddinggemma-2:740m` 768d, model-scoped collection with `doc_type` community isolation) + built-in `BM25Okapi` (Redis `chat_version` invalidated) + RRF fusion + `BAAI/bge-reranker-v2-m3` + GraphRAG (`networkx` weighted Personalized PageRank + cached Louvain community summaries + 4-way query router + budgeted context assembly) + incremental Ollama NDJSON streaming with inline `[n]` citations and PDF page preview.
+- **Retrieval & QA:** Qdrant dense (`embeddinggemma-2:740m` 768d, model-scoped collection with `doc_type` community isolation) + built-in `BM25Okapi` (Redis `chat_version` invalidated) + RRF fusion + `BAAI/bge-reranker-v2-m3` (`policy="stage"`, released between pipeline stages) + GraphRAG (`networkx` weighted Personalized PageRank + cached Louvain community summaries + 4-way query router + budgeted context assembly) + incremental Ollama NDJSON streaming with short-lived DB sessions (`F-15` fixed), inline `[n]` citations, and PDF page preview.
 - **Analysis pipeline (`pipeline/stages/` + `pipeline/paper_analysis.py` + `pipeline/analysis_runner.py`):** entity extraction + canonicalization (`entity_aliases`), `qwen3.5:4b` synthesis, verifier-driven surgical JSON-patch critic (`CRITIC_MAX_ATTEMPTS=1` default with rollback gate), unified reranker faithfulness & full-chunk numeric checks, chunked JSON-Schema-enforced triple extraction (9 crisp `VALID_RELATIONS` + `RELATION_ALIASES`), batched `UNWIND` Neo4j graph building (`paper_ids` + `aliases` + keyed `EVALUATED_ON {paper_id, metric}`), offline local reference cross-linking, chat-scoped gap detection (`gap_scoring.py`), cumulative prefix-counted graph evolution snapshots (`F-01` fixed), comparison, cross-paper gaps, and literature review.
 - **Server-side exports (`api/export_router.py` + `services/export_service.py`):** lazy exports for ZIP bundle, BibTeX, RIS, Markdown, DOCX, LaTeX, GraphML, and JSON + local `.bib`/`.csv` bibliography import (keeping `python-docx`/ZIP/src imports out of `frontend/`).
 
@@ -38,13 +38,14 @@ flowchart TB
 | --- | --- |
 | `api/` | FastAPI app (`main.py`), shared deps (`deps.py`), schemas (`schemas.py`), routers (`auth`, `chat`, `export`, `graph`, `paper`, `health`). |
 | `frontend/` | Thin Streamlit UI (`app.py`, `config.py`, `helpers.py`, `api_client.py` via `httpx`, `auth_ui.py`, `sidebar_ui.py`, `analysis_ui.py`, `graph_ui.py`, `export_ui.py`, `page_viewer.py`, `state.py`, `styles.py`). Zero `src/` or `requests` imports. |
-| `src/paperloom/domain/` | `VALID_RELATIONS` + `RELATION_ALIASES`, `Chunk`/`RecursiveTextSplitter` (`text_chunks.py`), strict Pydantic v2 LLM schemas (`schemas.py`), versioned prompts (`prompts.py`). |
-| `src/paperloom/infra/` | Managed `ThreadPoolExecutor` (`executors.py`), hybrid sync+async `ResourceCoordinator` (`resources.py`), shared async `ollama_client.py`. |
-| `src/paperloom/pipeline/` | `job_runner.py`, `ingest.py`, `stage_helpers.py`, `paper_analysis.py`, `analysis_runner.py`, and `stages/` (`common`, `entities`, `summary`, `critic`, `triples`, `gaps`, `synthesis`). |
-| `src/paperloom/rag/` | `pdf/` (`protocol`, `pymupdf_backend`, `docling_backend`), `pdf_parser.py`, `chunking.py`, `vector_store.py`, `retriever.py`, `router.py`, `reranker.py`, `verifier.py`, `qa.py`. |
-| `src/paperloom/knowledge_graph/` | `canonicalize.py`, `gap_scoring.py`, `graphrag.py`, `store.py`, `queries.py`, `graph_evolution_tracker.py`. |
-| `src/paperloom/database/` | SQLAlchemy 2.0 `Mapped[]` models (`models.py`), lazy engine (`engine.py`), and split repositories under `repos/` (`workspaces`, `papers`, `triples`, `jobs`, `snapshots`). |
-| `src/paperloom/services/` | `auth_service.py`, `chat_service.py`, `redis_service.py`, `analysis_payload.py`, `export_service.py`. |
+| `src/paperloom/domain/` | `VALID_RELATIONS` + `RELATION_ALIASES`, `Chunk`/`RecursiveTextSplitter` (`text_chunks.py`), strict Pydantic v2 LLM schemas (`schemas.py`, `schemas_graph.py`, `schemas_pipeline.py`), versioned prompts (`prompts.py`). |
+| `src/paperloom/infra/` | Managed `ThreadPoolExecutor` (`executors.py`), hybrid sync+async `ResourceCoordinator` (`resources.py`, `gpu_utils.py`), shared async `ollama_client.py` (`ollama_helpers.py`). |
+| `src/paperloom/pipeline/` | `job_runner.py`, `ingest.py`, `stage_helpers.py`, `paper_analysis.py`, `analysis_runner.py`, and `stages/` (`common`, `entities`, `summary`, `critic`, `triples`, `gaps`, `gap_helpers`, `synthesis`). |
+| `src/paperloom/rag/` | `pdf/` (`protocol`, `pymupdf_backend`, `pymupdf_layout`, `docling_backend`), `pdf_parser.py`, `chunking.py`, `vector_store.py` (`vs_cache`, `vs_async`), `retriever.py` (`bm25_index`, `retriever_graph`), `router.py`, `reranker.py`, `verifier.py`, `qa.py` (`qa_context`). |
+| `src/paperloom/knowledge_graph/` | `canonicalize.py`, `gap_scoring.py` (`gap_heuristics`), `graphrag.py`, `store.py`, `writes.py`, `queries.py`, `graph_evolution_tracker.py`. |
+| `src/paperloom/database/` | SQLAlchemy 2.0 `Mapped[]` models (`models.py`, `models_core.py`, `models_pipeline.py`), lazy engine (`engine.py`), and split repositories under `repos/` (`workspaces`, `papers`, `paper_artifacts`, `triples`, `jobs`, `snapshots`). |
+| `src/paperloom/services/` | `auth_service.py`, `chat_service.py`, `paper_service.py`, `workspace_service.py`, `qa_service.py`, `redis_service.py`, `analysis_payload.py`, `export_service.py`. |
+| `src/paperloom/utils/` | `exporters.py`, `bib_exporters.py`, `prompt_guard.py`, `text_utils.py`, `logger.py`, `observability.py`, `hf_loader.py`, `custom_exception.py`. |
 | `src/paperloom/tools/` | `local_references.py` (offline bibliography parser + sibling-paper cross-linker). |
 | `alembic/` | Clean consolidated baseline schema (`0001_initial_schema.py`, including `entity_aliases`). |
 | `evaluation/` | Offline/live harness (`parser`, `retrieval`, `answer`, `triples`, `summary`, `gaps`, `cost`, `all`) and `artifacts/corpus/` loader. |
@@ -66,10 +67,10 @@ flowchart TB
    docker compose up -d
    .\.venv\Scripts\alembic.exe upgrade head
    ```
-   *(If upgrading an older local database created before the Phase 2 clean schema reset, run `docker compose down -v` first so schemas start clean. Note: PyTorch CUDA wheels on Windows RTX 3050 are not yet pinned via a `uv` CUDA index — see `docs/FOLLOWUPS.md`.)*
+   *(If upgrading an older local database created before the Phase 2 clean schema reset, run `docker compose down -v` first so schemas start clean. Note: `uv.lock` is currently gitignored; PyTorch CUDA wheels on Windows RTX 3050 are not yet pinned via a `uv` CUDA index — see `docs/FOLLOWUPS.md`.)*
 5. Run API (includes in-process job runner) and Streamlit UI in separate terminals:
    ```powershell
-   .\.venv\Scripts\uvicorn.exe api.main:app --host 0.0.0.0 --port 8000
+   .\.venv\Scripts\uvicorn.exe api.main:app --host 127.0.0.1 --port 8000
    .\.venv\Scripts\streamlit.exe run frontend/app.py
    ```
    *(Optional standalone worker mode: set `PAPERLOOM_DISABLE_JOB_RUNNER=1` on the API and run `.\.venv\Scripts\python.exe -m src.paperloom.pipeline.job_runner --worker-only`.)*

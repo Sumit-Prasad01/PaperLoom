@@ -162,17 +162,16 @@ async def stream_message(
 
     async def _events():
         try:
-            async with AsyncSessionLocal() as stream_db:
-                async for item in stream_chat_events(
-                    chat_id=cid,
-                    user_message=req.message,
-                    llm_id=req.llm_id,
-                    db=stream_db,
-                ):
-                    if isinstance(item, dict):
-                        yield f"event: {item.get('type', 'sources')}\ndata: {json.dumps(item)}\n\n"
-                    elif item:
-                        yield f"data: {json.dumps({'delta': item})}\n\n"
+            async for item in stream_chat_events(
+                chat_id=cid,
+                user_message=req.message,
+                llm_id=req.llm_id,
+                db=None,
+            ):
+                if isinstance(item, dict):
+                    yield f"event: {item.get('type', 'sources')}\ndata: {json.dumps(item)}\n\n"
+                elif item:
+                    yield f"data: {json.dumps({'delta': item})}\n\n"
         except Exception as exc:  # noqa: BLE001
             logger.exception(f"[STREAM] error for chat_id={cid}: {exc}")
             yield f"event: error\ndata: {json.dumps({'detail': 'Stream error.'})}\n\n"

@@ -26,6 +26,7 @@ from src.paperloom.database.models import User
 from src.paperloom.services.redis_service import (
     blocklist_token,
     consume_refresh_token,
+    consume_session_if_owner,
     get_session,
     is_token_blocked,
     revoke_refresh_token,
@@ -291,13 +292,9 @@ async def restore_session(
 async def remove_session(session_id: str, *, expected_user_id: str | None = None) -> bool:
     """Consume session atomically and revoke its refresh token (verifying ownership if given)."""
     if expected_user_id is not None:
-        data = await get_session(session_id, consume=False)
-        if not data:
-            return False
-        sess_user = data.get("user") or {}
-        if str(sess_user.get("id") or "") != str(expected_user_id):
-            raise PermissionError("Not authorized to delete this session.")
-    data = await get_session(session_id, consume=True)
+        data = await consume_session_if_owner(session_id, expected_user_id)
+    else:
+        data = await get_session(session_id, consume=True)
     if not data:
         return False
     if data.get("refresh_token"):

@@ -108,7 +108,14 @@ def render_export_button(
             label_visibility="collapsed",
         )
         if z_file is not None and st.button("Parse Bibliography", key=f"parse_bib_{active_cid}"):
-            raw = z_file.getvalue().decode("utf-8", errors="replace")
+            if getattr(z_file, "size", 0) and int(z_file.size) > 2_000_000:
+                st.error("Bibliography file exceeds 2 MB limit.")
+                return
+            raw_bytes = z_file.getvalue()
+            if len(raw_bytes) > 2_000_000:
+                st.error("Bibliography file exceeds 2 MB limit.")
+                return
+            raw = raw_bytes.decode("utf-8", errors="replace")
             r = api_request(
                 backend_url,
                 "POST",

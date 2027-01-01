@@ -117,7 +117,7 @@ def test_exporters_injection_and_brace_counting():
     assert "\nTY  - " not in ris
     assert r"\%" in _escape_bib("100% accuracy")
     assert r"\"" in _escape_bib('say "hi"')
-    assert r"\\" in _escape_bib(r"a\b")
+    assert r"\textbackslash{}" in _escape_bib(r"a\b")
 
     # M-21: nested braces and single-line BibTeX entries parse accurately
     bib_text = (

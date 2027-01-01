@@ -18,6 +18,7 @@ from src.paperloom.database.repos.papers import (
 )
 from src.paperloom.database.repos.triples import save_entity_aliases, save_triples
 from src.paperloom.infra.executors import run_in_executor
+from src.paperloom.infra.resources import coordinator
 from src.paperloom.knowledge_graph.canonicalize import canonicalize_entities
 from src.paperloom.knowledge_graph.store import Neo4jService
 from src.paperloom.pipeline.stage_helpers import (
@@ -42,7 +43,10 @@ from src.paperloom.pipeline.stages import (
 from src.paperloom.rag.vector_store import active_collection_name
 from src.paperloom.rag.verifier import filter_triples, score_gaps
 from src.paperloom.tools.local_references import link_local_papers
+from src.paperloom.utils.logger import get_logger
 from src.paperloom.utils.text_utils import clean_paper_title
+
+logger = get_logger(__name__)
 
 
 async def analyze_single_paper(
@@ -211,6 +215,10 @@ async def analyze_single_paper(
         )
         or []
     )
+    try:
+        coordinator.release("reranker")
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"[ANALYSIS] reranker release skipped for paper {pid}: {exc}")
 
     async def _build_graph() -> bool:
         await Neo4jService().build_paper_graph(

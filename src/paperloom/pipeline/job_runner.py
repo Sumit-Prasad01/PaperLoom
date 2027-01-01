@@ -10,12 +10,14 @@ import argparse
 import asyncio
 import contextlib
 import gc
+import os
 import socket
 import time
 from typing import Any
 
 from src.paperloom.config.settings import settings
 from src.paperloom.constants import (
+    BASE_DIR,
     JOB_HEARTBEAT_SEC,
     JOB_POLL_INTERVAL_SEC,
     JOB_STALE_SECONDS,
@@ -84,6 +86,28 @@ async def _heartbeat_loop(job_id: str) -> None:
             logger.warning(f"[RUNNER] heartbeat failed job_id={job_id}: {exc}")
 
 
+def _public_job_error(error: Exception | str) -> str:
+    return "Job failed. Check server logs for details." if settings.is_production else str(error)
+
+
+def _resolve_ingest_path(chat_id: str, file_path: str) -> str:
+    if not file_path or "\x00" in file_path or not chat_id or "\x00" in str(chat_id):
+        raise ValueError("Invalid ingest file path.")
+    base_real = os.path.realpath(BASE_DIR)
+    chat_dir = os.path.realpath(os.path.join(base_real, str(chat_id)))
+    resolved = os.path.realpath(file_path)
+    try:
+        in_base = os.path.commonpath([base_real, chat_dir]) == base_real
+        in_chat = os.path.commonpath([chat_dir, resolved]) == chat_dir
+    except ValueError as exc:
+        raise ValueError("Ingest file path escapes chat directory.") from exc
+    if not in_base or chat_dir == base_real:
+        raise ValueError("Invalid chat directory for ingest.")
+    if not in_chat or resolved == chat_dir:
+        raise ValueError("Ingest file path escapes chat directory.")
+    return resolved
+
+
 async def ingest_paper(
     job_id: str, worker_id: str | None = None, *, claimed: bool = False
 ) -> dict[str, Any]:
@@ -104,10 +128,11 @@ async def ingest_paper(
     hb_task = asyncio.create_task(_heartbeat_loop(job_id))
     t0 = time.perf_counter()
     try:
+        safe_file_path = _resolve_ingest_path(chat_id, file_path)
         async with AsyncSessionLocal() as db:
             paper_id = await ingest_pdf(
                 chat_id,
-                file_path,
+                safe_file_path,
                 db=db,
                 paper_id=reserved_paper_id,
                 source_filename=source_filename,
@@ -125,9 +150,10 @@ async def ingest_paper(
     except Exception as exc:
         dur_ms = int((time.perf_counter() - t0) * 1000)
         logger.exception(f"[RUNNER] ingest failed job_id={job_id}: {exc}")
+        public_err = _public_job_error(exc)
         async with AsyncSessionLocal() as err_db:
-            await finish_job(err_db, job_id, "failed", error=str(exc), duration_ms=dur_ms)
-        return {"status": "failed", "job_id": job_id, "error": str(exc)}
+            await finish_job(err_db, job_id, "failed", error=public_err, duration_ms=dur_ms)
+        return {"status": "failed", "job_id": job_id, "error": public_err}
     finally:
         hb_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -172,13 +198,16 @@ async def run_analysis(
             else str(errors)
         )
         final_status = "failed" if res.get("status") == "failed" else "succeeded"
+        if err_text and settings.is_production:
+            logger.error(f"[RUNNER] analysis errors job_id={job_id}: {err_text}")
+        public_err = _public_job_error(err_text) if err_text else None
         async with AsyncSessionLocal() as db:
             await finish_job(
                 db,
                 job_id,
                 final_status,
                 result={"succeeded": res.get("succeeded", []), "errors": errors},
-                error=err_text or None,
+                error=public_err,
                 duration_ms=dur_ms,
             )
         logger.info(
@@ -195,9 +224,10 @@ async def run_analysis(
     except Exception as exc:
         dur_ms = int((time.perf_counter() - t0) * 1000)
         logger.exception(f"[RUNNER] analysis failed job_id={job_id}: {exc}")
+        public_err = _public_job_error(exc)
         async with AsyncSessionLocal() as err_db:
-            await finish_job(err_db, job_id, "failed", error=str(exc), duration_ms=dur_ms)
-        return {"status": "failed", "job_id": job_id, "error": str(exc)}
+            await finish_job(err_db, job_id, "failed", error=public_err, duration_ms=dur_ms)
+        return {"status": "failed", "job_id": job_id, "error": public_err}
     finally:
         hb_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):

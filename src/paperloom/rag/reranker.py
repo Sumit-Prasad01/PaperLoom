@@ -76,7 +76,7 @@ def get_reranker(prefer_gpu: bool = True) -> Any:
         _MODEL_KEY,
         loader=_load_reranker,
         approx_gb=approx_gb,
-        policy="resident",
+        policy="stage",
         unloader=_unload_reranker,
         dtype="float16",
     )
@@ -131,7 +131,7 @@ def score_pairs(
         _MODEL_KEY,
         loader=_load_reranker,
         approx_gb=approx_gb,
-        policy="resident",
+        policy="stage",
         unloader=_unload_reranker,
         dtype="float16",
     )

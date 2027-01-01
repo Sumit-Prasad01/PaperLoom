@@ -21,6 +21,7 @@ from src.paperloom.utils.exporters import (
     normalize_review_text,
     parse_zotero_bibtex,
     parse_zotero_csv,
+    strip_xml_control_chars,
 )
 from src.paperloom.utils.text_utils import clean_paper_title
 
@@ -185,12 +186,12 @@ def build_graphml(papers: list[dict[str, Any]]) -> str:
         '  <graph id="PaperLoomKG" edgedefault="directed">',
     ]
     for node in graph["nodes"]:
-        nid = xml_escape(str(node["id"]), {'"': "&quot;"})
+        nid = xml_escape(strip_xml_control_chars(node["id"]), {'"': "&quot;"})
         lines.append(f'    <node id="{nid}"/>')
     for idx, e in enumerate(graph["edges"]):
-        src = xml_escape(str(e["source"]), {'"': "&quot;"})
-        dst = xml_escape(str(e["target"]), {'"': "&quot;"})
-        rel = xml_escape(str(e["relation"]))
+        src = xml_escape(strip_xml_control_chars(e["source"]), {'"': "&quot;"})
+        dst = xml_escape(strip_xml_control_chars(e["target"]), {'"': "&quot;"})
+        rel = xml_escape(strip_xml_control_chars(e["relation"]))
         lines.append(
             f'    <edge id="e{idx}" source="{src}" target="{dst}">'
             f'<data key="d0">{rel}</data>'
@@ -322,9 +323,26 @@ def build_export_artifact(analysis: dict[str, Any], fmt: str) -> tuple[bytes, st
     raise ValueError(f"Unsupported export format: {fmt}")
 
 
+def _cap_bibliography_item(item: dict[str, Any]) -> dict[str, Any]:
+    capped = dict(item)
+    for field in ("title", "venue", "url", "doi"):
+        if field in capped and capped[field] is not None:
+            capped[field] = str(capped[field])[:500]
+    if "arxiv_id" in capped and capped["arxiv_id"] is not None:
+        capped["arxiv_id"] = str(capped["arxiv_id"])[:64]
+    if "year" in capped and capped["year"] is not None:
+        yr = capped["year"]
+        if isinstance(yr, bool) or not isinstance(yr, int):
+            capped["year"] = str(yr)[:16]
+    if "authors" in capped:
+        capped["authors"] = [str(a)[:200] for a in (capped.get("authors") or [])[:50]]
+    return capped
+
+
 def parse_bibliography_import(filename: str, content: str) -> list[dict[str, Any]]:
-    """Parse uploaded local BibTeX or CSV bibliography text."""
+    """Parse uploaded local BibTeX or CSV bibliography text with length caps."""
     lower = (filename or "").lower()
-    if lower.endswith(".csv"):
-        return parse_zotero_csv(content)
-    return parse_zotero_bibtex(content)
+    raw_items = (
+        parse_zotero_csv(content) if lower.endswith(".csv") else parse_zotero_bibtex(content)
+    )
+    return [_cap_bibliography_item(item) for item in raw_items]

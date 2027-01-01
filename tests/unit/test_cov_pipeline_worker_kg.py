@@ -32,8 +32,8 @@ from src.paperloom.domain.schemas import (
     TripleListOutput,
 )
 from src.paperloom.domain.text_chunks import Document
+from src.paperloom.infra import gpu_utils as gpu_utils_mod
 from src.paperloom.infra import ollama_client as ollama_mod
-from src.paperloom.infra import resources as res_mod
 from src.paperloom.infra.ollama_client import (
     ChatMessage,
     OllamaClient,
@@ -1460,7 +1460,9 @@ async def test_worker_vram_heartbeat_and_dispatch(monkeypatch: pytest.MonkeyPatc
 @pytest.mark.asyncio
 async def test_worker_ingest_paper_and_run_analysis_outcomes(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
+    monkeypatch.setattr(worker, "BASE_DIR", str(tmp_path))
     monkeypatch.setattr(worker, "AsyncSessionLocal", _FakeAsyncSession)
     monkeypatch.setattr(worker, "_heartbeat_loop", lambda _jid: asyncio.sleep(10))
     monkeypatch.setattr(worker, "_release_stage_vram", lambda: None)
@@ -1481,10 +1483,14 @@ async def test_worker_ingest_paper_and_run_analysis_outcomes(
     assert (await worker.run_analysis("miss"))["status"] == "missing"
 
     # ingest_paper succeeded & failed
+    chat_dir = tmp_path / "c1"
+    chat_dir.mkdir()
+    pdf_path = chat_dir / "a.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4")
     ingest_job = SimpleNamespace(
         chat_id="c1",
         paper_id="p1",
-        payload={"file_path": "a.pdf", "source_filename": "a.pdf", "file_hash": "h"},
+        payload={"file_path": str(pdf_path), "source_filename": "a.pdf", "file_hash": "h"},
     )
     monkeypatch.setattr(worker, "mark_job_running", lambda *_a: _ret(ingest_job))
     monkeypatch.setattr(worker, "ingest_pdf", lambda *_a, **_kw: _ret("p1"))
@@ -1717,7 +1723,10 @@ async def test_neo4j_service_full_surface_and_health(monkeypatch: pytest.MonkeyP
     assert neo.get_nodes_by_type("c1", "BadLabel") == []
     assert neo.delete_chat_graph("c1") is True
     assert neo.delete_paper_graph("p1", chat_id="c1") is True
-    assert neo.delete_paper_graph("p1", chat_id=None) is True
+    with pytest.raises(ValueError, match="chat_id"):
+        neo.delete_paper_graph("p1", chat_id="")
+    with pytest.raises(ValueError, match="chat_id"):
+        neo.delete_paper_graph("p1", chat_id=None)  # type: ignore[arg-type]
     assert Neo4jService(
         driver=_FakeNeo4jDriver(rows=[{"chat_id": "c1"}, {"chat_id": None}])
     ).list_chat_ids() == ["c1"]
@@ -2257,7 +2266,7 @@ async def test_priority_semaphore_async_slot() -> None:
 def test_gpu_helpers_and_resource_coordinator(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "FORCE_CPU", False)
     torch_stub = _make_torch_stub(available=True)
-    monkeypatch.setattr(res_mod, "_torch_module", lambda: torch_stub)
+    monkeypatch.setattr(gpu_utils_mod, "_torch_module", lambda: torch_stub)
     assert cuda_available() is True
     assert resolve_device(prefer_gpu=True) == "cuda"
     assert resolve_device(prefer_gpu=False) == "cpu"
@@ -2270,14 +2279,14 @@ def test_gpu_helpers_and_resource_coordinator(monkeypatch: pytest.MonkeyPatch) -
     err_torch = _make_torch_stub(
         available=True, mem_info=RuntimeError("nvml err"), empty_cache_exc=RuntimeError("busy")
     )
-    monkeypatch.setattr(res_mod, "_torch_module", lambda: err_torch)
+    monkeypatch.setattr(gpu_utils_mod, "_torch_module", lambda: err_torch)
     assert get_gpu_memory_info()["device"] == "cuda"
     clear_cuda_cache()
 
-    monkeypatch.setattr(res_mod, "_torch_module", lambda: _make_torch_stub(available=False))
+    monkeypatch.setattr(gpu_utils_mod, "_torch_module", lambda: _make_torch_stub(available=False))
     assert get_gpu_memory_info()["device"] == "cpu"
 
-    monkeypatch.setattr(res_mod, "_torch_module", lambda: torch_stub)
+    monkeypatch.setattr(gpu_utils_mod, "_torch_module", lambda: torch_stub)
     assert _is_cuda_oom(torch_stub.cuda.OutOfMemoryError("oom")) is True
     assert _is_cuda_oom(RuntimeError("cublas_status_alloc_failed")) is True
 
@@ -2320,7 +2329,7 @@ def test_gpu_helpers_and_resource_coordinator(monkeypatch: pytest.MonkeyPatch) -
 
     # ResourceCoordinator lifecycle: low VRAM -> CPU, acquire/release, resident, status
     monkeypatch.setattr(
-        res_mod,
+        gpu_utils_mod,
         "_torch_module",
         lambda: _make_torch_stub(available=True, mem_info=(100 * 1024**2, 4 * 1024**3)),
     )
@@ -2370,7 +2379,7 @@ def test_gpu_helpers_and_resource_coordinator(monkeypatch: pytest.MonkeyPatch) -
     assert cuda_available() is False
     assert resolve_device(prefer_gpu=True) == "cpu"
     monkeypatch.setattr(settings, "FORCE_CPU", False)
-    monkeypatch.setattr(res_mod, "_torch_module", lambda: _make_torch_stub(available=True))
+    monkeypatch.setattr(gpu_utils_mod, "_torch_module", lambda: _make_torch_stub(available=True))
     coord.register("gpu_m", loader=lambda d: {"d": d}, approx_gb=0.5, policy="stage")
     assert coord.get("gpu_m", prefer_gpu=True) == {"d": "cuda"}
     coord.release("gpu_m", force=True)

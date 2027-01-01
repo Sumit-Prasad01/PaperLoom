@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 import re
 from collections.abc import Sequence
@@ -122,9 +123,13 @@ def _render_knowledge_graph(papers: list[dict[str, Any]]) -> None:
                 r = str(t.get("relation", "")).strip().upper()
                 o = str(t.get("object", "")).strip()
                 if s and o:
-                    nodes_map.setdefault(s, (s, s, "Model", ""))
-                    nodes_map.setdefault(o, (o, o, "Entity", ""))
-                    edges.append((s, o, r or "RELATED_TO", float(t.get("confidence", 1.0)), None))
+                    s_id = hashlib.sha256(s.encode("utf-8")).hexdigest()[:12]
+                    o_id = hashlib.sha256(o.encode("utf-8")).hexdigest()[:12]
+                    nodes_map.setdefault(s_id, (s_id, s, "Model", ""))
+                    nodes_map.setdefault(o_id, (o_id, o, "Entity", ""))
+                    edges.append(
+                        (s_id, o_id, r or "RELATED_TO", float(t.get("confidence", 1.0)), None)
+                    )
                     if len(edges) >= 60:
                         break
             if len(edges) >= 60:

@@ -141,14 +141,19 @@ class Neo4jService:
         self._run(
             """
             MERGE (p:Paper {paper_id: $paper_id})
-            SET p.chat_id  = $chat_id,
-                p.filename = $filename
+            ON CREATE SET p.chat_id = $chat_id,
+                          p.filename = $filename
+            ON MATCH SET p.filename = CASE
+                WHEN p.chat_id = $chat_id THEN $filename
+                ELSE p.filename
+            END
             """,
             paper_id=str(paper_id),
             chat_id=str(chat_id),
             filename=filename,
         )
 
+    # Write methods delegate cleanly to knowledge_graph.writes (mirroring queries.py)
     def create_entity_nodes(
         self,
         chat_id: str,
@@ -156,88 +161,14 @@ class Neo4jService:
         entities: dict[str, Any],
         alias_lookup: dict[str, dict[str, Any]] | None = None,
     ) -> None:
-        type_map = {
-            "models": "Model",
-            "datasets": "Dataset",
-            "tasks": "Task",
-            "metrics": "Metric",
-            "methods": "Method",
-        }
-        pid, cid = str(paper_id), str(chat_id)
-        lmap = alias_lookup or {}
-        with self.driver.session() as session, session.begin_transaction() as tx:
-            for entity_type, raw_label in type_map.items():
-                label = validate_node_label(raw_label)
-                rows = [
-                    {
-                        "name": str(name).strip(),
-                        "aliases": list(
-                            (lmap.get(str(name).strip().lower()) or {}).get("aliases") or []
-                        ),
-                    }
-                    for name in entities.get(entity_type, [])[:25]
-                    if len(str(name or "").strip()) >= 2
-                ]
-                if not rows:
-                    continue
-                tx.run(
-                    f"""
-                    UNWIND $rows AS row
-                    MERGE (n:{label} {{name: row.name, chat_id: $chat_id}})
-                    SET n.paper_id = $paper_id,
-                        n.paper_ids = CASE
-                            WHEN n.paper_ids IS NULL THEN [$paper_id]
-                            WHEN $paper_id IN n.paper_ids THEN n.paper_ids
-                            ELSE n.paper_ids + $paper_id
-                        END,
-                        n.aliases = CASE
-                            WHEN size(row.aliases) = 0 THEN coalesce(n.aliases, [])
-                            ELSE reduce(acc = coalesce(n.aliases, []), a IN row.aliases |
-                                CASE WHEN a IN acc THEN acc ELSE acc + a END)
-                        END
-                    """,
-                    rows=rows,
-                    chat_id=cid,
-                    paper_id=pid,
-                )
-            tx.commit()
+        from src.paperloom.knowledge_graph.writes import create_entity_nodes
+
+        create_entity_nodes(self, chat_id, paper_id, entities, alias_lookup=alias_lookup)
 
     def link_paper_entities(self, chat_id: str, paper_id: str, entities: dict[str, Any]) -> None:
-        pid, cid = str(paper_id), str(chat_id)
-        with self.driver.session() as session, session.begin_transaction() as tx:
-            models = [
-                str(m).strip() for m in entities.get("models", [])[:25] if str(m or "").strip()
-            ]
-            if models:
-                tx.run(
-                    """
-                    UNWIND $names AS name
-                    MATCH (p:Paper {paper_id: $paper_id, chat_id: $chat_id})
-                    MATCH (m:Model {name: name, chat_id: $chat_id})
-                    MERGE (p)-[r:CONTAINS_MODEL]->(m)
-                    SET r.paper_id = $paper_id
-                    """,
-                    names=models,
-                    paper_id=pid,
-                    chat_id=cid,
-                )
-            datasets = [
-                str(d).strip() for d in entities.get("datasets", [])[:25] if str(d or "").strip()
-            ]
-            if datasets:
-                tx.run(
-                    """
-                    UNWIND $names AS name
-                    MATCH (p:Paper {paper_id: $paper_id, chat_id: $chat_id})
-                    MATCH (d:Dataset {name: name, chat_id: $chat_id})
-                    MERGE (p)-[r:USES_DATASET]->(d)
-                    SET r.paper_id = $paper_id
-                    """,
-                    names=datasets,
-                    paper_id=pid,
-                    chat_id=cid,
-                )
-            tx.commit()
+        from src.paperloom.knowledge_graph.writes import link_paper_entities
+
+        link_paper_entities(self, chat_id, paper_id, entities)
 
     def _write_single_triple(
         self,
@@ -249,68 +180,9 @@ class Neo4jService:
         relation: str,
         row: dict[str, Any],
     ) -> None:
-        tx.run(
-            f"""
-            MERGE (s:{s_lbl} {{name: $subject, chat_id: $chat_id}})
-            SET s.paper_ids = CASE
-                WHEN s.paper_ids IS NULL THEN [$paper_id]
-                WHEN $paper_id IN s.paper_ids THEN s.paper_ids
-                ELSE s.paper_ids + $paper_id
-            END,
-                s.aliases = CASE
-                WHEN size($s_aliases) = 0 THEN coalesce(s.aliases, [])
-                ELSE reduce(acc = coalesce(s.aliases, []), a IN $s_aliases |
-                    CASE WHEN a IN acc THEN acc ELSE acc + a END)
-            END
-            MERGE (o:{o_lbl} {{name: $obj, chat_id: $chat_id}})
-            SET o.paper_ids = CASE
-                WHEN o.paper_ids IS NULL THEN [$paper_id]
-                WHEN $paper_id IN o.paper_ids THEN o.paper_ids
-                ELSE o.paper_ids + $paper_id
-            END,
-                o.aliases = CASE
-                WHEN size($o_aliases) = 0 THEN coalesce(o.aliases, [])
-                ELSE reduce(acc = coalesce(o.aliases, []), a IN $o_aliases |
-                    CASE WHEN a IN acc THEN acc ELSE acc + a END)
-            END
-            MERGE (s)-[r:{relation} {{paper_id: $paper_id}}]->(o)
-            SET r.confidence = $confidence,
-                r.faithfulness_score = $faithfulness_score
-            """,
-            subject=row["subject"],
-            obj=row["obj"],
-            chat_id=cid,
-            paper_id=pid,
-            confidence=row["confidence"],
-            faithfulness_score=row["faithfulness_score"],
-            s_aliases=row["s_aliases"],
-            o_aliases=row["o_aliases"],
-        )
-        ach = row.get("achieves")
-        if ach is not None:
-            tx.run(
-                f"""
-                MERGE (s:{s_lbl} {{name: $subject, chat_id: $chat_id}})
-                MERGE (d:Dataset {{name: $dataset, chat_id: $chat_id}})
-                SET d.paper_ids = CASE
-                    WHEN d.paper_ids IS NULL THEN [$paper_id]
-                    WHEN $paper_id IN d.paper_ids THEN d.paper_ids
-                    ELSE d.paper_ids + $paper_id
-                END
-                MERGE (s)-[ev:EVALUATED_ON {{paper_id: $paper_id, metric: $metric}}]->(d)
-                SET ev.score = $score,
-                    ev.confidence = $confidence,
-                    ev.faithfulness_score = $faithfulness_score
-                """,
-                subject=row["subject"],
-                dataset=ach["dataset"],
-                metric=ach["metric"],
-                score=ach["score"],
-                chat_id=cid,
-                paper_id=pid,
-                confidence=row["confidence"],
-                faithfulness_score=row["faithfulness_score"],
-            )
+        from src.paperloom.knowledge_graph.writes import write_single_triple
+
+        write_single_triple(tx, cid, pid, s_lbl, o_lbl, relation, row)
 
     def create_triples_batch(
         self,
@@ -320,201 +192,16 @@ class Neo4jService:
         alias_lookup: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         """UNWIND batching grouped by schema tuple; isolated per-triple retry on failure (F-08)."""
-        from src.paperloom.knowledge_graph.canonicalize import parse_achieves_object
+        from src.paperloom.knowledge_graph.writes import create_triples_batch
 
-        pid, cid = str(paper_id), str(chat_id)
-        lmap = alias_lookup or {}
-
-        def _label_name(name: str) -> str:
-            info = lmap.get(name.lower())
-            if info and info.get("entity_type") in ALLOWED_NODE_LABELS:
-                return validate_node_label(str(info["entity_type"]))
-            return "Entity"
-
-        grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
-        for t in triples:
-            subject = str(t.get("subject") or "").strip()
-            relation = sanitize_cypher_relation(str(t.get("relation") or "RELATED_TO"))
-            obj = str(t.get("object") or "").strip()
-            if not subject or not obj:
-                continue
-            raw_faith = t.get("faithfulness_score")
-            parsed_ach = parse_achieves_object(obj) if relation == "ACHIEVES" else None
-            row = {
-                "subject": subject,
-                "obj": obj,
-                "confidence": float(t.get("confidence", 1.0)),
-                "faithfulness_score": float(raw_faith) if raw_faith is not None else None,
-                "s_aliases": list((lmap.get(subject.lower()) or {}).get("aliases") or []),
-                "o_aliases": list((lmap.get(obj.lower()) or {}).get("aliases") or []),
-                "achieves": (
-                    {
-                        "dataset": str(parsed_ach["dataset"]),
-                        "metric": str(parsed_ach["metric"]),
-                        "score": float(parsed_ach["score"]),
-                    }
-                    if parsed_ach is not None
-                    else None
-                ),
-            }
-            grouped.setdefault((_label_name(subject), _label_name(obj), relation), []).append(row)
-
-        for (s_lbl, o_lbl, relation), rows in grouped.items():
-            try:
-                with self.driver.session() as session, session.begin_transaction() as tx:
-                    tx.run(
-                        f"""
-                        UNWIND $rows AS row
-                        MERGE (s:{s_lbl} {{name: row.subject, chat_id: $chat_id}})
-                        SET s.paper_ids = CASE
-                            WHEN s.paper_ids IS NULL THEN [$paper_id]
-                            WHEN $paper_id IN s.paper_ids THEN s.paper_ids
-                            ELSE s.paper_ids + $paper_id
-                        END,
-                            s.aliases = CASE
-                            WHEN size(row.s_aliases) = 0 THEN coalesce(s.aliases, [])
-                            ELSE reduce(acc = coalesce(s.aliases, []), a IN row.s_aliases |
-                                CASE WHEN a IN acc THEN acc ELSE acc + a END)
-                        END
-                        MERGE (o:{o_lbl} {{name: row.obj, chat_id: $chat_id}})
-                        SET o.paper_ids = CASE
-                            WHEN o.paper_ids IS NULL THEN [$paper_id]
-                            WHEN $paper_id IN o.paper_ids THEN o.paper_ids
-                            ELSE o.paper_ids + $paper_id
-                        END,
-                            o.aliases = CASE
-                            WHEN size(row.o_aliases) = 0 THEN coalesce(o.aliases, [])
-                            ELSE reduce(acc = coalesce(o.aliases, []), a IN row.o_aliases |
-                                CASE WHEN a IN acc THEN acc ELSE acc + a END)
-                        END
-                        MERGE (s)-[r:{relation} {{paper_id: $paper_id}}]->(o)
-                        SET r.confidence = row.confidence,
-                            r.faithfulness_score = row.faithfulness_score
-                        """,
-                        rows=rows,
-                        chat_id=cid,
-                        paper_id=pid,
-                    )
-                    ach_rows = [r for r in rows if r["achieves"] is not None]
-                    if ach_rows:
-                        tx.run(
-                            f"""
-                            UNWIND $rows AS row
-                            MERGE (s:{s_lbl} {{name: row.subject, chat_id: $chat_id}})
-                            MERGE (d:Dataset {{name: row.achieves.dataset, chat_id: $chat_id}})
-                            SET d.paper_ids = CASE
-                                WHEN d.paper_ids IS NULL THEN [$paper_id]
-                                WHEN $paper_id IN d.paper_ids THEN d.paper_ids
-                                ELSE d.paper_ids + $paper_id
-                            END
-                            MERGE (s)-[ev:EVALUATED_ON {{paper_id: $paper_id, metric: row.achieves.metric}}]->(d)
-                            SET ev.score = row.achieves.score,
-                                ev.confidence = row.confidence,
-                                ev.faithfulness_score = row.faithfulness_score
-                            """,
-                            rows=ach_rows,
-                            chat_id=cid,
-                            paper_id=pid,
-                        )
-                    tx.commit()
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    f"[NEO4J] UNWIND batch failed ({relation}); retrying per triple: {exc}"
-                )
-                for row in rows:
-                    try:
-                        with self.driver.session() as session, session.begin_transaction() as tx:
-                            self._write_single_triple(tx, cid, pid, s_lbl, o_lbl, relation, row)
-                            tx.commit()
-                    except Exception as inner_exc:  # noqa: BLE001
-                        logger.warning(f"[NEO4J] isolated triple failed ({relation}): {inner_exc}")
+        create_triples_batch(self, chat_id, paper_id, triples, alias_lookup=alias_lookup)
 
     def create_citation_edges(
         self, chat_id: str, paper_id: str, references: list[dict[str, Any]]
     ) -> int:
-        if not references:
-            return 0
-        pid, cid = str(paper_id), str(chat_id)
-        created = 0
-        with self.driver.session() as session, session.begin_transaction() as tx:
-            tx.run(
-                "MATCH (p:Paper {paper_id: $paper_id, chat_id: $chat_id})-[r:CITES]->() DELETE r",
-                paper_id=pid,
-                chat_id=cid,
-            )
-            for ref in references:
-                linked_pid = str(ref.get("linked_paper_id") or "").strip()
-                doi = str(ref.get("doi") or "").strip()
-                arxiv_id = str(ref.get("arxiv_id") or "").strip()
-                title = str(ref.get("title") or "").strip()[:300]
-                if not linked_pid and not title and not doi and not arxiv_id:
-                    continue
-                resolved = bool(ref.get("resolved", False))
-                if linked_pid and linked_pid != pid:
-                    res = tx.run(
-                        """
-                        MATCH (src:Paper {paper_id: $paper_id, chat_id: $chat_id})
-                        MATCH (dst:Paper {paper_id: $linked_pid, chat_id: $chat_id})
-                        MERGE (src)-[r:CITES]->(dst)
-                        SET r.paper_id = $paper_id, r.confidence = 1.0,
-                            r.doi = $doi, r.arxiv_id = $arxiv_id, r.resolved = $resolved
-                        RETURN count(r) AS cnt
-                        """,
-                        paper_id=pid,
-                        linked_pid=linked_pid,
-                        chat_id=cid,
-                        doi=doi,
-                        arxiv_id=arxiv_id,
-                        resolved=resolved,
-                    )
-                    rec = res.single()
-                    if rec and int(rec["cnt"] or 0) > 0:
-                        created += 1
-                else:
-                    ext_id = (
-                        str(ref.get("external_id") or "").strip()
-                        or doi
-                        or arxiv_id
-                        or title.lower()[:80]
-                    )
-                    year_val = ref.get("year")
-                    try:
-                        year_int = int(year_val) if year_val not in (None, "") else None
-                    except (TypeError, ValueError):
-                        year_int = None
-                    tx.run(
-                        """
-                        MATCH (src:Paper {paper_id: $paper_id, chat_id: $chat_id})
-                        MERGE (ext:ExternalPaper {external_id: $ext_id, chat_id: $chat_id})
-                        SET ext.name = $title, ext.title = $title, ext.year = $year,
-                            ext.doi = $doi, ext.arxiv_id = $arxiv_id,
-                            ext.url = $url, ext.resolved = $resolved,
-                            ext.resolved_source = $resolved_source,
-                            ext.paper_id = $paper_id,
-                            ext.paper_ids = CASE
-                                WHEN ext.paper_ids IS NULL THEN [$paper_id]
-                                WHEN $paper_id IN ext.paper_ids THEN ext.paper_ids
-                                ELSE ext.paper_ids + $paper_id
-                            END
-                        MERGE (src)-[r:CITES]->(ext)
-                        SET r.paper_id = $paper_id,
-                            r.confidence = $confidence, r.resolved = $resolved
-                        """,
-                        paper_id=pid,
-                        chat_id=cid,
-                        ext_id=ext_id,
-                        title=title or ext_id,
-                        year=year_int,
-                        doi=doi,
-                        arxiv_id=arxiv_id,
-                        url=str(ref.get("url") or "")[:500],
-                        resolved=resolved,
-                        resolved_source=str(ref.get("resolved_source") or ""),
-                        confidence=1.0 if resolved else 0.6,
-                    )
-                    created += 1
-            tx.commit()
-        return created
+        from src.paperloom.knowledge_graph.writes import create_citation_edges
+
+        return create_citation_edges(self, chat_id, paper_id, references)
 
     def delete_chat_graph(self, chat_id: str) -> bool:
         try:
@@ -525,29 +212,25 @@ class Neo4jService:
             logger.warning(f"[NEO4J] delete failed for chat_id={chat_id}: {exc}")
             return False
 
-    def delete_paper_graph(self, paper_id: str, chat_id: str | None = None) -> bool:
+    def delete_paper_graph(self, paper_id: str, chat_id: str) -> bool:
+        if not chat_id or not str(chat_id).strip():
+            raise ValueError("chat_id is required and must be non-empty for delete_paper_graph")
         pid = str(paper_id)
-        scope = "{chat_id: $chat_id}" if chat_id else ""
-        params: dict[str, Any] = {"paper_id": pid}
-        if chat_id:
-            params["chat_id"] = str(chat_id)
+        cid = str(chat_id).strip()
+        params: dict[str, Any] = {"paper_id": pid, "chat_id": cid}
         try:
             with self.driver.session() as session, session.begin_transaction() as tx:
-                if chat_id:
-                    tx.run(
-                        "MATCH (s {chat_id: $chat_id})-[r {paper_id: $paper_id}]->() DELETE r",
-                        **params,
-                    )
-                    tx.run(
-                        "MATCH (p:Paper {paper_id: $paper_id, chat_id: $chat_id}) DETACH DELETE p",
-                        **params,
-                    )
-                else:
-                    tx.run("MATCH ()-[r {paper_id: $paper_id}]->() DELETE r", **params)
-                    tx.run("MATCH (p:Paper {paper_id: $paper_id}) DETACH DELETE p", **params)
                 tx.run(
-                    f"""
-                    MATCH (n {scope})
+                    "MATCH (s {chat_id: $chat_id})-[r {paper_id: $paper_id}]->() DELETE r",
+                    **params,
+                )
+                tx.run(
+                    "MATCH (p:Paper {paper_id: $paper_id, chat_id: $chat_id}) DETACH DELETE p",
+                    **params,
+                )
+                tx.run(
+                    """
+                    MATCH (n {chat_id: $chat_id})
                     WHERE $paper_id IN coalesce(n.paper_ids, [])
                     SET n.paper_ids = [x IN n.paper_ids WHERE x <> $paper_id],
                         n.paper_id = CASE WHEN n.paper_id = $paper_id THEN NULL ELSE n.paper_id END
@@ -555,8 +238,8 @@ class Neo4jService:
                     **params,
                 )
                 tx.run(
-                    f"""
-                    MATCH (n {scope})
+                    """
+                    MATCH (n {chat_id: $chat_id})
                     WHERE NOT n:Paper AND NOT (n)--()
                       AND (n.paper_id IS NULL OR n.paper_id = $paper_id OR size(coalesce(n.paper_ids, [])) = 0)
                     DELETE n

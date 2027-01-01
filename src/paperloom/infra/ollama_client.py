@@ -14,7 +14,6 @@ import hashlib
 import json
 import math
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
 from typing import Any, TypeVar
 
 import httpx
@@ -22,6 +21,33 @@ from pydantic import BaseModel, ValidationError
 
 from src.paperloom.config.settings import settings
 from src.paperloom.domain.prompts import VLM_FIGURE_PROMPT, wrap_data
+from src.paperloom.infra.ollama_helpers import (
+    _VLM_KEYWORDS as _VLM_KEYWORDS,
+)
+from src.paperloom.infra.ollama_helpers import (
+    ChatMessage as ChatMessage,
+)
+from src.paperloom.infra.ollama_helpers import (
+    _build_chat_payload,
+)
+from src.paperloom.infra.ollama_helpers import (
+    _decode_first_json as _decode_first_json,
+)
+from src.paperloom.infra.ollama_helpers import (
+    _figure_priority as _figure_priority,
+)
+from src.paperloom.infra.ollama_helpers import (
+    _is_high_value_figure as _is_high_value_figure,
+)
+from src.paperloom.infra.ollama_helpers import (
+    _vlm_cache as _vlm_cache,
+)
+from src.paperloom.infra.ollama_helpers import (
+    check_health as _check_ollama_health,
+)
+from src.paperloom.infra.ollama_helpers import (
+    check_models as _check_ollama_models,
+)
 from src.paperloom.infra.resources import Priority, coordinator
 from src.paperloom.utils.logger import get_logger
 from src.paperloom.utils.observability import record_llm_usage
@@ -37,31 +63,8 @@ T = TypeVar("T", bound=BaseModel)
 
 _RETRYABLE_STATUSES = frozenset({500, 502, 503, 504})
 _MAX_RETRIES = 2
-_VLM_KEYWORDS = (
-    "architecture",
-    "overview",
-    "pipeline",
-    "framework",
-    "diagram",
-    "results",
-    "ablation",
-    "comparison",
-    "accuracy",
-    "bleu",
-    "f1",
-    "plot",
-    "chart",
-    "curve",
-)
 
-# Process-local SHA-256 VLM cache (avoids re-describing logos/re-uploads)
-_vlm_cache: dict[str, str] = {}
-
-
-@dataclass
-class ChatMessage:
-    content: str
-    usage_metadata: dict[str, int] | None = None
+__all__ = ["ChatMessage", "OllamaClient", "ollama_client"]
 
 
 class OllamaClient:
@@ -132,25 +135,15 @@ class OllamaClient:
         priority: Priority = Priority.ANALYSIS,
     ) -> ChatMessage:
         """Non-streaming Ollama `/api/chat` call serialized on `ResourceCoordinator`."""
-        resolved_model = (model or settings.OLLAMA_MODEL or "qwen3.5:4b").strip()
-        messages = prompt if isinstance(prompt, list) else [{"role": "user", "content": prompt}]
-        payload: dict[str, Any] = {
-            "model": resolved_model,
-            "messages": messages,
-            "stream": False,
-            "think": bool(settings.OLLAMA_THINK),
-            "keep_alive": settings.OLLAMA_KEEP_ALIVE,
-            "options": {
-                "temperature": temperature,
-                "num_predict": max_tokens,
-                "num_ctx": int(settings.OLLAMA_NUM_CTX),
-            },
-        }
-        if json_schema is not None:
-            payload["format"] = json_schema
-        elif json_mode:
-            payload["format"] = "json"
-
+        resolved_model, payload = _build_chat_payload(
+            prompt,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=False,
+            json_schema=json_schema,
+            json_mode=json_mode,
+        )
         async with coordinator.ollama_slot(priority=priority):
             resp = await self._post_with_retry("/api/chat", payload)
         data = resp.json()
@@ -174,20 +167,13 @@ class OllamaClient:
         priority: Priority = Priority.QA,
     ) -> AsyncIterator[ChatMessage]:
         """True incremental NDJSON streaming from Ollama `/api/chat` (fixes H-17)."""
-        resolved_model = (model or settings.OLLAMA_MODEL or "qwen3.5:4b").strip()
-        messages = prompt if isinstance(prompt, list) else [{"role": "user", "content": prompt}]
-        payload: dict[str, Any] = {
-            "model": resolved_model,
-            "messages": messages,
-            "stream": True,
-            "think": bool(settings.OLLAMA_THINK),
-            "keep_alive": settings.OLLAMA_KEEP_ALIVE,
-            "options": {
-                "temperature": temperature,
-                "num_predict": max_tokens,
-                "num_ctx": int(settings.OLLAMA_NUM_CTX),
-            },
-        }
+        resolved_model, payload = _build_chat_payload(
+            prompt,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=True,
+        )
         client = await self._get_client()
         url = f"{self.base_url()}/api/chat"
         async with (
@@ -373,113 +359,10 @@ class OllamaClient:
         return described
 
     async def check_health(self, timeout_s: float = 2.0) -> bool:
-        try:
-            url = f"{self.base_url()}/api/tags"
-            async with httpx.AsyncClient(timeout=timeout_s) as c:
-                resp = await c.get(url)
-                return resp.status_code == 200
-        except Exception as exc:  # noqa: BLE001
-            logger.debug(f"[OLLAMA] health check failed: {exc}")
-            return False
+        return await _check_ollama_health(self.base_url(), timeout_s=timeout_s)
 
     async def check_models(self, timeout_s: float = 2.0) -> dict[str, Any]:
-        """Verify Ollama reachability and presence of configured LLM, VLM, and embedding models."""
-        required = list(
-            dict.fromkeys(
-                m.strip()
-                for m in (
-                    settings.OLLAMA_MODEL,
-                    settings.OLLAMA_VLM_MODEL,
-                    settings.OLLAMA_EMBEDDING_MODEL,
-                )
-                if m and m.strip()
-            )
-        )
-        try:
-            url = f"{self.base_url()}/api/tags"
-            async with httpx.AsyncClient(timeout=timeout_s) as c:
-                resp = await c.get(url)
-                if resp.status_code != 200:
-                    return {
-                        "reachable": False,
-                        "available_models": [],
-                        "missing_models": required,
-                        "warning": f"Ollama returned HTTP {resp.status_code} on /api/tags.",
-                    }
-                data = resp.json()
-        except Exception as exc:  # noqa: BLE001
-            logger.debug(f"[OLLAMA] model check failed: {exc}")
-            return {
-                "reachable": False,
-                "available_models": [],
-                "missing_models": required,
-                "warning": f"Ollama unreachable at {self.base_url()}: {exc}",
-            }
-
-        available = [
-            str(m.get("name") or "").strip()
-            for m in (data.get("models") or [])
-            if str(m.get("name") or "").strip()
-        ]
-        avail_set = set(available)
-        avail_base = {name.split(":", 1)[0] for name in available if name.endswith(":latest")}
-
-        def _is_present(req: str) -> bool:
-            if req in avail_set or f"{req}:latest" in avail_set:
-                return True
-            return ":" not in req and req in avail_base
-
-        missing = [req for req in required if not _is_present(req)]
-        warning = (
-            "Missing Ollama model(s): "
-            + ", ".join(missing)
-            + ". Run: "
-            + " && ".join(f"ollama pull {m}" for m in missing)
-            if missing
-            else None
-        )
-        if warning:
-            logger.warning(f"[OLLAMA] {warning}")
-        return {
-            "reachable": True,
-            "available_models": available,
-            "missing_models": missing,
-            "warning": warning,
-        }
-
-
-def _decode_first_json(raw: str) -> Any:
-    if not raw:
-        raise ValueError("Empty LLM response")
-    try:
-        return json.loads(raw)
-    except json.JSONDecodeError:
-        pass
-    decoder = json.JSONDecoder()
-    for idx, ch in enumerate(raw):
-        if ch in "{[":
-            try:
-                obj, _ = decoder.raw_decode(raw[idx:])
-                return obj
-            except json.JSONDecodeError:
-                continue
-    raise ValueError("No valid JSON object or array found in response")
-
-
-def _is_high_value_figure(fig: Any) -> bool:
-    w = int(getattr(fig, "width", 0) or 0)
-    h = int(getattr(fig, "height", 0) or 0)
-    if w > 0 and h > 0:
-        if min(w, h) < 120:
-            return False
-        if max(w, h) / max(1, min(w, h)) > 5.0:
-            return False
-    return True
-
-
-def _figure_priority(caption: str) -> int:
-    low = (caption or "").lower()
-    return sum(1 for kw in _VLM_KEYWORDS if kw in low)
+        return await _check_ollama_models(self.base_url(), timeout_s=timeout_s)
 
 
 ollama_client = OllamaClient()

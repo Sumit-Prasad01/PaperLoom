@@ -13,11 +13,7 @@ Fixes:
 from __future__ import annotations
 
 import asyncio
-import math
-import re
-import threading
 import time
-from collections import Counter, OrderedDict
 from collections.abc import Sequence
 from typing import Any
 
@@ -30,11 +26,28 @@ from src.paperloom.constants import (
 )
 from src.paperloom.domain.text_chunks import Document
 from src.paperloom.infra.executors import run_in_executor
+from src.paperloom.rag.bm25_index import (
+    _BM25_MAX_CHATS,
+    _BM25_TTL,
+    _TOKEN_RE,
+    _BM25Cache,
+    _BM25Index,
+    build_bm25_index,
+    get_bm25_index,
+)
 from src.paperloom.rag.chunking import (
     dedupe_and_mmr_diversify,
     multi_query_variants,
 )
 from src.paperloom.rag.reranker import rerank_documents_with_scores
+from src.paperloom.rag.retriever_graph import (
+    _LEADING_STOPWORDS,
+    _extract_query_entities,
+    balance_comparative_chunks,
+    get_graph_context_impl,
+    get_ppr_paper_boosts_impl,
+    retrieve_community_summaries,
+)
 from src.paperloom.rag.vector_store import (
     async_search_with_score,
     scroll_chunks,
@@ -45,160 +58,20 @@ from src.paperloom.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-_BM25_TTL = 300.0
-_BM25_MAX_CHATS = 32
-_TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
-_LEADING_STOPWORDS = frozenset(
-    {
-        "What",
-        "How",
-        "Why",
-        "Which",
-        "Who",
-        "When",
-        "Where",
-        "Does",
-        "Did",
-        "Do",
-        "Is",
-        "Are",
-        "Was",
-        "Were",
-        "Can",
-        "Could",
-        "Should",
-        "Would",
-        "The",
-        "This",
-        "That",
-        "These",
-        "Those",
-        "Compare",
-        "Explain",
-        "Describe",
-        "Summarize",
-        "List",
-        "Tell",
-    }
-)
-
-
-class _BM25Index:
-    """Compact deterministic BM25Okapi index with optional `paper_ids` pre-filtering."""
-
-    def __init__(self, docs: list[Document], k1: float = 1.5, b: float = 0.75) -> None:
-        self.docs = docs
-        self.k1 = k1
-        self.b = b
-        self._tf: list[Counter[str]] = []
-        self._lengths: list[int] = []
-        df: Counter[str] = Counter()
-        for doc in docs:
-            toks = _TOKEN_RE.findall((doc.page_content or "").lower())
-            tf = Counter(toks)
-            self._tf.append(tf)
-            self._lengths.append(len(toks))
-            for tok in tf:
-                df[tok] += 1
-        n = max(1, len(docs))
-        self._avgdl = (sum(self._lengths) / n) if docs else 1.0
-        self._idf = {
-            tok: math.log((n - freq + 0.5) / (freq + 0.5) + 1.0) for tok, freq in df.items()
-        }
-
-    def search(
-        self,
-        query: str,
-        k: int = BM25_FETCH_K,
-        paper_ids: list[str] | None = None,
-    ) -> list[Document]:
-        q_toks = _TOKEN_RE.findall((query or "").lower())
-        if not q_toks or not self.docs:
-            return []
-        allowed = {str(p) for p in paper_ids} if paper_ids else None
-        scored: list[tuple[float, int]] = []
-        for idx, doc in enumerate(self.docs):
-            if (
-                allowed is not None
-                and str((doc.metadata or {}).get("paper_id") or "") not in allowed
-            ):
-                continue
-            tf = self._tf[idx]
-            dl = self._lengths[idx]
-            denom_base = self.k1 * (1.0 - self.b + self.b * (dl / max(self._avgdl, 1e-6)))
-            score = 0.0
-            for tok in q_toks:
-                freq = tf.get(tok, 0)
-                if freq:
-                    idf = self._idf.get(tok, 0.0)
-                    score += idf * (freq * (self.k1 + 1.0)) / (freq + denom_base)
-            if score > 0.0:
-                scored.append((score, idx))
-        scored.sort(key=lambda item: item[0], reverse=True)
-        return [
-            Document(
-                page_content=self.docs[idx].page_content,
-                metadata=dict(self.docs[idx].metadata or {}),
-            )
-            for _score, idx in scored[:k]
-        ]
-
-
-class _BM25Cache:
-    def __init__(self, max_size: int = _BM25_MAX_CHATS, ttl_s: float = _BM25_TTL) -> None:
-        self._cache: OrderedDict[str, tuple[_BM25Index, int, float]] = OrderedDict()
-        self._max_size = max_size
-        self._ttl_s = ttl_s
-        self._lock = threading.Lock()
-
-    def get(self, chat_id: str, version: int) -> _BM25Index | None:
-        now = time.time()
-        with self._lock:
-            entry = self._cache.get(chat_id)
-            if not entry:
-                return None
-            index, cached_ver, ts = entry
-            if cached_ver != version or (now - ts) >= self._ttl_s:
-                self._cache.pop(chat_id, None)
-                return None
-            self._cache.move_to_end(chat_id)
-            return index
-
-    def set(self, chat_id: str, index: _BM25Index, version: int) -> None:
-        with self._lock:
-            self._cache[chat_id] = (index, version, time.time())
-            self._cache.move_to_end(chat_id)
-            while len(self._cache) > self._max_size:
-                self._cache.popitem(last=False)
-
-    def invalidate(self, chat_id: str) -> None:
-        with self._lock:
-            self._cache.pop(chat_id, None)
-
-    def invalidate_all(self) -> None:
-        with self._lock:
-            self._cache.clear()
-
-
 _bm25_cache = _BM25Cache()
 
 
 def _build_bm25(chat_id: str) -> _BM25Index:
-    docs = scroll_chunks(chat_id, exclude_community=True, max_docs=10000)
-    if not docs:
-        raise CustomException(f"No documents for chat_id={chat_id}")
-    logger.info(f"[BM25] {len(docs)} docs indexed [chat_id={chat_id}]")
-    return _BM25Index(docs)
+    return build_bm25_index(chat_id, scroll_chunks)
 
 
 async def _get_bm25(chat_id: str) -> _BM25Index:
-    version = await get_chat_version(chat_id)
-    cached = _bm25_cache.get(chat_id, version)
-    if cached is not None:
-        return cached
-    index = await run_in_executor(_build_bm25, chat_id)
-    _bm25_cache.set(chat_id, index, version)
-    return index
+    return await get_bm25_index(
+        chat_id,
+        cache=_bm25_cache,
+        get_version_fn=get_chat_version,
+        build_fn=_build_bm25,
+    )
 
 
 def _doc_key(doc: Document) -> str:
@@ -225,64 +98,18 @@ def _rrf_fuse(dense: list[tuple[Document, float]], bm25: list[Document]) -> list
     return _rrf_fuse_lists([[d for d, _ in dense], bm25])
 
 
-def _extract_query_entities(query: str) -> list[str]:
-    """Extract likely entity names from query while excluding leading sentence stopwords."""
-    raw_words = query.split()
-    cleaned_words = [w.strip("?.,!:;\"'()") for w in raw_words]
-    entities: list[str] = []
-    for i, w in enumerate(cleaned_words):
-        if not w or w in _LEADING_STOPWORDS:
-            continue
-        if w[0].isupper() or any(ch.isdigit() for ch in w) or "-" in w:
-            entities.append(w)
-            if i + 1 < len(cleaned_words) and cleaned_words[i + 1]:
-                nxt = cleaned_words[i + 1]
-                if nxt[0].isupper() and nxt not in _LEADING_STOPWORDS:
-                    entities.append(f"{w} {nxt}")
-    return list(dict.fromkeys(entities))[:10]
-
-
 def _get_graph_context(
     chat_id: str,
     query: str,
     *,
     alias_map: dict[str, str] | None = None,
 ) -> str:
-    try:
-        from src.paperloom.knowledge_graph.graphrag import (
-            export_chat_triples_for_graphrag,
-            format_triples_context,
-            personalized_pagerank_triples,
-        )
-        from src.paperloom.knowledge_graph.store import Neo4jService
-
-        entities = _extract_query_entities(query)
-        if not entities:
-            return ""
-        neo = Neo4jService()
-        try:
-            triples = export_chat_triples_for_graphrag(chat_id, neo4j=neo)
-        except Exception as exc:  # noqa: BLE001
-            logger.debug(f"[GRAPHRAG] PPR export skipped (falling back to subgraph): {exc}")
-            triples = []
-        if triples:
-            ranked = personalized_pagerank_triples(
-                triples,
-                entities,
-                alias_map=alias_map,
-                top_k=int(settings.GRAPHRAG_PPR_TOP_K),
-            )
-            if ranked:
-                context = format_triples_context(ranked)
-                logger.info(f"[GRAPHRAG] got {len(ranked)} PPR triples from Neo4j")
-                return context
-        context = neo.get_subgraph_text(chat_id, entities)
-        if context:
-            logger.info(f"[GRAPHRAG] got {len(context.splitlines())} fallback triples from Neo4j")
-        return context
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(f"[GRAPHRAG] Neo4j context unavailable (degrading to chunks): {exc}")
-        return ""
+    return get_graph_context_impl(
+        chat_id,
+        query,
+        alias_map=alias_map,
+        extract_entities_fn=_extract_query_entities,
+    )
 
 
 def _get_ppr_paper_boosts(
@@ -292,117 +119,12 @@ def _get_ppr_paper_boosts(
     alias_map: dict[str, str] | None = None,
 ) -> dict[str, float]:
     """Compute per-paper PPR boost scores `[0, 0.25]` aligning live retrieval with eval."""
-    try:
-        from src.paperloom.knowledge_graph.graphrag import (
-            export_chat_triples_for_graphrag,
-            personalized_pagerank_triples,
-        )
-
-        entities = _extract_query_entities(query)
-        if not entities:
-            return {}
-        triples = export_chat_triples_for_graphrag(chat_id)
-        ranked = personalized_pagerank_triples(
-            triples, entities, alias_map=alias_map, top_k=int(settings.GRAPHRAG_PPR_TOP_K)
-        )
-        boosts: dict[str, float] = {}
-        for tr in ranked:
-            pid = str(tr.get("paper_id") or "").strip()
-            if pid:
-                boosts[pid] = max(
-                    boosts.get(pid, 0.0), min(0.05, float(tr.get("ppr_score") or 0.0) * 0.08)
-                )
-        return boosts
-    except Exception as exc:  # noqa: BLE001
-        logger.debug(f"[GRAPHRAG] PPR chunk boost unavailable: {exc}")
-        return {}
-
-
-def balance_comparative_chunks(
-    ranked_items: list[tuple[int, str, float]],
-    fused: list[Document],
-    top_k: int,
-    per_paper_min: int = 2,
-) -> list[tuple[int, str, float]]:
-    """Ensure comparative queries represent multiple papers instead of one dominant PDF."""
-    if len(ranked_items) <= top_k or top_k < 2:
-        return ranked_items[:top_k]
-    by_paper: dict[str, list[tuple[int, str, float]]] = {}
-    for item in ranked_items:
-        doc_idx = item[0]
-        pid = (
-            str((fused[doc_idx].metadata or {}).get("paper_id") or "")
-            if 0 <= doc_idx < len(fused)
-            else ""
-        )
-        by_paper.setdefault(pid or "__unknown__", []).append(item)
-    if len(by_paper) < 2:
-        return ranked_items[:top_k]
-
-    picked: list[tuple[int, str, float]] = []
-    picked_ids: set[int] = set()
-    for round_idx in range(per_paper_min):
-        for items in by_paper.values():
-            if round_idx < len(items) and len(picked) < top_k:
-                cand = items[round_idx]
-                if cand[0] not in picked_ids:
-                    picked.append(cand)
-                    picked_ids.add(cand[0])
-    for item in ranked_items:
-        if len(picked) >= top_k:
-            break
-        if item[0] not in picked_ids:
-            picked.append(item)
-            picked_ids.add(item[0])
-    return picked
-
-
-async def retrieve_community_summaries(
-    query: str,
-    chat_id: str,
-    top_k: int = 4,
-    *,
-    fetch_all: bool = False,
-) -> str:
-    """Retrieve cached Louvain community summaries from Qdrant (all for global thematic QA)."""
-    if not getattr(settings, "ENABLE_GRAPHRAG_COMMUNITIES", True):
-        return ""
-    try:
-        from src.paperloom.knowledge_graph.graphrag import (
-            format_communities_context,
-        )
-        from src.paperloom.rag.vector_store import async_scroll_communities
-
-        if fetch_all:
-            scrolled = await async_scroll_communities(
-                chat_id, limit=max(1, int(settings.GRAPHRAG_MAX_COMMUNITIES))
-            )
-            if scrolled:
-                comms = [
-                    {
-                        "community_id": str((d.metadata or {}).get("community_id") or f"comm_{i}"),
-                        "summary": d.page_content,
-                    }
-                    for i, d in enumerate(scrolled)
-                ]
-                return format_communities_context(comms)
-
-        rows = await async_search_with_score(
-            query, k=max(1, int(top_k)), chat_id=chat_id, doc_type="community"
-        )
-        if not rows:
-            return ""
-        comms = [
-            {
-                "community_id": str((d.metadata or {}).get("community_id") or f"comm_{i}"),
-                "summary": d.page_content,
-            }
-            for i, (d, _score) in enumerate(rows)
-        ]
-        return format_communities_context(comms)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(f"[GRAPHRAG] community retrieval unavailable: {exc}")
-        return ""
+    return get_ppr_paper_boosts_impl(
+        chat_id,
+        query,
+        alias_map=alias_map,
+        extract_entities_fn=_extract_query_entities,
+    )
 
 
 async def _hybrid_fetch(
@@ -602,3 +324,37 @@ def invalidate_retriever_cache(chat_id: str | None = None) -> None:
         _bm25_cache.invalidate(chat_id)
     else:
         _bm25_cache.invalidate_all()
+
+
+__all__ = [
+    "CustomException",
+    "_BM25Cache",
+    "_BM25Index",
+    "_BM25_MAX_CHATS",
+    "_BM25_TTL",
+    "_LEADING_STOPWORDS",
+    "_TOKEN_RE",
+    "_bm25_cache",
+    "_build_bm25",
+    "_build_sources_and_context",
+    "_doc_key",
+    "_extract_query_entities",
+    "_get_bm25",
+    "_get_graph_context",
+    "_get_ppr_paper_boosts",
+    "_hybrid_fetch",
+    "_resolve_page_number",
+    "_rrf_fuse",
+    "_rrf_fuse_lists",
+    "async_search_with_score",
+    "balance_comparative_chunks",
+    "get_chat_version",
+    "invalidate_retriever_cache",
+    "rerank_documents_with_scores",
+    "retrieve_community_summaries",
+    "retrieve_context_with_sources",
+    "retrieve_documents_async",
+    "retrieve_graphrag_parts",
+    "scroll_chunks",
+    "time",
+]

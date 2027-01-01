@@ -17,7 +17,7 @@ from api.main import create_app
 from src.paperloom.config.settings import Settings, settings, validate_startup_security
 from src.paperloom.constants import ALGORITHM
 from src.paperloom.database.engine import get_db
-from src.paperloom.services import auth_service, redis_service
+from src.paperloom.services import auth_service, paper_service, redis_service
 from tests.fakes import FakeRedis
 
 
@@ -92,7 +92,7 @@ def test_trusted_proxy_ip_h07(monkeypatch):
 @pytest.mark.asyncio
 async def test_api_health_auth_cookie_upload_and_analysis_status(monkeypatch, tmp_path):
     app = create_app()
-    monkeypatch.setattr(paper_router, "BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(paper_service, "BASE_DIR", str(tmp_path))
     fake_r = FakeRedis()
 
     async def _async_val(val):
@@ -190,8 +190,8 @@ async def test_api_health_auth_cookie_upload_and_analysis_status(monkeypatch, tm
                 SimpleNamespace(id=cid, title="New Chat", llm_id="qwen3.5:4b")
             ),
         )
-        monkeypatch.setattr(paper_router, "get_chat_analyses", lambda _db, _cid: _async_val([]))
-        monkeypatch.setattr(paper_router, "_user_storage_bytes", lambda _db, _uid: _async_val(0))
+        monkeypatch.setattr(paper_service, "get_chat_analyses", lambda _db, _cid: _async_val([]))
+        monkeypatch.setattr(paper_service, "_user_storage_bytes", lambda _db, _uid: _async_val(0))
 
         fake_db.fail_commit = True
         r_dup = await client.post(
@@ -203,14 +203,14 @@ async def test_api_health_auth_cookie_upload_and_analysis_status(monkeypatch, tm
         # Postgres-only job queue: upload creates job row directly without Redis enqueue
         fake_db.fail_commit = False
         monkeypatch.setattr(
-            paper_router,
+            paper_service,
             "get_chat",
             lambda _db, _cid: _async_val(SimpleNamespace(id=cid, title="New Chat")),
         )
-        monkeypatch.setattr(paper_router, "update_chat_title", lambda *_a, **_kw: _async_val(None))
+        monkeypatch.setattr(paper_service, "update_chat_title", lambda *_a, **_kw: _async_val(None))
         created_jid = uuid.uuid4()
         monkeypatch.setattr(
-            paper_router,
+            paper_service,
             "create_job",
             lambda *_a, **_kw: _async_val(SimpleNamespace(id=created_jid)),
         )

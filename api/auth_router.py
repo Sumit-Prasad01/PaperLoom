@@ -51,7 +51,13 @@ def _set_refresh_cookie(response: Response, refresh_token: str) -> None:
 
 
 def _clear_refresh_cookie(response: Response) -> None:
-    response.delete_cookie(key=_REFRESH_COOKIE, path="/api/v1/auth")
+    response.delete_cookie(
+        key=_REFRESH_COOKIE,
+        path="/api/v1/auth",
+        httponly=True,
+        samesite="lax",
+        secure=bool(settings.COOKIE_SECURE),
+    )
 
 
 @router.post("/register", status_code=201)
@@ -147,6 +153,7 @@ async def logout(
     creds: HTTPAuthorizationCredentials = Depends(security),
     req: LogoutRequest | None = Body(default=None),
 ):
+    await enforce_rate_limit(request, "auth_logout", limit=30, window_seconds=60)
     raw_refresh = (req.refresh_token if req else None) or request.cookies.get(_REFRESH_COOKIE)
     await logout_user(creds.credentials, refresh_token=raw_refresh)
     _clear_refresh_cookie(response)
@@ -155,6 +162,7 @@ async def logout(
 
 @router.get("/session/{session_id}")
 async def restore_session_route(session_id: str, request: Request):
+    await enforce_rate_limit(request, "auth_session", limit=30, window_seconds=60)
     data = await load_session(
         session_id,
         user_agent=request.headers.get("user-agent") or "",
@@ -172,12 +180,17 @@ async def restore_session_route(session_id: str, request: Request):
 @router.delete("/session/{session_id}")
 async def remove_session_route(
     session_id: str,
+    request: Request,
     response: Response,
     user: dict[str, Any] = Depends(get_current_user),
 ):
+    await enforce_rate_limit(
+        request, "auth_session", limit=30, window_seconds=60, subject=str(user.get("sub") or "")
+    )
     try:
-        await revoke_session(session_id, expected_user_id=str(user["sub"]))
+        removed = await revoke_session(session_id, expected_user_id=str(user["sub"]))
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
-    _clear_refresh_cookie(response)
+    if removed:
+        _clear_refresh_cookie(response)
     return {"message": "Session deleted."}

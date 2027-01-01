@@ -42,7 +42,11 @@ async def _readiness_payload() -> tuple[bool, dict[str, Any]]:
         "missing_models": missing,
     }
     if ollama_info.get("warning"):
-        ollama_payload["warning"] = str(ollama_info["warning"])
+        ollama_payload["warning"] = (
+            "Ollama model check reported an issue."
+            if settings.is_production
+            else str(ollama_info["warning"])
+        )
     return all_ok, {
         "status": "ok" if all_ok else "degraded",
         "database": "ok" if db_ok else "unreachable",

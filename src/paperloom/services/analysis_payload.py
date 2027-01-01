@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.paperloom.config.settings import settings
 from src.paperloom.database.repos.papers import (
     get_chat_analyses,
     get_chat_figures_grouped,
@@ -49,7 +50,11 @@ async def build_analysis_payload(db: AsyncSession, chat_id: str) -> dict[str, An
                 "paper_year": a.paper_year,
                 "status": a.analysis_status,
                 "failed_stages": list(a.failed_stages or []),
-                "error_message": a.error_message,
+                "error_message": (
+                    "Analysis failed. Check server logs for details."
+                    if settings.is_production and a.error_message
+                    else a.error_message
+                ),
                 "entities": a.entities or {},
                 "summaries": a.summaries or {},
                 "refined_summary": a.refined_summary or "",

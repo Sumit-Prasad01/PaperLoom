@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from src.paperloom.config.settings import settings
+
+
+def _validate_llm_id(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if cleaned not in settings.allowed_llm_models:
+        raise ValueError(f"Unsupported model {cleaned!r}.")
+    return cleaned
 
 
 class RegisterRequest(BaseModel):
@@ -30,15 +39,30 @@ class ChatCreateRequest(BaseModel):
     title: str = Field(default="New Chat", max_length=255)
     llm_id: str = Field(default_factory=lambda: settings.OLLAMA_MODEL, max_length=100)
 
+    @field_validator("llm_id")
+    @classmethod
+    def _check_llm(cls, v: str) -> str:
+        return _validate_llm_id(v) or settings.OLLAMA_MODEL
+
 
 class ChatMessageRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=4000)
     llm_id: str = Field(default_factory=lambda: settings.OLLAMA_MODEL, max_length=100)
 
+    @field_validator("llm_id")
+    @classmethod
+    def _check_llm(cls, v: str) -> str:
+        return _validate_llm_id(v) or settings.OLLAMA_MODEL
+
 
 class ChatUpdateRequest(BaseModel):
     title: str | None = Field(default=None, max_length=255)
     llm_id: str | None = Field(default=None, max_length=100)
+
+    @field_validator("llm_id")
+    @classmethod
+    def _check_llm(cls, v: str | None) -> str | None:
+        return _validate_llm_id(v)
 
 
 class GraphNode(BaseModel):

@@ -14,8 +14,18 @@ import redis.asyncio as aioredis
 from redis.exceptions import ResponseError
 
 from src.paperloom.config.settings import settings
-from src.paperloom.constants import REFRESH_TTL, SESSION_TTL
+from src.paperloom.constants import LOGIN_FAIL_LIMIT, REFRESH_TTL, SESSION_TTL
 from src.paperloom.utils.logger import get_logger
+
+_DELETE_SESSION_OWNER_LUA = """
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 0 end
+local ok, data = pcall(cjson.decode, raw)
+if not ok or type(data) ~= 'table' or type(data.user) ~= 'table' then return -1 end
+if tostring(data.user.id or '') ~= ARGV[1] then return -2 end
+redis.call('DEL', KEYS[1])
+return raw
+"""
 
 logger = get_logger(__name__)
 
@@ -172,7 +182,10 @@ async def check_rate_limit(
             return False, max(1, int(ttl) if ttl and ttl > 0 else window_seconds)
         return True, 0
     except Exception as exc:  # noqa: BLE001
-        if settings.is_production and scope.startswith("auth_"):
+        if settings.is_production and (
+            scope.startswith("auth_")
+            or scope in {"paper_upload", "paper_analyze", "chat_message", "export", "bib_import"}
+        ):
             logger.error(f"[RATE LIMIT] Redis unavailable for {scope} (failing closed): {exc}")
             return False, min(30, max(1, int(window_seconds)))
         logger.warning(f"[RATE LIMIT] Redis error for {scope} (failing open): {exc}")
@@ -188,6 +201,9 @@ async def get_login_failures(key_suffix: str) -> tuple[int, int]:
         ttl = await r.ttl(key) if count > 0 else 0
         return count, max(0, int(ttl))
     except Exception as exc:  # noqa: BLE001
+        if settings.is_production:
+            logger.error(f"[LOCKOUT] Redis read failed in production (failing closed): {exc}")
+            return LOGIN_FAIL_LIMIT, 30
         logger.warning(f"[LOCKOUT] Redis read failed (failing open): {exc}")
         return 0, 0
 
@@ -196,6 +212,9 @@ async def record_login_failure(key_suffix: str, lockout_seconds: int) -> int:
     try:
         return await _incr_with_ttl(f"login_fail:{key_suffix}", lockout_seconds)
     except Exception as exc:  # noqa: BLE001
+        if settings.is_production:
+            logger.error(f"[LOCKOUT] Redis write failed in production (failing closed): {exc}")
+            return LOGIN_FAIL_LIMIT
         logger.warning(f"[LOCKOUT] Redis write failed: {exc}")
         return 0
 
@@ -227,3 +246,28 @@ async def get_session(session_id: str, consume: bool = False) -> dict[str, Any] 
 async def delete_session(session_id: str) -> None:
     r = await get_redis()
     await r.delete(f"session:{session_id}")
+
+
+async def consume_session_if_owner(session_id: str, expected_user_id: str) -> dict[str, Any] | None:
+    """Atomically verify session owner and delete (raises PermissionError on mismatch)."""
+    r = await get_redis()
+    key = f"session:{session_id}"
+    try:
+        res = await r.eval(_DELETE_SESSION_OWNER_LUA, 1, key, str(expected_user_id))
+    except (AttributeError, NotImplementedError, ResponseError) as exc:
+        if isinstance(exc, ResponseError) and (
+            "unknown command" not in str(exc).lower() and "eval" not in str(exc).lower()
+        ):
+            raise
+        data = await get_session(session_id, consume=False)
+        if not data:
+            return None
+        if str((data.get("user") or {}).get("id") or "") != str(expected_user_id):
+            raise PermissionError("Not authorized to delete this session.") from exc
+        return await get_session(session_id, consume=True)
+    if res in (0, -1, None):
+        return None
+    if res == -2:
+        raise PermissionError("Not authorized to delete this session.")
+    text = res.decode("utf-8") if isinstance(res, bytes) else str(res)
+    return json.loads(text)
