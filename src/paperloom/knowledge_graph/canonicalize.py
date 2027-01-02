@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Callable, Sequence
 from difflib import SequenceMatcher
 from typing import Any
+
+from src.paperloom.utils.math_utils import cosine_similarity
 
 _ENTITY_KEYS: tuple[tuple[str, str], ...] = (
     ("models", "Model"),
@@ -63,17 +64,6 @@ def _scale_signature(name: str) -> tuple[str, ...]:
     return tuple(sorted({m.lower() for m in _SCALE_TOKEN_RE.findall(strip_citations(name))}))
 
 
-def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
-    if not a or not b or len(a) != len(b):
-        return 0.0
-    dot = sum(x * y for x, y in zip(a, b, strict=True))
-    na = math.sqrt(sum(x * x for x in a))
-    nb = math.sqrt(sum(y * y for y in b))
-    if na == 0.0 or nb == 0.0:
-        return 0.0
-    return dot / (na * nb)
-
-
 def should_merge_names(
     a: str,
     b: str,
@@ -123,13 +113,52 @@ def choose_canonical_name(names: Sequence[str]) -> str:
     return strip_citations(chosen) or chosen.strip()
 
 
+def _build_seed_map(seed_canonicals: dict[str, str] | None) -> dict[str, str]:
+    seed_map: dict[str, str] = {}
+    for raw_key, raw_canon in (seed_canonicals or {}).items():
+        canon = str(raw_canon or "").strip()
+        if not canon:
+            continue
+        for candidate in (str(raw_key or "").strip(), canon):
+            if candidate:
+                seed_map[candidate.lower()] = canon
+                norm = normalize_entity_key(candidate)
+                if norm:
+                    seed_map.setdefault(norm, canon)
+    return seed_map
+
+
+def _cluster_display_name(member_names: Sequence[str], seed_map: dict[str, str]) -> str:
+    ranked = sorted(
+        (n for n in member_names if str(n).strip()),
+        key=lambda raw: (
+            0
+            if (
+                any(c.isupper() for c in strip_citations(raw))
+                and strip_citations(raw) != strip_citations(raw).upper()
+            )
+            else (1 if any(c.isupper() for c in strip_citations(raw)) else 2),
+            1 if strip_citations(raw) != raw.strip() else 0,
+            len(strip_citations(raw)),
+            strip_citations(raw).lower(),
+        ),
+    )
+    if seed_map:
+        for name in ranked:
+            hit = seed_map.get(name.lower()) or seed_map.get(normalize_entity_key(name))
+            if hit:
+                return hit
+    return choose_canonical_name(member_names)
+
+
 def canonicalize_entities(
     entities: dict[str, Any],
     *,
     threshold: float | None = None,
     embed_fn: Callable[[list[str]], list[list[float]]] | None = None,
+    seed_canonicals: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, dict[str, Any]]]:
-    """Canonicalize entity lists within each type using connected-component clustering.
+    """Canonicalize entity lists within each type using guarded connected-component clustering.
 
     Returns `(canonical_entities, alias_records, lookup)` where:
     - `canonical_entities`: deduplicated entity dict preserving non-entity keys.
@@ -139,6 +168,7 @@ def canonicalize_entities(
     out = dict(entities or {})
     alias_records: list[dict[str, Any]] = []
     lookup: dict[str, dict[str, Any]] = {}
+    seed_map = _build_seed_map(seed_canonicals)
 
     for key, label in _ENTITY_KEYS:
         raw_items = [str(x).strip() for x in (entities or {}).get(key) or [] if str(x).strip()]
@@ -148,12 +178,15 @@ def canonicalize_entities(
                 out[key] = []
             continue
 
+        cutoff = float(threshold) if threshold is not None else _TYPE_THRESHOLDS.get(label, 0.88)
         embeddings: list[list[float]] | None = None
         if embed_fn is not None and len(deduped) > 1:
             embeddings = embed_fn(deduped)
 
         parent = list(range(len(deduped)))
+        comp_members: dict[int, list[int]] = {i: [i] for i in range(len(deduped))}
         pair_meta: dict[tuple[int, int], tuple[float, str]] = {}
+        merge_candidates: list[tuple[float, int, int, str]] = []
 
         def _find(i: int, p: list[int] = parent) -> int:
             while p[i] != i:
@@ -161,15 +194,10 @@ def canonicalize_entities(
                 i = p[i]
             return i
 
-        def _union(i: int, j: int, p: list[int] = parent) -> None:
-            ri, rj = _find(i, p), _find(j, p)
-            if ri != rj:
-                p[rj] = ri
-
         for i in range(len(deduped)):
             for j in range(i + 1, len(deduped)):
                 emb_sim = (
-                    _cosine(embeddings[i], embeddings[j])
+                    cosine_similarity(embeddings[i], embeddings[j])
                     if embeddings is not None and len(embeddings) == len(deduped)
                     else None
                 )
@@ -180,9 +208,31 @@ def canonicalize_entities(
                     threshold=threshold,
                     emb_sim=emb_sim,
                 )
+                pair_meta[(i, j)] = (conf, method)
                 if merge:
-                    _union(i, j, parent)
-                    pair_meta[(i, j)] = (conf, method)
+                    merge_candidates.append((conf, i, j, method))
+
+        merge_candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
+        for _conf, i, j, _method in merge_candidates:
+            ri, rj = _find(i, parent), _find(j, parent)
+            if ri == rj:
+                continue
+            members_i, members_j = comp_members[ri], comp_members[rj]
+            blocked = False
+            cross_sims: list[float] = []
+            for u in members_i:
+                for v in members_j:
+                    u_conf, u_method = pair_meta[(min(u, v), max(u, v))]
+                    if u_method in ("numeric_conflict", "scale_conflict"):
+                        blocked = True
+                        break
+                    cross_sims.append(u_conf)
+                if blocked:
+                    break
+            if blocked or not cross_sims or (sum(cross_sims) / len(cross_sims)) < cutoff:
+                continue
+            parent[rj] = ri
+            comp_members[ri].extend(comp_members.pop(rj))
 
         clusters: dict[int, list[int]] = {}
         for i in range(len(deduped)):
@@ -192,7 +242,7 @@ def canonicalize_entities(
         seen_canon: set[str] = set()
         for members in clusters.values():
             member_names = [deduped[i] for i in members]
-            canon = choose_canonical_name(member_names)
+            canon = _cluster_display_name(member_names, seed_map)
             if canon.lower() not in seen_canon:
                 seen_canon.add(canon.lower())
                 canonical_list.append(canon)
@@ -201,7 +251,7 @@ def canonicalize_entities(
             for m_idx in members:
                 raw_name = deduped[m_idx]
                 best_conf = 1.0
-                best_method = "canonical" if raw_name == canon else "exact_norm"
+                best_method = "canonical" if raw_name == canon else "seed_canonical"
                 if raw_name != canon:
                     for o_idx in members:
                         if o_idx == m_idx:

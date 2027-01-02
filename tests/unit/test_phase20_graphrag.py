@@ -193,6 +193,7 @@ async def test_qa_routes_and_degrades_gracefully_without_neo4j(monkeypatch):
     async def _fake_retrieve(_q, _cid, **_kw):
         return (
             "### Retrieved Chunks\n[1] (p. 1)\nTransformer uses self-attention.",
+            "",
             [{"index": 1, "page": 1, "score": 0.9}],
         )
 
@@ -206,7 +207,7 @@ async def test_qa_routes_and_degrades_gracefully_without_neo4j(monkeypatch):
         assert "untrusted_community_summaries" in prompt
         return SimpleNamespace(content="Themes include attention architectures [1].")
 
-    monkeypatch.setattr(qa, "retrieve_context_with_sources", _fake_retrieve)
+    monkeypatch.setattr(retriever, "retrieve_graphrag_parts", _fake_retrieve)
     monkeypatch.setattr(qa, "retrieve_community_summaries", _fake_comm)
     monkeypatch.setattr(qa, "_get_paper_context", _fake_ctx)
     monkeypatch.setattr(qa.ollama_client, "chat", _fake_chat)
@@ -341,7 +342,7 @@ async def test_qa_source_graphrag_and_fetch_all_communities(monkeypatch):
     assert "comm_0" in all_txt and "comm_1" in all_txt
 
     async def _only_graph(_q, _cid, **_kw):
-        return "### Knowledge Graph Context\n- BERT evaluated on GLUE", []
+        return "", "- BERT evaluated on GLUE", []
 
     async def _empty_ctx(_cid):
         return ""
@@ -355,7 +356,7 @@ async def test_qa_source_graphrag_and_fetch_all_communities(monkeypatch):
     async def _chat(_p, **_kw):
         return SimpleNamespace(content="BERT and RoBERTa differ in pretraining.")
 
-    monkeypatch.setattr(qa, "retrieve_context_with_sources", _only_graph)
+    monkeypatch.setattr(retriever, "retrieve_graphrag_parts", _only_graph)
     monkeypatch.setattr(qa, "_get_paper_context", _empty_ctx)
     monkeypatch.setattr(qa, "_fetch_optional_communities", _empty_comm)
     monkeypatch.setattr(qa, "_get_chat_entities_for_routing", _entities)
@@ -366,3 +367,81 @@ async def test_qa_source_graphrag_and_fetch_all_communities(monkeypatch):
     res = await qa.run_qa_system("Tell me about BERT and RoBERTa", "c1")
     assert res["query_type"] == "comparative"
     assert res["source"] == "graphrag"
+
+
+@pytest.mark.asyncio
+async def test_ppr_boosts_reorder_sigmoid_logits_in_comparative_retrieval(monkeypatch):
+    from src.paperloom.config.settings import settings
+    from src.paperloom.domain.text_chunks import Document
+    from src.paperloom.knowledge_graph import graphrag
+
+    fused = [
+        Document(page_content="p1 chunk", metadata={"chunk_id": "c1", "paper_id": "p1"}),
+        Document(page_content="p2 chunk", metadata={"chunk_id": "c2", "paper_id": "p2"}),
+    ]
+    ranked = [(0, "p1 chunk", 0.0), (1, "p2 chunk", -0.4)]
+    reordered = retriever.apply_ppr_boosts(ranked, fused, {"p2": 0.20})
+    assert [item[0] for item in reordered] == [1, 0]
+    assert reordered[0][2] == -0.4  # raw reranker logit preserved
+
+    export_calls = 0
+
+    def _fake_export(_chat_id: str, neo4j=None, **_kw):
+        nonlocal export_calls
+        export_calls += 1
+        return [
+            {
+                "subject": "BERT",
+                "relation": "OUTPERFORMS",
+                "object": "RoBERTa",
+                "paper_id": "p2",
+                "confidence": 1.0,
+                "faithfulness_score": 1.0,
+            }
+        ]
+
+    async def _fake_hybrid(_q, _cid, paper_ids=None, *, include_graph=True, alias_map=None):
+        _ = (paper_ids, alias_map)
+        assert include_graph is False
+        return fused, ""
+
+    monkeypatch.setattr(settings, "ENABLE_MULTI_QUERY", True)
+    monkeypatch.setattr(settings, "ENABLE_MMR_DIVERSIFY", False)
+    monkeypatch.setattr(graphrag, "export_chat_triples_for_graphrag", _fake_export)
+    monkeypatch.setattr(
+        graphrag,
+        "personalized_pagerank_triples",
+        lambda *_a, **_kw: [
+            {
+                "subject": "BERT",
+                "relation": "OUTPERFORMS",
+                "object": "RoBERTa",
+                "paper_id": "p2",
+                "ppr_score": 1.0,
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        "src.paperloom.knowledge_graph.store.Neo4jService",
+        lambda: SimpleNamespace(get_subgraph_text=lambda _cid, _ents: ""),
+    )
+    monkeypatch.setattr(retriever, "_hybrid_fetch", _fake_hybrid)
+    monkeypatch.setattr(retriever, "_extract_query_entities", lambda _q: ["BERT"])
+    monkeypatch.setattr(
+        retriever,
+        "rerank_documents_with_scores",
+        lambda _q, _texts, _k: ranked,
+    )
+
+    _ctx, graph_ctx, comp_sources = await retriever.retrieve_graphrag_parts(
+        "Compare BERT and RoBERTa", "c1", top_k=2, query_type="comparative"
+    )
+    assert export_calls == 1
+    assert "BERT" in graph_ctx
+    assert [s["paper_id"] for s in comp_sources] == ["p2", "p1"]
+
+    _ctx, _g, fact_sources = await retriever.retrieve_graphrag_parts(
+        "Compare BERT and RoBERTa", "c1", top_k=2, query_type="factual"
+    )
+    assert export_calls == 2
+    assert [s["paper_id"] for s in fact_sources] == ["p1", "p2"]

@@ -93,9 +93,66 @@ def test_parse_achieves_object_and_relation_aliases() -> None:
     assert parse_achieves_object("strong performance") is None
 
     assert RELATION_ALIASES["COMBINES"] == "USES"
+    assert "COMPARED_WITH" not in RELATION_ALIASES
+    assert "BOUNDED_BY" not in RELATION_ALIASES
     assert len(VALID_RELATIONS) == 9
     tr = KnowledgeTriple(subject="RAG", relation="COMBINES", object="DPR")
     assert tr.relation == "USES"
+
+
+def test_canonicalize_transitive_guard_and_seed_canonicals() -> None:
+    # Numeric conflict prevents merging GPT-2-x with GPT-3 even via lenient threshold
+    canon_num, _, _ = canonicalize_entities(
+        {"models": ["GPT-2", "GPT-3", "GPT-2-x"]},
+        threshold=0.70,
+    )
+    assert len(canon_num["models"]) == 2 and "GPT-3" in canon_num["models"]
+
+    # Mean cross-component sim (0.7738) < cutoff (0.78) rejects transitive chain
+    canon_chain, _, _ = canonicalize_entities(
+        {"models": ["Alpha", "Alpha B", "Alpha B C"]},
+        threshold=0.78,
+    )
+    assert len(canon_chain["models"]) == 2
+
+    canon_seed, alias_rows, lookup = canonicalize_entities(
+        {"models": ["bert"]},
+        seed_canonicals={"bert": "BERT"},
+    )
+    assert canon_seed["models"] == ["BERT"]
+    assert lookup["bert"]["canonical"] == "BERT"
+    assert any(r["alias_name"] == "bert" and r["canonical_name"] == "BERT" for r in alias_rows)
+
+
+def test_local_references_hardening() -> None:
+    from src.paperloom.tools.local_references import link_local_papers, parse_references_raw
+
+    refs = parse_references_raw(
+        '[1] Vaswani, A., Shazeer, N., and Parmar, N. "Attention Is All You Need." '
+        "Dataset 1984 mentioned. (2017).\n"
+        "[2] J. A. Smith. Long Title With Initials. Conf. 2099 2021."
+    )
+    assert len(refs) == 2
+    assert refs[0]["year"] == 2017
+    assert refs[0]["authors"] == ["Vaswani, A.", "Shazeer, N.", "Parmar, N."]
+    assert refs[1]["year"] == 2021
+    assert refs[1]["authors"] == ["J. A. Smith"]
+    assert refs[1]["title"] == "Long Title With Initials"
+
+    # Bare substring must NOT falsely link; high ratio + Jaccard >= 0.65 links
+    chat_papers = [
+        {"id": "p2", "title": "Graph Neural Networks for Molecular Property Prediction"},
+        {"id": "p3", "title": "Attention Is All You Need"},
+    ]
+    probe = [
+        {"title": "Attention", "linked_paper_id": None},
+        {"title": "Graph Neural Network", "linked_paper_id": None},
+        {"title": "Attention Is All You Needed", "linked_paper_id": None},
+    ]
+    linked = link_local_papers(probe, chat_papers, current_paper_id="p1", threshold=0.80)
+    assert linked[0]["linked_paper_id"] is None
+    assert linked[1]["linked_paper_id"] is None
+    assert linked[2]["linked_paper_id"] == "p3"
 
 
 def test_chunked_triple_windows_preserves_late_sections() -> None:

@@ -1038,6 +1038,7 @@ async def test_analysis_runner_happy_path_two_papers_and_helpers(
     monkeypatch.setattr(stage_helpers, "finish_job_stage", _finish_stage)
     monkeypatch.setattr(analysis_runner, "get_chat_analyses", lambda _db, _cid: _ret([p1, p2]))
     monkeypatch.setattr(paper_analysis, "get_chat_analyses", lambda _db, _cid: _ret([p1, p2]))
+    monkeypatch.setattr(paper_analysis, "get_chat_entity_aliases", lambda _db, _cid: _ret([]))
     monkeypatch.setattr(
         stage_helpers,
         "get_paper_analysis",
@@ -1267,6 +1268,7 @@ async def test_analysis_runner_resume_skip_non_fatal_cancel_and_all_failed(
     monkeypatch.setattr(stage_helpers, "is_job_cancelled", lambda _db, _jid: _ret(False))
     monkeypatch.setattr(analysis_runner, "get_chat_analyses", lambda _db, _cid: _ret([p1]))
     monkeypatch.setattr(paper_analysis, "get_chat_analyses", lambda _db, _cid: _ret([p1]))
+    monkeypatch.setattr(paper_analysis, "get_chat_entity_aliases", lambda _db, _cid: _ret([]))
     monkeypatch.setattr(stage_helpers, "get_paper_analysis", lambda _db, _p, **_kw: _ret(p1))
     monkeypatch.setattr(paper_analysis, "get_paper_analysis", lambda _db, _p, **_kw: _ret(p1))
     monkeypatch.setattr(paper_analysis, "get_paper_tables", lambda _db, _p, **_kw: _ret([]))
@@ -1289,15 +1291,26 @@ async def test_analysis_runner_resume_skip_non_fatal_cancel_and_all_failed(
 
     monkeypatch.setattr(analysis_runner, "GraphEvolutionTracker", _BoomTracker)
 
-    async def _completed_keys(
-        _db: Any, _cid: str, fingerprint: str = ""
+    async def _completed_keys_for_fps(
+        _db: Any, _cid: str, expected_fps: dict[tuple[str | None, str], str]
     ) -> set[tuple[str | None, str]]:
-        paper_fp = analysis_runner.compute_fingerprint([pid], "qwen3.5:4b", scope="paper")
-        if fingerprint == paper_fp:
-            return {(pid, s) for s in paper_stage_names}
-        return {(None, s) for s in cross_stage_names}
+        out: set[tuple[str | None, str]] = set()
+        for key in expected_fps:
+            p_key, st_name = key
+            if (
+                p_key == pid
+                and st_name in paper_stage_names
+                or p_key is None
+                and st_name in cross_stage_names
+            ):
+                out.add(key)
+        return out
 
-    monkeypatch.setattr(analysis_runner, "get_completed_stage_keys", _completed_keys)
+    monkeypatch.setattr(
+        analysis_runner, "get_completed_stage_keys_for_fps", _completed_keys_for_fps
+    )
+    monkeypatch.setattr(stage_helpers, "get_comparison", lambda _db, _cid: _ret(None))
+    monkeypatch.setattr(stage_helpers, "get_literature_review", lambda _db, _cid: _ret(None))
 
     def _should_not_run(*_a: Any, **_kw: Any) -> Any:
         raise AssertionError("Stage should have been skipped on resume")
@@ -2037,58 +2050,62 @@ async def test_ollama_client_chat_retries_errors_and_health(
     finally:
         await client.aclose()
 
-    # check_health: 200 True, 500 False, exception False
-    orig_async_client = httpx.AsyncClient
-
-    def _make_client_factory(handler: Any) -> Any:
-        return lambda **_kw: orig_async_client(transport=httpx.MockTransport(handler))
-
-    monkeypatch.setattr(httpx, "AsyncClient", _make_client_factory(lambda _r: httpx.Response(200)))
+    # check_health & check_models reuse pooled client (F-19)
+    client._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(200))
+    )
+    pooled_ref = client._client
     assert await client.check_health() is True
-    monkeypatch.setattr(httpx, "AsyncClient", _make_client_factory(lambda _r: httpx.Response(500)))
-    assert await client.check_health() is False
-    monkeypatch.setattr(
-        httpx,
-        "AsyncClient",
-        _make_client_factory(lambda _r: (_ for _ in ()).throw(httpx.ConnectError("down"))),
+    assert client._client is pooled_ref
+    await client.aclose()
+
+    client._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(500))
     )
     assert await client.check_health() is False
+    await client.aclose()
+
+    client._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: (_ for _ in ()).throw(httpx.ConnectError("down")))
+    )
+    assert await client.check_health() is False
+    await client.aclose()
 
     # check_models: all present, missing model warning, 500, exception
-    monkeypatch.setattr(
-        httpx,
-        "AsyncClient",
-        _make_client_factory(
+    client._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
             lambda _r: httpx.Response(
                 200,
                 json={"models": [{"name": "qwen3.5:4b"}, {"name": "embeddinggemma-2:740m"}]},
             )
-        ),
+        )
     )
     res_ok = await client.check_models()
     assert res_ok["reachable"] is True and res_ok["missing_models"] == []
+    await client.aclose()
 
-    monkeypatch.setattr(
-        httpx,
-        "AsyncClient",
-        _make_client_factory(
+    client._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
             lambda _r: httpx.Response(200, json={"models": [{"name": "qwen3.5:4b"}]})
-        ),
+        )
     )
     res_miss = await client.check_models()
     assert res_miss["reachable"] is True
     assert res_miss["missing_models"] == ["embeddinggemma-2:740m"]
     assert "ollama pull embeddinggemma-2:740m" in str(res_miss["warning"])
+    await client.aclose()
 
-    monkeypatch.setattr(httpx, "AsyncClient", _make_client_factory(lambda _r: httpx.Response(500)))
-    assert (await client.check_models())["reachable"] is False
-
-    monkeypatch.setattr(
-        httpx,
-        "AsyncClient",
-        _make_client_factory(lambda _r: (_ for _ in ()).throw(httpx.ConnectError("down"))),
+    client._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(500))
     )
     assert (await client.check_models())["reachable"] is False
+    await client.aclose()
+
+    client._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: (_ for _ in ()).throw(httpx.ConnectError("down")))
+    )
+    assert (await client.check_models())["reachable"] is False
+    await client.aclose()
 
 
 @pytest.mark.asyncio
@@ -2385,3 +2402,252 @@ def test_gpu_helpers_and_resource_coordinator(monkeypatch: pytest.MonkeyPatch) -
     coord.register("gpu_m", loader=lambda d: {"d": d}, approx_gb=0.5, policy="stage")
     assert coord.get("gpu_m", prefer_gpu=True) == {"d": "cuda"}
     coord.release("gpu_m", force=True)
+
+
+@pytest.mark.asyncio
+async def test_track_b_hardening_helpers_and_regressions(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    from src.paperloom.domain.prompts import PROMPT_VERSIONS
+    from src.paperloom.domain.schemas import SummaryPatch, SummaryPatchOutput
+    from src.paperloom.utils import logger as logger_mod
+    from src.paperloom.utils.math_utils import cosine_similarity, normalize_embeddings
+    from src.paperloom.utils.text_utils import decode_first_json, parse_llm_json
+
+    # math_utils
+    assert cosine_similarity([1.0, 0.0], [0.0, 1.0]) == 0.0
+    assert cosine_similarity([], [1.0]) == 0.0
+    assert cosine_similarity([0.0, 0.0], [1.0, 0.0]) == 0.0
+    assert math.isclose(cosine_similarity([3.0, 4.0], [6.0, 8.0]), 1.0)
+    vecs = normalize_embeddings([[3.0, 4.0, 99.0]], 1, 2, "m")
+    assert math.isclose(vecs[0][0], 0.6) and math.isclose(vecs[0][1], 0.8)
+    with pytest.raises(ValueError, match="returned 0 vectors"):
+        normalize_embeddings([], 1, 2, "m")
+    with pytest.raises(ValueError, match="Embedding dim 1 < expected 2"):
+        normalize_embeddings([[1.0]], 1, 2, "m")
+
+    # decode_first_json / parse_llm_json
+    assert decode_first_json("x [1, 2]", allow_array=True) == [1, 2]
+    with pytest.raises(ValueError, match="No JSON object"):
+        parse_llm_json("[1, 2]")
+    with pytest.raises(ValueError, match="No valid JSON"):
+        decode_first_json("no json here", allow_array=True)
+
+    # logger warns on OSError instead of silent pass
+    monkeypatch.setenv("LOG_TO_FILE", "1")
+    monkeypatch.setattr(logger_mod, "_configured", False)
+    monkeypatch.setattr(
+        logger_mod.os, "makedirs", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("ro"))
+    )
+    with caplog.at_level(logging.WARNING):
+        logger_mod.configure_logging()
+    assert any("File logging disabled" in r.message for r in caplog.records)
+
+    # paper_summary_text fallback (F-12)
+    p_fallback = SimpleNamespace(
+        filename="f.pdf",
+        paper_year=2023,
+        entities={},
+        refined_summary="",
+        summaries={"comprehensive": "Fallback comp summary."},
+        research_gaps=[],
+    )
+    assert stages_common.paper_summary_text(p_fallback) == "Fallback comp summary."
+    captured: list[str] = []
+
+    async def _cap_struct(prompt: str, schema: Any, **_kw: Any) -> tuple[Any, dict[str, Any]]:
+        captured.append(prompt)
+        if schema is ThemesOutput:
+            return ThemesOutput(themes=["T1"]), {"attempts": 1}
+        return LiteratureReviewOutput(review_text="Rev"), {"attempts": 1}
+
+    monkeypatch.setattr(stages.ollama_client, "structured_chat", _cap_struct)
+    await stages.generate_literature_review([p_fallback])
+    assert any("Fallback comp summary." in p for p in captured)
+
+    # critic anchored patch: boundary + ambiguous skip + full sentence
+    patched, n = stages_critic._apply_surgical_patches(
+        "BERT achieves 90 F1. SciBERT achieves 92 F1.",
+        SummaryPatchOutput(patches=[SummaryPatch(old="BERT", new="RoBERTa")]),
+    )
+    assert n == 1 and "RoBERTa achieves 90 F1." in patched and "SciBERT" in patched
+    ambig, n_ambig = stages_critic._apply_surgical_patches(
+        "Dup phrase here. Dup phrase here.",
+        SummaryPatchOutput(patches=[SummaryPatch(old="Dup phrase", new="X")]),
+    )
+    assert n_ambig == 0 and ambig == "Dup phrase here. Dup phrase here."
+
+    # Per-stage fingerprinting isolation (F-13)
+    fp_ent_a = stage_helpers.compute_fingerprint(
+        ["p1"], "qwen3.5:4b", stage_name="entity_extraction", file_hash="h1"
+    )
+    fp_sum_a = stage_helpers.compute_fingerprint(
+        ["p1"], "qwen3.5:4b", stage_name="summarization", file_hash="h1"
+    )
+    fp_tf_a = stage_helpers.compute_fingerprint(
+        ["p1"], "qwen3.5:4b", stage_name="triple_filter", file_hash="h1"
+    )
+    monkeypatch.setitem(PROMPT_VERSIONS, "summary", "summary_changed")
+    assert (
+        stage_helpers.compute_fingerprint(
+            ["p1"], "qwen3.5:4b", stage_name="entity_extraction", file_hash="h1"
+        )
+        == fp_ent_a
+    )
+    assert (
+        stage_helpers.compute_fingerprint(
+            ["p1"], "qwen3.5:4b", stage_name="summarization", file_hash="h1"
+        )
+        != fp_sum_a
+    )
+    monkeypatch.setattr(settings, "VERIFIER_TRIPLE_THRESHOLD", 0.99)
+    assert (
+        stage_helpers.compute_fingerprint(
+            ["p1"], "qwen3.5:4b", stage_name="triple_filter", file_hash="h1"
+        )
+        != fp_tf_a
+    )
+    assert (
+        stage_helpers.compute_fingerprint(
+            ["p1"], "qwen3.5:4b", stage_name="entity_extraction", file_hash="h2"
+        )
+        != fp_ent_a
+    )
+
+    # get_completed_stage_keys_for_fps matches exact (paper_id, stage, fp) tuples
+    pid_u = uuid.uuid4()
+    cid_u = str(uuid.uuid4())
+
+    class _FPDB:
+        async def execute(self, _stmt: Any) -> Any:
+            return SimpleNamespace(
+                all=lambda: [(pid_u, "summarization", "fp_ok"), (None, "comparison", "fp_wrong")]
+            )
+
+    matched = await stage_helpers.get_completed_stage_keys_for_fps(
+        _FPDB(),  # type: ignore[arg-type]
+        cid_u,
+        {(str(pid_u), "summarization"): "fp_ok", (None, "comparison"): "fp_expected"},
+    )
+    assert matched == {(str(pid_u), "summarization")}
+    assert await stage_helpers.get_completed_stage_keys_for_fps(_FPDB(), cid_u, {}) == set()  # type: ignore[arg-type]
+
+    # fetch_paper_chunks_sync warns on 5000-doc cap
+    caplog.clear()
+    monkeypatch.setattr(
+        stage_helpers,
+        "scroll_chunks",
+        lambda *_a, **_kw: [Document(page_content="x", metadata={}) for _ in range(5000)],
+    )
+    with caplog.at_level(logging.WARNING):
+        stage_helpers.fetch_paper_chunks_sync("c1", "p1")
+    assert any("5000-chunk scroll cap" in r.message for r in caplog.records)
+
+    # reload_comparison & reload_cross_paper_gaps
+    monkeypatch.setattr(stage_helpers, "AsyncSessionLocal", _FakeAsyncSession)
+    monkeypatch.setattr(
+        stage_helpers,
+        "get_comparison",
+        lambda _db, _cid: _ret(
+            SimpleNamespace(
+                comparison_table={"headers": ["P"], "rows": []},
+                ranking=["p1"],
+                evolution_trends="up",
+                positioning="top",
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        stage_helpers,
+        "get_literature_review",
+        lambda _db, _cid: _ret(
+            SimpleNamespace(
+                cross_paper_gaps=[{"gap": "cg1"}],
+                cross_paper_novelty=7.2,
+                field_insight="insight",
+            )
+        ),
+    )
+    assert (await stage_helpers.reload_comparison("c1"))["ranking"] == ["p1"]
+    assert (await stage_helpers.reload_cross_paper_gaps("c1"))["cross_paper_gaps"] == [
+        {"gap": "cg1"}
+    ]
+    monkeypatch.setattr(stage_helpers, "get_comparison", lambda _db, _cid: _ret(None))
+    monkeypatch.setattr(stage_helpers, "get_literature_review", lambda _db, _cid: _ret(None))
+    assert await stage_helpers.reload_comparison("c1") == {}
+    assert await stage_helpers.reload_cross_paper_gaps("c1") == {}
+
+    # paper_analysis skips triple_filter (no empty cache write) when triple_extraction failed
+    monkeypatch.setattr(paper_analysis, "AsyncSessionLocal", _FakeAsyncSession)
+    pa_row = SimpleNamespace(id=pid_u, filename="a.pdf", file_hash="fh1")
+    monkeypatch.setattr(paper_analysis, "get_paper_analysis", lambda *_a, **_kw: _ret(pa_row))
+    monkeypatch.setattr(paper_analysis, "get_paper_tables", lambda *_a, **_kw: _ret([]))
+    monkeypatch.setattr(paper_analysis, "get_chat_analyses", lambda *_a, **_kw: _ret([pa_row]))
+    monkeypatch.setattr(paper_analysis, "get_paper_references", lambda *_a, **_kw: _ret([]))
+    monkeypatch.setattr(
+        paper_analysis,
+        "get_chat_entity_aliases",
+        lambda *_a, **_kw: _ret([SimpleNamespace(alias_name="bert", canonical_name="BERT")]),
+    )
+    monkeypatch.setattr(paper_analysis, "update_paper_analysis", lambda *_a, **_kw: _ret(None))
+    monkeypatch.setattr(
+        paper_analysis,
+        "fetch_paper_chunks_sync",
+        lambda *_a: ({"abstract": "ok"}, [{"text": "chunk", "page": 1}]),
+    )
+    monkeypatch.setattr(
+        paper_analysis, "extract_entities", lambda *_a, **_kw: _ret({"models": ["bert"]})
+    )
+    monkeypatch.setattr(paper_analysis, "extract_paper_year", lambda *_a: 2023)
+    monkeypatch.setattr(paper_analysis, "save_entity_aliases", lambda *_a, **_kw: _ret(1))
+    monkeypatch.setattr(
+        paper_analysis, "summarize_paper", lambda *_a, **_kw: _ret({"comprehensive": "sum"})
+    )
+    monkeypatch.setattr(
+        paper_analysis, "critique_and_refine", lambda *_a, **_kw: _ret({"refined_summary": "ref"})
+    )
+    monkeypatch.setattr(
+        paper_analysis,
+        "extract_triples",
+        lambda *_a, **_kw: _raise_async(RuntimeError("llm fail")),
+    )
+    filter_called = False
+
+    def _fail_filter(*_a: Any, **_kw: Any) -> list[dict[str, Any]]:
+        nonlocal filter_called
+        filter_called = True
+        return []
+
+    monkeypatch.setattr(paper_analysis, "filter_triples", _fail_filter)
+    monkeypatch.setattr(
+        paper_analysis,
+        "Neo4jService",
+        lambda: SimpleNamespace(build_paper_graph=lambda **_kw: _ret(None)),
+    )
+    monkeypatch.setattr(
+        paper_analysis,
+        "detect_paper_gaps",
+        lambda *_a, **_kw: _ret(
+            {
+                "missing_edges": [],
+                "research_gaps": [],
+                "future_directions": [],
+                "novelty_score": 0.0,
+            }
+        ),
+    )
+    res_pa = await paper_analysis.analyze_single_paper(
+        chat_id=cid_u,
+        paper_id=str(pid_u),
+        model="qwen3.5:4b",
+        job_id=None,
+        completed=set(),
+        force=True,
+        chat_paper_meta=[],
+    )
+    assert filter_called is False
+    assert "triple_extraction" in res_pa["failed_stages"]
+    assert res_pa["entities"]["models"] == ["BERT"]

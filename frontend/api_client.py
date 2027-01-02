@@ -5,6 +5,8 @@ from __future__ import annotations
 import http.cookiejar
 import logging
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import httpx
@@ -98,6 +100,8 @@ def api_request(
     sess = session or get_http_session()
     url = f"{backend_url}{path}"
     cur_token = auth_token_override
+    raw_extra_headers = kw.pop("headers", None)
+    extra_headers = dict(raw_extra_headers) if isinstance(raw_extra_headers, dict) else None
 
     last_exc: Exception | None = None
     refreshed = False
@@ -109,8 +113,7 @@ def api_request(
                 headers = {"Authorization": f"Bearer {cur_token}"}
             else:
                 headers = auth_headers()
-            extra_headers = kw.pop("headers", None)
-            if isinstance(extra_headers, dict):
+            if extra_headers is not None:
                 headers = {**headers, **extra_headers}
             resp = sess.request(meth, url, headers=headers, timeout=req_timeout, **kw)
             if include_auth and resp.status_code == 401 and not refreshed:
@@ -142,9 +145,43 @@ def api_request(
                 continue
             break
 
-    if show_error and last_exc is not None:
-        _notify_error(f"Connection error: {last_exc}")
+    if last_exc is not None:
+        logger.warning("API request %s %s failed: %s", meth, path, last_exc)
+        if show_error:
+            _notify_error("Connection error. Check that the backend server is running.")
     return None
+
+
+@contextmanager
+def open_authed_stream(
+    backend_url: str,
+    path: str,
+    json_body: dict[str, Any],
+    *,
+    timeout: float = 120.0,
+    session: httpx.Client | None = None,
+) -> Iterator[httpx.Response]:
+    """Open an authenticated streaming POST with a single 401 token refresh and retry."""
+    sess = session or get_http_session()
+    url = f"{backend_url}{path}"
+    with sess.stream(
+        "POST",
+        url,
+        headers=auth_headers(),
+        json=json_body,
+        timeout=timeout,
+    ) as resp:
+        if resp.status_code == 401 and refresh_access_token(backend_url, session=sess):
+            with sess.stream(
+                "POST",
+                url,
+                headers=auth_headers(),
+                json=json_body,
+                timeout=timeout,
+            ) as retried:
+                yield retried
+            return
+        yield resp
 
 
 def _cached_get_json(backend_url: str, path: str, token: str) -> Any | None:
@@ -194,9 +231,29 @@ def fetch_health_cached(backend_url: str) -> dict[str, Any] | None:
     return None
 
 
+@st.cache_data(ttl=60, max_entries=4, show_spinner=False)
+def fetch_models_cached(backend_url: str) -> dict[str, Any] | None:
+    """Fetch backend-advertised Ollama model options; returns None on error or 404."""
+    r = api_request(
+        backend_url,
+        "GET",
+        "/models",
+        show_error=False,
+        timeout=5.0,
+    )
+    if r is not None and r.status_code == 200:
+        try:
+            data = r.json()
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) else None
+    return None
+
+
 def invalidate_data_caches() -> None:
     fetch_chats_cached.clear()
     fetch_analysis_cached.clear()
+    fetch_models_cached.clear()
     try:
         from frontend.graph_ui import fetch_evolution, fetch_graph, fetch_persistent_gaps
 

@@ -51,9 +51,24 @@ def test_two_tier_domain_compatibility():
     assert infer_domain("ResNet-50") == "vision"
     assert infer_domain("SQuAD v1.1") == "nlp"
     assert infer_domain("TransE") == "graph_kg"
+    assert infer_domain("SimplE") == "graph_kg"
+    assert infer_domain("Simple Linear Regression") == "general"
     assert infer_domain("CLIP") == "multimodal"
     assert infer_domain("MyNovelArch") == "general"
     assert infer_domain("X", context="evaluated on CIFAR-10") == "vision"
+
+
+def test_section_classification_and_gap_schema_and_canon_name():
+    from src.paperloom.domain.schemas import classify_section
+    from src.paperloom.pipeline.stages.gap_helpers import _canon_name
+
+    assert classify_section("5. Limitations") == "limitations"
+    assert classify_section("6. Future Work") == "future_work"
+    assert classify_section("7. Conclusion") == "conclusion"
+    assert ResearchGapLLMItem(gap="A valid gap item").gap_source == "missing_edge"
+    assert CrossPaperGapLLMItem(gap="A valid cross gap").gap_source == "cross_paper"
+    assert _canon_name("bert", {"bert": {"canonical": "BERT"}}) == "BERT"
+    assert _canon_name("bert", {"bert": {"canonical_name": "SciBERT"}}) == "SciBERT"
 
     # Natural overlaps & wildcards
     assert assess_domain_compatibility("BERT", "SQuAD v1.1")[:2] == (True, 1.0)

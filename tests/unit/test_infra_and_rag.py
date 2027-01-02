@@ -240,6 +240,7 @@ def test_reranker_and_verifier_behavior(monkeypatch):
         "Dr. Smith used et al. results. Accuracy reached 92.4% on ImageNet."
     )
     assert len(sents) == 2
+    assert verifier.split_sentences("Short. Valid one.") == ["Valid one."]
 
     # Explicit verifier_available=False when reranker raises
     def _boom(*_a, **_kw):
@@ -280,9 +281,11 @@ async def test_qa_pdf_only_formatting_and_streaming(monkeypatch):
     )
     assert qa.sanitize_citations("Fact [1] and bad [9].", num_sources=2) == "Fact [1] and bad."
 
-    async def _fake_gather(_q, _cid, paper_ids=None):
+    async def _fake_gather(_q, _cid, *, paper_ids=None, query_type="factual", alias_map=None):
+        _ = (paper_ids, query_type, alias_map)
         return (
             "### Retrieved Chunks\n[1] SparseSciBERT gets 74.2 F1.",
+            "",
             [{"index": 1, "paper_id": "p1", "filename": "a.pdf", "page": 1, "score": 0.9}],
             "Paper: a.pdf",
         )
@@ -291,7 +294,7 @@ async def test_qa_pdf_only_formatting_and_streaming(monkeypatch):
         yield SimpleNamespace(content="SparseSciBERT ")
         yield SimpleNamespace(content="scores 74.2 F1 [1].")
 
-    monkeypatch.setattr(qa, "_gather_context", _fake_gather)
+    monkeypatch.setattr(qa, "_gather_graphrag_context", _fake_gather)
     monkeypatch.setattr(qa.ollama_client, "stream_chat", _fake_stream)
     monkeypatch.setattr(settings, "QA_CONFIDENCE_ABSTAIN_ENABLED", False)
 

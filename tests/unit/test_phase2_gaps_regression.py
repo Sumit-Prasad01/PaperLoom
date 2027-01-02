@@ -353,7 +353,7 @@ async def test_path_anchoring_upload_rollback_and_neo4j_tenant_guard(
     async def _fail_job(*_a: Any, **_kw: Any) -> Any:
         raise RuntimeError("job queue down")
 
-    monkeypatch.setattr(paper_service, "get_chat_analyses", lambda *_a: _aval([]))
+    monkeypatch.setattr(paper_service, "count_chat_papers", lambda *_a: _aval(0))
     monkeypatch.setattr(paper_service, "delete_paper_analysis", _del_paper)
     monkeypatch.setattr(paper_service, "create_job", _fail_job)
     with pytest.raises(RuntimeError, match="job queue down"):
@@ -369,8 +369,8 @@ async def test_path_anchoring_upload_rollback_and_neo4j_tenant_guard(
     bad_fig.write_text("<svg/>", encoding="utf-8")
     monkeypatch.setattr(
         paper_service,
-        "get_paper_figure_by_id",
-        lambda *_a: _aval(SimpleNamespace(image_path=str(bad_fig))),
+        "get_paper_figure_image_path",
+        lambda *_a: _aval(str(bad_fig)),
     )
     with pytest.raises(paper_service.PaperServiceError) as exc_info:
         await paper_service.read_paper_figure(object(), str(cid), pid, str(uuid.uuid4()))  # type: ignore[arg-type]

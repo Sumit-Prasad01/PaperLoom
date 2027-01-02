@@ -9,7 +9,6 @@ Phase 19 (chat-scoped, zero eval-corpus coupling):
 
 from __future__ import annotations
 
-import math
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
@@ -53,6 +52,7 @@ from src.paperloom.knowledge_graph.gap_heuristics import (
     score_plausibility as score_plausibility,
 )
 from src.paperloom.utils.logger import get_logger
+from src.paperloom.utils.math_utils import cosine_similarity
 
 logger = get_logger(__name__)
 
@@ -136,17 +136,6 @@ def rank_candidate_edges(
 
     ranked.sort(key=_rank_key)
     return ranked[: max(1, int(limit))], filtered_incompatible
-
-
-def _cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
-    if not a or not b or len(a) != len(b):
-        return 0.0
-    dot = sum(x * y for x, y in zip(a, b, strict=True))
-    na = math.sqrt(sum(x * x for x in a))
-    nb = math.sqrt(sum(y * y for y in b))
-    if na == 0.0 or nb == 0.0:
-        return 0.0
-    return dot / (na * nb)
 
 
 def _normalize_workspace_entries(
@@ -238,7 +227,7 @@ async def score_workspace_novelty(
         best_sim = -1.0
         best_meta: dict[str, Any] | None = None
         for rvec, meta in zip(ref_vecs, entries, strict=True):
-            sim = _cosine_similarity(gvec, rvec)
+            sim = cosine_similarity(gvec, rvec)
             if sim > best_sim:
                 best_sim = sim
                 best_meta = meta

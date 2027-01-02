@@ -190,7 +190,7 @@ async def test_api_health_auth_cookie_upload_and_analysis_status(monkeypatch, tm
                 SimpleNamespace(id=cid, title="New Chat", llm_id="qwen3.5:4b")
             ),
         )
-        monkeypatch.setattr(paper_service, "get_chat_analyses", lambda _db, _cid: _async_val([]))
+        monkeypatch.setattr(paper_service, "count_chat_papers", lambda _db, _cid: _async_val(0))
         monkeypatch.setattr(paper_service, "_user_storage_bytes", lambda _db, _uid: _async_val(0))
 
         fake_db.fail_commit = True
@@ -199,6 +199,23 @@ async def test_api_health_auth_cookie_upload_and_analysis_status(monkeypatch, tm
             files={"file": ("dup.pdf", b"%PDF-1.4 content", "application/pdf")},
         )
         assert r_dup.status_code == 409
+        assert list((tmp_path / str(cid)).glob("*.pdf")) == []
+
+        # Multipart cap: reject >1 file and >1 extra field with 400
+        r_multi = await client.post(
+            f"/api/v1/chats/{cid}/upload",
+            files=[
+                ("file", ("a.pdf", b"%PDF-1.4 a", "application/pdf")),
+                ("extra", ("b.pdf", b"%PDF-1.4 b", "application/pdf")),
+            ],
+        )
+        assert r_multi.status_code == 400
+        r_fields = await client.post(
+            f"/api/v1/chats/{cid}/upload",
+            files={"file": ("a.pdf", b"%PDF-1.4 a", "application/pdf")},
+            data={"k1": "v1", "k2": "v2"},
+        )
+        assert r_fields.status_code == 400
 
         # Postgres-only job queue: upload creates job row directly without Redis enqueue
         fake_db.fail_commit = False
@@ -238,3 +255,86 @@ async def test_api_health_auth_cookie_upload_and_analysis_status(monkeypatch, tm
         assert r_as.status_code == 200
         assert r_as.json()["status"] == "complete"
         assert r_as.json()["stages"][0]["stage"] == "summarization"
+
+
+@pytest.mark.asyncio
+async def test_track_c_prod_health_models_rate_limits_and_password_cap(monkeypatch):
+    async def _aval(v):
+        return v
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "COOKIE_SECURE", True)
+    monkeypatch.setattr(settings, "FRONTEND_ORIGIN_URL", "https://app.local")
+    monkeypatch.setattr(settings, "SECRET_KEY", "unit-test-secret-key-at-least-32-chars!!")
+    app = create_app()
+
+    monkeypatch.setattr(health_router, "check_db_health", lambda: _aval(True))
+    monkeypatch.setattr(health_router, "check_redis_health", lambda: _aval(True))
+    monkeypatch.setattr(health_router, "check_qdrant_health", lambda: _aval(True))
+    monkeypatch.setattr(health_router, "check_neo4j_health", lambda: _aval(True))
+    monkeypatch.setattr(
+        health_router.ollama_client,
+        "check_models",
+        lambda: _aval(
+            {
+                "reachable": True,
+                "available_models": ["qwen3.5:4b"],
+                "missing_models": ["embeddinggemma-2:740m"],
+                "warning": "internal warning",
+            }
+        ),
+    )
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        for path in ("/api/v1/health", "/api/v1/health/ready"):
+            res = await client.get(path)
+            body = res.json()
+            assert body["ollama"] == {"status": "missing_models"}
+            assert "reranker" not in body and "gpu" not in body
+            for stripped in (
+                "model",
+                "vlm_model",
+                "embedding_model",
+                "available_models",
+                "missing_models",
+                "warning",
+            ):
+                assert stripped not in body["ollama"]
+
+        assert (await client.get("/api/v1/models")).status_code in {401, 403}
+        app.dependency_overrides[deps.get_current_user] = lambda: {"sub": "u-1", "username": "a"}
+        r_models = await client.get("/api/v1/models")
+        assert r_models.status_code == 200
+        assert r_models.json()["default_model"] == settings.OLLAMA_MODEL
+        assert r_models.json()["allowed_models"] == sorted(settings.allowed_llm_models)
+
+        # Register returns HTTP 400 (not 422) for >72-byte ASCII and multibyte UTF-8 passwords
+        monkeypatch.setattr(auth_router, "enforce_rate_limit", lambda *_a, **_kw: _aval(None))
+
+        class _NoopDB:
+            async def execute(self, *_a):
+                return SimpleNamespace(scalar_one_or_none=lambda: None)
+
+        async def _ov_db():
+            yield _NoopDB()
+
+        app.dependency_overrides[get_db] = _ov_db
+        for bad_pw in ("a" * 73, "é" * 37):
+            r_pw = await client.post(
+                "/api/v1/auth/register",
+                json={"email": "x@example.com", "username": "alice", "password": bad_pw},
+            )
+            assert r_pw.status_code == 400
+            assert "72 UTF-8 bytes" in r_pw.json()["detail"]
+
+    # Production rate-limit failure semantics: write scopes fail closed; read scopes fail open
+    async def _down_redis():
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(redis_service, "get_redis", _down_redis)
+    for closed_scope in ("paper_cancel", "paper_delete"):
+        allowed, retry_after = await redis_service.check_rate_limit(closed_scope, "u1", 20, 60)
+        assert allowed is False and retry_after > 0
+    for open_scope in ("graph_read", "paper_figure"):
+        allowed, retry_after = await redis_service.check_rate_limit(open_scope, "u1", 60, 60)
+        assert allowed is True and retry_after == 0

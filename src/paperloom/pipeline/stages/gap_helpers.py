@@ -52,7 +52,10 @@ def _canon_name(name: str, alias_lookup: dict[str, dict[str, Any]] | None) -> st
     if not clean or not alias_lookup:
         return clean
     info = alias_lookup.get(clean.lower())
-    return str(info["canonical_name"]).strip() if info and info.get("canonical_name") else clean
+    if not info:
+        return clean
+    canon = info.get("canonical") or info.get("canonical_name")
+    return str(canon).strip() if canon else clean
 
 
 def extract_author_limitation_snippets(

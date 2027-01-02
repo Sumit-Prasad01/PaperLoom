@@ -29,6 +29,9 @@ from src.paperloom.database.repos.paper_artifacts import (
     get_paper_figure_by_id as get_paper_figure_by_id,
 )
 from src.paperloom.database.repos.paper_artifacts import (
+    get_paper_figure_image_path as get_paper_figure_image_path,
+)
+from src.paperloom.database.repos.paper_artifacts import (
     get_paper_figures as get_paper_figures,
 )
 from src.paperloom.database.repos.paper_artifacts import (
@@ -58,6 +61,8 @@ __all__ = [
     "delete_paper_analysis",
     "get_chat_analyses",
     "get_chat_figures_grouped",
+    "get_chat_paper_filenames",
+    "get_chat_paper_ids",
     "get_chat_references_grouped",
     "get_chat_tables_grouped",
     "get_comparison",
@@ -65,9 +70,12 @@ __all__ = [
     "get_paper_analysis",
     "get_paper_by_hash",
     "get_paper_figure_by_id",
+    "get_paper_figure_image_path",
+    "get_paper_filename",
     "get_paper_figures",
     "get_paper_references",
     "get_paper_tables",
+    "paper_exists",
     "save_comparison",
     "save_literature_review",
     "save_paper_figures",
@@ -145,6 +153,41 @@ async def count_chat_papers(db: AsyncSession, chat_id: str) -> int:
         PaperAnalysis.chat_id == uuid.UUID(str(chat_id))
     )
     return int((await db.execute(stmt)).scalar() or 0)
+
+
+async def get_chat_paper_ids(db: AsyncSession, chat_id: str) -> list[str]:
+    stmt = (
+        select(PaperAnalysis.id)
+        .where(PaperAnalysis.chat_id == uuid.UUID(str(chat_id)))
+        .order_by(PaperAnalysis.created_at.asc())
+    )
+    return [str(pid) for pid in (await db.execute(stmt)).scalars().all()]
+
+
+async def get_chat_paper_filenames(db: AsyncSession, chat_id: str) -> dict[str, str]:
+    stmt = select(PaperAnalysis.id, PaperAnalysis.filename).where(
+        PaperAnalysis.chat_id == uuid.UUID(str(chat_id))
+    )
+    return {str(pid): str(fname) for pid, fname in (await db.execute(stmt)).all() if fname}
+
+
+async def get_paper_filename(
+    db: AsyncSession, paper_id: str, chat_id: str | None = None
+) -> str | None:
+    conds: list[Any] = [PaperAnalysis.id == uuid.UUID(str(paper_id))]
+    if chat_id is not None:
+        conds.append(PaperAnalysis.chat_id == uuid.UUID(str(chat_id)))
+    val = (await db.execute(select(PaperAnalysis.filename).where(*conds))).scalar_one_or_none()
+    return str(val) if val else None
+
+
+async def paper_exists(db: AsyncSession, paper_id: str, chat_id: str | None = None) -> bool:
+    conds: list[Any] = [PaperAnalysis.id == uuid.UUID(str(paper_id))]
+    if chat_id is not None:
+        conds.append(PaperAnalysis.chat_id == uuid.UUID(str(chat_id)))
+    return (
+        await db.execute(select(PaperAnalysis.id).where(*conds))
+    ).scalar_one_or_none() is not None
 
 
 async def update_paper_analysis(

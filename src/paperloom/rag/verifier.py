@@ -18,7 +18,9 @@ from typing import Any
 
 from src.paperloom.config.settings import settings
 from src.paperloom.domain.schemas import RELATION_TEMPLATES
+from src.paperloom.domain.text_chunks import Document
 from src.paperloom.infra.resources import Priority
+from src.paperloom.rag.bm25_index import _BM25Index
 from src.paperloom.rag.reranker import score_pairs
 from src.paperloom.utils.logger import get_logger
 
@@ -50,7 +52,7 @@ def split_sentences(text: str) -> list[str]:
         return []
     protected = _ABBREV_RE.sub(lambda m: m.group(0).replace(".", "\x00"), raw)
     parts = [p.replace("\x00", ".").strip() for p in _SENT_SPLIT_RE.split(protected)]
-    return [p for p in parts if len(p) >= 20]
+    return [p for p in parts if len(p) >= 10]
 
 
 def verbalize_triple(subject: str, relation: str, obj: str) -> str:
@@ -119,7 +121,7 @@ def run_deterministic_checks(
                 len(tok) >= 3
                 and tl not in ev_lower
                 and tl not in known_lower
-                and (any(c.isdigit() for c in tok) or tok in known_entities)
+                and any(c.isdigit() for c in tok)
             ):
                 failed.append(f"entity_missing:{tok}")
     return failed
@@ -127,10 +129,11 @@ def run_deterministic_checks(
 
 def _normalize_chunks(
     chunks: Sequence[str | dict[str, Any]],
-    max_chunks: int = 48,
+    max_chunks: int | None = None,
 ) -> list[dict[str, Any]]:
+    selected = chunks if max_chunks is None else chunks[:max_chunks]
     norm: list[dict[str, Any]] = []
-    for idx, item in enumerate(chunks[:max_chunks]):
+    for idx, item in enumerate(selected):
         if isinstance(item, dict):
             txt = str(item.get("text") or item.get("page_content") or "").strip()
             if len(txt) < 30:
@@ -158,10 +161,11 @@ def verify_claims(
     threshold: float,
     known_entities: Sequence[str] | None = None,
     model: Any | None = None,
-    max_chunks: int = 48,
+    max_chunks: int | None = None,
+    max_candidates_per_claim: int = 6,
     priority: Priority = Priority.ANALYSIS,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Score each claim against all candidate chunks via one batched reranker pass.
+    """Score each claim against BM25-prefiltered candidate chunks in one reranker pass.
 
     Returns `(results, verifier_available)`.
     """
@@ -169,11 +173,36 @@ def verify_claims(
     if not claims or not norm_chunks:
         return [], bool(norm_chunks)
 
-    # Pair every claim with each chunk window (full chunk checked for numbers!)
+    limit = max(1, int(max_candidates_per_claim))
+    bm25 = (
+        _BM25Index(
+            [
+                Document(page_content=ch["text"], metadata={"_idx": i})
+                for i, ch in enumerate(norm_chunks)
+            ]
+        )
+        if len(norm_chunks) > limit
+        else None
+    )
+
     pairs: list[tuple[str, str]] = []
+    claim_cands: list[list[dict[str, Any]]] = []
+    offsets: list[tuple[int, int]] = []
     for claim in claims:
-        for ch in norm_chunks:
+        if bm25 is None:
+            cands = norm_chunks
+        else:
+            hits = bm25.search(claim, k=limit)
+            cands = (
+                [norm_chunks[int(h.metadata["_idx"])] for h in hits]
+                if hits
+                else norm_chunks[:limit]
+            )
+        start = len(pairs)
+        claim_cands.append(cands)
+        for ch in cands:
             pairs.append((claim, ch["text"][:1024]))
+        offsets.append((start, len(pairs)))
 
     try:
         flat_scores = score_pairs(pairs, priority=priority, model=model)
@@ -181,18 +210,25 @@ def verify_claims(
         logger.warning(f"[VERIFIER] reranker unavailable: {exc}")
         return [], False
 
-    n_chunks = len(norm_chunks)
     results: list[dict[str, Any]] = []
     for c_idx, claim in enumerate(claims):
-        slice_scores = flat_scores[c_idx * n_chunks : (c_idx + 1) * n_chunks]
-        best_j = max(range(n_chunks), key=lambda j: slice_scores[j])
+        cands = claim_cands[c_idx]
+        start, end = offsets[c_idx]
+        slice_scores = flat_scores[start:end]
+        ranked_j = sorted(range(len(cands)), key=lambda j: slice_scores[j], reverse=True)
+        best_j = ranked_j[0]
         best_logit = float(slice_scores[best_j])
         best_prob = _sigmoid(best_logit)
-        best_chunk = norm_chunks[best_j]
-        # Fix H-12: check numbers against FULL best_chunk['text'], truncate ONLY for display!
+        best_chunk = cands[best_j]
+        # Check numbers against FULL best_chunk['text']; re-check top-3 joined if needed.
         checks_failed = run_deterministic_checks(
             claim, best_chunk["text"], known_entities=known_entities
         )
+        if checks_failed and len(cands) >= 2:
+            top_joined = "\n".join(cands[j]["text"] for j in ranked_j[:3])
+            checks_failed = run_deterministic_checks(
+                claim, top_joined, known_entities=known_entities
+            )
         is_supported = (best_prob >= threshold) and (not checks_failed)
         results.append(
             {
@@ -278,8 +314,8 @@ def filter_triples(
             {
                 **t,
                 "faithfulness_score": None,
-                "is_supported": True,
-                "rejected_reason": None,
+                "is_supported": None,
+                "rejected_reason": "verifier_unavailable",
             }
             for t in triples
         ]

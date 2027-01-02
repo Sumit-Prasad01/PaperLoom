@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 LATEX_CMD_RE = re.compile(r"\\[a-zA-Z]+\{[^}]*\}")
 INLINE_MATH_RE = re.compile(r"\$(?!\s*\d+(?:\.\d+)?[BMKbm k]?\b)[^$\n]{1,60}\$")
@@ -23,3 +24,14 @@ def clean_text(text: str, max_chars: int) -> str:
 def pick_section(sections: dict[str, str], keys: tuple[str, ...], limit: int) -> str:
     parts = [sections.get(k, "") for k in keys if sections.get(k)]
     return clean_text(" ".join(parts), limit)
+
+
+def paper_summary_text(paper: Any) -> str:
+    """Return best available summary text (refined summary falling back to comprehensive)."""
+    refined = getattr(paper, "refined_summary", None)
+    if refined:
+        return str(refined)
+    summaries = getattr(paper, "summaries", None) or {}
+    if isinstance(summaries, dict):
+        return str(summaries.get("comprehensive") or "")
+    return ""

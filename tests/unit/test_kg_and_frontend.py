@@ -228,6 +228,10 @@ def test_frontend_sse_xss_safety_and_helpers():
     assert "import sseclient" not in app_src
     assert "placeholder.markdown(full, unsafe_allow_html=True)" not in app_src
     assert 'st.markdown(msg["content"], unsafe_allow_html=True)' not in app_src
+    assert "_last_qtype" not in app_src
+    assert analysis_ui._format_faithfulness(None) == "N/A"
+    assert analysis_ui._format_faithfulness(True) == "N/A"
+    assert analysis_ui._format_faithfulness(0.85) == "85%"
 
     df = analysis_ui._safe_dataframe(["A", "B", "C"], [["1"], ["1", "2", "3", "4"]])
     assert list(df.columns) == ["A", "B", "C"]

@@ -69,8 +69,8 @@ async def process_chat(
         )
     except Exception:
         logger.exception("[CHAT] QA failed")
-        result = {
-            "answer": "Something went wrong.",
+        return {
+            "answer": "Unable to generate an answer right now.",
             "source": "error",
             "confidence": 0.0,
             "sources": [],
@@ -129,6 +129,11 @@ async def stream_chat_events(
             raw_user_message=clean_msg,
             history_context=history,
         ):
+            if isinstance(item, dict) and item.get("type") == "error":
+                raw_detail = str(item.get("detail") or item.get("error") or "Stream error.")
+                logger.warning(f"[CHAT STREAM] upstream error event: {raw_detail}")
+                yield {"type": "error", "detail": "Stream error."}
+                return
             if isinstance(item, dict) and item.get("type") == "sources":
                 sources = list(item.get("sources") or [])
                 confidence = float(item.get("confidence") or 0.0)
@@ -139,7 +144,8 @@ async def stream_chat_events(
                 yield item
     except Exception:
         logger.exception("[CHAT STREAM] failed")
-        yield "Something went wrong."
+        yield {"type": "error", "detail": "Stream error."}
+        return
 
     if full:
         full = sanitize_citations(full.strip(), len(sources))

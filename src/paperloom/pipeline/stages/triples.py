@@ -30,7 +30,14 @@ def _build_triple_windows(
             p for p in (sections.get("methodology", ""), sections.get("body", "")) if p.strip()
         ).strip(),
         " ".join(
-            p for p in (sections.get("abstract", ""), sections.get("conclusion", "")) if p.strip()
+            p
+            for p in (
+                sections.get("abstract", ""),
+                sections.get("conclusion", ""),
+                sections.get("limitations", ""),
+                sections.get("future_work", ""),
+            )
+            if p.strip()
         ).strip(),
     ]
     non_empty = [b for b in buckets if b]

@@ -6,7 +6,6 @@ import asyncio
 import base64
 import hashlib
 import json
-import math
 from collections.abc import AsyncIterator
 from typing import Any, TypeVar
 
@@ -46,6 +45,7 @@ from src.paperloom.infra.ollama_helpers import (
 )
 from src.paperloom.infra.resources import Priority, coordinator
 from src.paperloom.utils.logger import get_logger
+from src.paperloom.utils.math_utils import normalize_embeddings
 from src.paperloom.utils.observability import record_llm_usage
 from src.paperloom.utils.prompt_guard import sanitize_untrusted_text
 from src.paperloom.utils.text_utils import (
@@ -311,18 +311,12 @@ class OllamaClient:
                     },
                 )
                 raw_vecs = (resp.json() or {}).get("embeddings") or []
-                if len(raw_vecs) != len(batch):
-                    raise RuntimeError(
-                        f"Ollama /api/embed returned {len(raw_vecs)} vectors for {len(batch)} inputs"
+                try:
+                    out.extend(
+                        normalize_embeddings(raw_vecs, len(batch), target_dim, resolved_model)
                     )
-                for row in raw_vecs:
-                    if len(row) < target_dim:
-                        raise RuntimeError(
-                            f"Embedding dim {len(row)} < expected {target_dim} for {resolved_model}"
-                        )
-                    sliced = row[:target_dim]
-                    norm = math.sqrt(sum(float(x) * float(x) for x in sliced)) or 1e-12
-                    out.append([float(x) / norm for x in sliced])
+                except ValueError as exc:
+                    raise RuntimeError(str(exc)) from exc
         return out
 
     async def describe_figure(
@@ -387,10 +381,14 @@ class OllamaClient:
         return described
 
     async def check_health(self, timeout_s: float = 2.0) -> bool:
-        return await _check_ollama_health(self.base_url(), timeout_s=timeout_s)
+        return await _check_ollama_health(
+            self.base_url(), timeout_s=timeout_s, client=await self._get_client()
+        )
 
     async def check_models(self, timeout_s: float = 2.0) -> dict[str, Any]:
-        return await _check_ollama_models(self.base_url(), timeout_s=timeout_s)
+        return await _check_ollama_models(
+            self.base_url(), timeout_s=timeout_s, client=await self._get_client()
+        )
 
 
 ollama_client = OllamaClient()

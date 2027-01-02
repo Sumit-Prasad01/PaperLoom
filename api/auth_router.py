@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -161,7 +161,10 @@ async def logout(
 
 
 @router.get("/session/{session_id}")
-async def restore_session_route(session_id: str, request: Request):
+async def restore_session_route(
+    session_id: Annotated[str, Path(min_length=1, max_length=64)],
+    request: Request,
+):
     await enforce_rate_limit(request, "auth_session", limit=30, window_seconds=60)
     data = await load_session(
         session_id,
@@ -179,7 +182,7 @@ async def restore_session_route(session_id: str, request: Request):
 
 @router.delete("/session/{session_id}")
 async def remove_session_route(
-    session_id: str,
+    session_id: Annotated[str, Path(min_length=1, max_length=64)],
     request: Request,
     response: Response,
     user: dict[str, Any] = Depends(get_current_user),

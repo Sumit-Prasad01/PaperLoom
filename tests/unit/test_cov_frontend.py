@@ -69,9 +69,13 @@ class _Ctx:
 class _Placeholder:
     def __init__(self) -> None:
         self.markdown_calls: list[tuple[str, bool]] = []
+        self.cleared = False
 
     def markdown(self, body: str, unsafe_allow_html: bool = False) -> None:
         self.markdown_calls.append((body, unsafe_allow_html))
+
+    def empty(self) -> None:
+        self.cleared = True
 
 
 class _FakeComponentsV1:
@@ -365,6 +369,7 @@ class _FakeUploadFile(io.BytesIO):
 _REAL_CACHE_CLEARS = (
     api_client.fetch_chats_cached.clear,
     api_client.fetch_analysis_cached.clear,
+    api_client.fetch_models_cached.clear,
     graph_ui.fetch_graph.clear,
     graph_ui.fetch_evolution.clear,
     graph_ui.fetch_persistent_gaps.clear,
@@ -697,29 +702,43 @@ def test_api_client_session_headers_and_notify_error(
 def test_api_client_retries_refresh_and_error_handling(fake_st: FakeStreamlit) -> None:
     state.set_auth("old-tok", "old-ref", user="u1", user_id="id1")
 
-    # GET retries on 502/503 then succeeds
+    # GET retries on 502/503 then succeeds, preserving caller-supplied headers across attempts
     get_responses = [_FakeResponse(502), _FakeResponse(503), _FakeResponse(200, {"ok": True})]
     get_calls = 0
+    seen_retry_headers: list[dict[str, str]] = []
 
-    def _request_get(_method: str, *_args: Any, **_kw: Any) -> _FakeResponse:
+    def _request_get(
+        _method: str, *_args: Any, headers: dict[str, str], **_kw: Any
+    ) -> _FakeResponse:
         nonlocal get_calls
+        seen_retry_headers.append(dict(headers))
         resp = get_responses[get_calls]
         get_calls += 1
         return resp
 
     sess = SimpleNamespace(request=_request_get)
-    r = api_client.api_request("http://api", "get", "/ping", session=sess)
+    r = api_client.api_request(
+        "http://api",
+        "get",
+        "/ping",
+        headers={"X-Custom": "keep-me"},
+        session=sess,
+    )
     assert r is not None and r.status_code == 200 and get_calls == 3
+    assert all(h.get("X-Custom") == "keep-me" for h in seen_retry_headers)
 
-    # GET retries on ConnectError and eventually returns None + toast
+    # GET retries on ConnectError and eventually returns None + sanitized toast
     def _fail_get(_method: str, *_args: Any, **_kw: Any) -> _FakeResponse:
-        raise httpx.ConnectError("down")
+        raise httpx.ConnectError("secret-internal-host:5432 down")
 
     r_none = api_client.api_request(
         "http://api", "get", "/ping", session=SimpleNamespace(request=_fail_get)
     )
     assert r_none is None
-    assert any("Connection error" in msg for msg, _ in fake_st.toast_calls)
+    assert (
+        fake_st.toast_calls[-1][0] == "Connection error. Check that the backend server is running."
+    )
+    assert all("secret-internal-host" not in msg for msg, _ in fake_st.toast_calls)
 
     # POST does not retry on 503 and extracts JSON detail on >=500
     post_calls = 0
@@ -746,13 +765,15 @@ def test_api_client_retries_refresh_and_error_handling(fake_st: FakeStreamlit) -
     )
     assert "Server error (500) on /boom" in fake_st.toast_calls[-1][0]
 
-    # 401 -> refresh succeeds -> retries request with new token
+    # 401 -> refresh succeeds -> retries request with new token & preserved caller headers
     seen_auth: list[str] = []
+    seen_custom: list[str] = []
 
     def _req_401_then_200(
         _method: str, _url: str, headers: dict[str, str], **_kw: Any
     ) -> _FakeResponse:
         seen_auth.append(headers.get("Authorization", ""))
+        seen_custom.append(headers.get("X-Trace", ""))
         if len(seen_auth) == 1:
             return _FakeResponse(401)
         return _FakeResponse(200, {"ok": True})
@@ -772,10 +793,12 @@ def test_api_client_retries_refresh_and_error_handling(fake_st: FakeStreamlit) -
         "http://api",
         "get",
         "/secret",
+        headers={"X-Trace": "t-42"},
         session=SimpleNamespace(request=_req_401_then_200, post=_post_refresh),
     )
     assert r_ref is not None and r_ref.status_code == 200
     assert seen_auth == ["Bearer old-tok", "Bearer new-tok"]
+    assert seen_custom == ["t-42", "t-42"]
     assert state.get_token() == "new-tok"
     assert state.get_refresh_token() == "new-ref"
     assert state.get_user_scope() == "u-99"
@@ -830,24 +853,42 @@ def test_api_client_cached_fetchers_and_invalidate(
     responses: dict[str, Any] = {
         "chats": _FakeResponse(200, [{"id": "c1"}]),
         "analysis": _FakeResponse(200, {"papers": []}),
+        "models": _FakeResponse(200, {"allowed_models": ["m1", "m2"], "default_model": "m2"}),
     }
 
     def _request(_method: str, url: str, **_kw: Any) -> _FakeResponse:
+        if url.endswith("/models"):
+            return responses["models"]
         return responses["chats"] if url.endswith("/chats") else responses["analysis"]
 
     monkeypatch.setattr(api_client, "get_http_session", lambda: SimpleNamespace(request=_request))
     assert api_client.fetch_chats_cached("http://api", "u1", "tok1") == [{"id": "c1"}]
     assert api_client.fetch_analysis_cached("http://api", "u1", "tok1", "c1") == {"papers": []}
+    assert api_client.fetch_models_cached("http://api") == {
+        "allowed_models": ["m1", "m2"],
+        "default_model": "m2",
+    }
 
     api_client.fetch_chats_cached.clear()
     api_client.fetch_analysis_cached.clear()
+    api_client.fetch_models_cached.clear()
     responses["chats"] = _FakeResponse(500)
     responses["analysis"] = _FakeResponse(404)
+    responses["models"] = _FakeResponse(404)
     assert api_client.fetch_chats_cached("http://api", "u1", "tok1") is None
     assert api_client.fetch_analysis_cached("http://api", "u1", "tok1", "c1") is None
+    assert api_client.fetch_models_cached("http://api") is None
+
+    api_client.fetch_models_cached.clear()
+    responses["models"] = _FakeResponse(200, json_error=True)
+    assert api_client.fetch_models_cached("http://api") is None
+    api_client.fetch_models_cached.clear()
+    responses["models"] = _FakeResponse(200, ["not-a-dict"])
+    assert api_client.fetch_models_cached("http://api") is None
 
     api_client.fetch_chats_cached.clear()
     api_client.fetch_analysis_cached.clear()
+    api_client.fetch_models_cached.clear()
     monkeypatch.setattr(
         api_client,
         "get_http_session",
@@ -857,10 +898,11 @@ def test_api_client_cached_fetchers_and_invalidate(
     )
     assert api_client.fetch_chats_cached("http://api", "u1", "tok1") is None
     assert api_client.fetch_analysis_cached("http://api", "u1", "tok1", "c1") is None
+    assert api_client.fetch_models_cached("http://api") is None
 
     cleared: list[str] = []
     for mod, names in (
-        (api_client, ("fetch_chats_cached", "fetch_analysis_cached")),
+        (api_client, ("fetch_chats_cached", "fetch_analysis_cached", "fetch_models_cached")),
         (graph_ui, ("fetch_graph", "fetch_evolution", "fetch_persistent_gaps")),
         (page_viewer, ("fetch_page_png", "fetch_figure_png")),
     ):
@@ -876,6 +918,7 @@ def test_api_client_cached_fetchers_and_invalidate(
     assert set(cleared) == {
         "fetch_chats_cached",
         "fetch_analysis_cached",
+        "fetch_models_cached",
         "fetch_graph",
         "fetch_evolution",
         "fetch_persistent_gaps",
@@ -1111,7 +1154,16 @@ def test_analysis_ui_helpers_and_fallback_graph(
 
     monkeypatch.setattr(analysis_ui, "build_interactive_graph_html", _raise_runtime)
     analysis_ui._render_knowledge_graph([{"triples": many_triples[:1]}])
-    assert any("graph boom" in e for e in fake_st.error_calls)
+    assert any("Unable to render knowledge graph." in e for e in fake_st.error_calls)
+    assert all("graph boom" not in e for e in fake_st.error_calls)
+
+    # Faithfulness formatter returns "N/A" for missing/bool/non-numeric/non-finite values
+    assert analysis_ui._format_faithfulness(None) == "N/A"
+    assert analysis_ui._format_faithfulness(True) == "N/A"
+    assert analysis_ui._format_faithfulness("0.9") == "N/A"
+    assert analysis_ui._format_faithfulness(float("nan")) == "N/A"
+    assert analysis_ui._format_faithfulness(0.0) == "0%"
+    assert analysis_ui._format_faithfulness(0.875) == "88%"
 
 
 def test_analysis_ui_full_render_and_xss_escaping(
@@ -1190,6 +1242,7 @@ def test_analysis_ui_full_render_and_xss_escaping(
 
     # Without backend_url uses fallback graph + evolution info + refined_summary + empty gaps
     fake_st.info_calls.clear()
+    fake_st.metric_calls.clear()
     monkeypatch.setattr(analysis_ui, "_render_knowledge_graph", lambda papers: None)
     analysis_ui.render_analysis(
         {
@@ -1197,6 +1250,7 @@ def test_analysis_ui_full_render_and_xss_escaping(
                 {
                     "paper_id": "p2",
                     "filename": "plain.pdf",
+                    "faithfulness_score": None,
                     "refined_summary": "Fallback text only.",
                     "research_gaps": [],
                     "entities": {},
@@ -1207,6 +1261,9 @@ def test_analysis_ui_full_render_and_xss_escaping(
     assert any("Connect to the backend API" in m for m in fake_st.info_calls)
     assert any("No research gaps detected." in m for m in fake_st.info_calls)
     assert any("Fallback text only." in txt for txt, _ in fake_st.markdown_calls)
+    assert ("Faithfulness", "N/A", None, "normal") in fake_st.metric_calls
+    assert any("Faithfulness N/A" in txt for txt, unsafe in fake_st.markdown_calls if unsafe)
+    assert all("Faithfulness 100%" not in txt for txt, unsafe in fake_st.markdown_calls if unsafe)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1296,12 +1353,12 @@ def test_graph_ui_fetchers_filters_and_pyvis_xss(
     assert graph_ui.fetch_evolution("http://api", "u1", {}, "c1") == (None, "timeout")
     assert graph_ui.fetch_persistent_gaps("http://api", "u1", {}, "c1") == (None, "timeout")
 
-    # Real PyVis HTML escaping + highlight dim mode + escaped aliases tooltip
+    # Real PyVis |tojson escaping + no double-escaping + popup.innerHTML neutralized
     html_out = graph_ui.build_interactive_graph_html(
         (
             ("p1", "Paper <script>alert(1)</script>", "Paper", "file<x>.pdf"),
-            ("m1", "BERT", "Model", "", "bert, <script>alert(2)</script>"),
-            ("m2", "DimNode", "Entity", ""),
+            ("m1", "A & Bob's", "Model", "", "bert, <script>alert(2)</script>"),
+            ("m2", "href <img src=x onerror=alert(1)>", "Entity", ""),
         ),
         (
             ("p1", "m1", "CONTAINS_MODEL", 0.9, 0.85),
@@ -1311,7 +1368,18 @@ def test_graph_ui_fetchers_filters_and_pyvis_xss(
     )
     assert "<script>alert(1)</script>" not in html_out
     assert "<script>alert(2)</script>" not in html_out
-    assert r"\u0026lt;script\u0026gt;alert(1)\u0026lt;/script\u0026gt;" in html_out
+    assert "<img src=x onerror=alert(1)>" not in html_out
+    assert r"\u003cscript\u003ealert(1)\u003c/script\u003e" in html_out
+    assert r"A \u0026 Bob\u0027s" in html_out
+    data_lines = [
+        line
+        for line in html_out.splitlines()
+        if line.lstrip().startswith(("nodes = new vis.DataSet", "edges = new vis.DataSet"))
+    ]
+    assert len(data_lines) == 2
+    assert all("&amp;" not in line and "&#x27;" not in line for line in data_lines)
+    assert "popup.innerHTML" not in html_out
+    assert "popup.textContent = nodeData[0].title;" in html_out
     assert "Aliases: bert, " in html_out
     assert "faith 0.85" in html_out
 
@@ -1597,11 +1665,14 @@ def test_app_sse_parser_and_stream_consumer(
         ("message", "trailing-no-blank-line"),
     ]
 
-    # _read_sse_stream with deltas, malformed sources, valid sources, [DONE]
+    # _read_sse_stream with deltas, unknown events ignored, malformed sources, valid sources, [DONE]
     ph = fake_st.empty()
     resp_ok = _FakeResponse(
         200,
         lines=[
+            "event: debug",
+            'data: {"delta": "IGNORED"}',
+            "",
             'data: {"delta": "Hi "}',
             "",
             "data: plain",
@@ -1610,30 +1681,54 @@ def test_app_sse_parser_and_stream_consumer(
             "data: {not-json",
             "",
             "event: sources",
-            'data: {"sources": [{"index": 1, "paper_id": "p1", "page": 2}], "answer": "Final"}',
+            'data: {"sources": [{"index": 1, "paper_id": "p1", "page": 2}], "answer": "Final", "query_type": "comparative"}',
             "",
             "data: [DONE]",
             "",
         ],
     )
-    ans, srcs = fe_app._read_sse_stream(resp_ok, ph)
+    ans, srcs, qtype, is_err = fe_app._read_sse_stream(resp_ok, ph)
     assert ans == "Final"
     assert srcs == [{"index": 1, "paper_id": "p1", "page": 2}]
+    assert qtype == "comparative"
+    assert is_err is False
+    assert "_last_qtype" not in fake_st.session_state
+    assert all("IGNORED" not in txt for txt, _ in ph.markdown_calls)
     assert all(unsafe is False for _, unsafe in ph.markdown_calls)
 
-    # _read_sse_stream error events (JSON & raw text)
-    ans_err1, _ = fe_app._read_sse_stream(
-        _FakeResponse(200, lines=["event: error", 'data: {"detail": "LLM failed"}', ""]),
-        ph,
-    )
-    assert ans_err1 == "[ERROR] LLM failed"
-    ans_err2, _ = fe_app._read_sse_stream(
-        _FakeResponse(200, lines=["event: error", "data: raw boom", ""]),
-        ph,
-    )
-    assert ans_err2 == "[ERROR] raw boom"
+    # _read_sse_stream error events (JSON dict, null detail, non-dict JSON, raw text)
+    for err_data, expected in (
+        ('{"detail": "LLM failed"}', "LLM failed"),
+        ('{"detail": null}', "Stream error."),
+        ('{"detail": ""}', "Stream error."),
+        ("null", "Stream error."),
+        ("[1, 2]", "Stream error."),
+        ('"plain string"', "Stream error."),
+        ("raw boom", "Stream error."),
+    ):
+        err_msg, err_srcs, err_qt, err_flag = fe_app._read_sse_stream(
+            _FakeResponse(200, lines=["event: error", f"data: {err_data}", ""]),
+            ph,
+        )
+        assert (err_msg, err_srcs, err_qt, err_flag) == (expected, [], "", True)
 
-    # _stream_answer: 401 -> refresh -> retry succeeds
+    # _resolve_llm_options dynamic model list + fallback
+    monkeypatch.setattr(fe_app, "fetch_models_cached", lambda _b: None)
+    assert fe_app._resolve_llm_options() == list(fe_app.DEFAULT_LLM_OPTIONS)
+    monkeypatch.setattr(
+        fe_app,
+        "fetch_models_cached",
+        lambda _b: {"allowed_models": ["m1", "m2", "m1"], "default_model": "m2"},
+    )
+    assert fe_app._resolve_llm_options() == ["m2", "m1"]
+    monkeypatch.setattr(
+        fe_app,
+        "fetch_models_cached",
+        lambda _b: {"allowed_models": [], "default_model": ""},
+    )
+    assert fe_app._resolve_llm_options() == list(fe_app.DEFAULT_LLM_OPTIONS)
+
+    # api_client.open_authed_stream + _stream_answer: 401 -> refresh -> retry succeeds
     state.set_auth("t1", "r1")
     stream_calls = 0
 
@@ -1655,10 +1750,10 @@ def test_app_sse_parser_and_stream_consumer(
 
         return _Ctx()
 
-    monkeypatch.setattr(fe_app, "get_http_session", lambda: SimpleNamespace(stream=_stream_ctx))
-    monkeypatch.setattr(fe_app, "refresh_access_token", lambda _b: True)
-    ans, srcs = fe_app._stream_answer("c1", "hi", "qwen3.5:4b")
-    assert ans == "OK" and srcs == [] and stream_calls == 2
+    monkeypatch.setattr(api_client, "get_http_session", lambda: SimpleNamespace(stream=_stream_ctx))
+    monkeypatch.setattr(api_client, "refresh_access_token", lambda _b, session=None: True)
+    ans, srcs, qtype, is_err = fe_app._stream_answer("c1", "hi", "qwen3.5:4b")
+    assert (ans, srcs, qtype, is_err) == ("OK", [], "", False) and stream_calls == 2
 
     # _stream_answer: 200 direct stream
     def _direct_stream(*_a: Any, **_k: Any):
@@ -1674,14 +1769,66 @@ def test_app_sse_parser_and_stream_consumer(
         return _Ctx()
 
     monkeypatch.setattr(
-        fe_app,
+        api_client,
         "get_http_session",
         lambda: SimpleNamespace(stream=_direct_stream),
     )
-    ans_d, _ = fe_app._stream_answer("c1", "hi", "qwen3.5:4b")
-    assert ans_d == "Direct"
+    ans_d, _srcs_d, _qt_d, err_d = fe_app._stream_answer("c1", "hi", "qwen3.5:4b")
+    assert ans_d == "Direct" and err_d is False
 
-    # _stream_answer: non-200 falls back to /message (200)
+    # _stream_answer: SSE event: error shows st.error and returns is_error=True (no fallback)
+    def _err_event_stream(*_a: Any, **_k: Any):
+        resp = _FakeResponse(200, lines=["event: error", 'data: {"detail": "Model OOM"}', ""])
+
+        class _Ctx:
+            def __enter__(self) -> _FakeResponse:
+                return resp
+
+            def __exit__(self, *_args: Any) -> bool:
+                return False
+
+        return _Ctx()
+
+    fake_st.error_calls.clear()
+    monkeypatch.setattr(
+        api_client, "get_http_session", lambda: SimpleNamespace(stream=_err_event_stream)
+    )
+    ans_se, srcs_se, qt_se, is_err_se = fe_app._stream_answer("c1", "hi", "qwen3.5:4b")
+    assert (ans_se, srcs_se, qt_se, is_err_se) == ("Model OOM", [], "", True)
+    assert fake_st.error_calls[-1] == "Model OOM"
+    assert fake_st.placeholders[-1].cleared is True
+
+    # _stream_answer: HTTP 401 (refresh failed) and 429 do NOT fall back to /message
+    fallback_called = 0
+    monkeypatch.setattr(
+        fe_app,
+        "_api",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("must not fall back")),
+    )
+    monkeypatch.setattr(api_client, "refresh_access_token", lambda _b, session=None: False)
+    for status_code, body, expected_msg in (
+        (401, {"detail": "Token invalid"}, "Token invalid"),
+        (429, {"detail": "Too many requests"}, "Too many requests"),
+    ):
+
+        def _status_stream(*_a: Any, sc: int = status_code, bd: dict[str, Any] = body, **_k: Any):
+            class _Ctx:
+                def __enter__(self) -> _FakeResponse:
+                    return _FakeResponse(sc, bd)
+
+                def __exit__(self, *_args: Any) -> bool:
+                    return False
+
+            return _Ctx()
+
+        monkeypatch.setattr(
+            api_client, "get_http_session", lambda fn=_status_stream: SimpleNamespace(stream=fn)
+        )
+        msg_s, srcs_s, qt_s, is_err_s = fe_app._stream_answer("c1", "hi", "qwen3.5:4b")
+        assert (msg_s, srcs_s, qt_s, is_err_s) == (expected_msg, [], "", True)
+        assert fallback_called == 0
+
+    # _stream_answer: non-200 (500) falls back to /message (200)
     def _stream_500(*_a: Any, **_k: Any):
         class _Ctx:
             def __enter__(self) -> _FakeResponse:
@@ -1693,7 +1840,7 @@ def test_app_sse_parser_and_stream_consumer(
         return _Ctx()
 
     monkeypatch.setattr(
-        fe_app,
+        api_client,
         "get_http_session",
         lambda: SimpleNamespace(stream=_stream_500),
     )
@@ -1701,16 +1848,24 @@ def test_app_sse_parser_and_stream_consumer(
         fe_app,
         "_api",
         lambda *_a, **_k: _FakeResponse(
-            200, {"answer": "Fallback answer", "sources": [{"index": 1}]}
+            200,
+            {"answer": "Fallback answer", "sources": [{"index": 1}], "query_type": "factual"},
         ),
     )
-    ans_fb, srcs_fb = fe_app._stream_answer("c1", "hi", "qwen3.5:4b")
-    assert ans_fb == "Fallback answer" and srcs_fb == [{"index": 1}]
+    ans_fb, srcs_fb, qt_fb, err_fb = fe_app._stream_answer("c1", "hi", "qwen3.5:4b")
+    assert (ans_fb, srcs_fb, qt_fb, err_fb) == ("Fallback answer", [{"index": 1}], "factual", False)
 
-    # _stream_answer: fallback also fails
+    # _stream_answer: fallback also fails -> is_error=True + st.error
+    fake_st.error_calls.clear()
     monkeypatch.setattr(fe_app, "_api", lambda *_a, **_k: None)
-    ans_fail, srcs_fail = fe_app._stream_answer("c1", "hi", "qwen3.5:4b")
-    assert ans_fail == "Failed to get a response from the server." and srcs_fail == []
+    ans_fail, srcs_fail, qt_fail, err_fail = fe_app._stream_answer("c1", "hi", "qwen3.5:4b")
+    assert (ans_fail, srcs_fail, qt_fail, err_fail) == (
+        "Failed to get a response from the server.",
+        [],
+        "",
+        True,
+    )
+    assert fake_st.error_calls[-1] == "Failed to get a response from the server."
 
 
 def test_app_chat_helpers_and_status_fragments(
@@ -1972,6 +2127,19 @@ def test_app_ingest_and_analysis_status_fragments(
         "_api",
         lambda *_a, **_k: _FakeResponse(
             200,
+            {"status": "running", "job_status": "queued", "stages": []},
+        ),
+    )
+    ana_fn("c1")
+    assert fake_st.progress_calls[-1] == (0, "🤖 Analysis queued — waiting to start …")
+    assert cancelled == ["c1"]
+
+    cancelled.clear()
+    monkeypatch.setattr(
+        fe_app,
+        "_api",
+        lambda *_a, **_k: _FakeResponse(
+            200,
             {
                 "status": "running",
                 "stages": [
@@ -2029,11 +2197,15 @@ def test_app_render_page_and_sources_expander(
     fe_app._render_sources_expander("c1", [], 0)
     assert fake_st.markdown_calls == []
 
+    viewed_keys: list[str] = []
     viewed_pages: list[int] = []
     monkeypatch.setattr(
         fe_app,
         "render_view_page_button",
-        lambda _u, _h, _cid, _pid, pg, **_k: viewed_pages.append(pg),
+        lambda _u, _h, _cid, _pid, pg, key="", **_k: (
+            viewed_pages.append(pg),
+            viewed_keys.append(key),
+        ),
     )
     fe_app._render_sources_expander(
         "c1",
@@ -2047,15 +2219,17 @@ def test_app_render_page_and_sources_expander(
                 "paper_id": "p1",
             }
         ],
-        0,
+        "msg-a",
     )
     assert viewed_pages == [4]
+    assert viewed_keys == ["chat_c1_msg-a_1_1"]
     assert any("quote" in c for c in fake_st.caption_calls)
 
     # 1. Unauthenticated + expired session
     state.clear_auth(expired=True)
     login_called = 0
     monkeypatch.setattr(fe_app, "render_login_page", lambda _b: _inc_login())
+    monkeypatch.setattr(fe_app, "fetch_models_cached", lambda _b: None)
 
     def _inc_login() -> None:
         nonlocal login_called
@@ -2155,13 +2329,21 @@ def test_app_render_page_and_sources_expander(
     state.set_poll_analysis_chat_id(None)
     state.get_chats()["c1"]["analyzed"] = True
     state.get_chats()["c1"]["messages"] = [
-        {"role": "user", "content": "What is BERT?"},
+        {"id": "u0", "role": "user", "content": "What is BERT?"},
         {
             "role": "assistant",
-            "content": "BERT is a transformer.",
+            "content": "MATCH_ONE BERT is a transformer.",
             "source": "stream",
             "confidence": 0.9,
             "sources": [{"index": 1, "filename": "a.pdf", "page": 1, "paper_id": "p1"}],
+        },
+        {
+            "id": "a2",
+            "role": "assistant",
+            "content": "MATCH_ONE SciFact summary.",
+            "source": "stream",
+            "confidence": 0.8,
+            "sources": [{"index": 1, "filename": "b.pdf", "page": 2, "paper_id": "p2"}],
         },
     ]
     rendered_analyses: list[dict[str, Any]] = []
@@ -2170,7 +2352,7 @@ def test_app_render_page_and_sources_expander(
     monkeypatch.setattr(
         fe_app,
         "_stream_answer",
-        lambda _cid, _q, _llm: ("New answer", [{"index": 1}]),
+        lambda _cid, _q, _llm: ("New answer", [{"index": 1}], "factual", False),
     )
     fake_st.inputs[f"{state.SessionKeys.CHAT_SEARCH}_c1"] = "no-such-term"
     fake_st.inputs["Ask anything about your research paper …"] = "Explain SciFact"
@@ -2178,9 +2360,26 @@ def test_app_render_page_and_sources_expander(
         fe_app._render_page()
     assert len(rendered_analyses) == 1
     assert any("No messages matching" in c for c in fake_st.caption_calls)
+    assert state.get_chats()["c1"]["messages"][-2].get("id")
+    assert state.get_chats()["c1"]["messages"][-1]["id"]
     assert state.get_chats()["c1"]["messages"][-1]["content"] == "New answer"
+    assert state.get_chats()["c1"]["messages"][-1]["query_type"] == "factual"
 
-    # Also render matching messages with sources expander & confidence caption
-    fake_st.inputs.clear()
+    # Error stream result is NOT persisted in chat["messages"] and does NOT rerun
+    msg_count_before = len(state.get_chats()["c1"]["messages"])
+    monkeypatch.setattr(
+        fe_app,
+        "_stream_answer",
+        lambda _cid, _q, _llm: ("Stream error.", [], "", True),
+    )
     fe_app._render_page()
+    assert len(state.get_chats()["c1"]["messages"]) == msg_count_before + 1
+    assert state.get_chats()["c1"]["messages"][-1]["role"] == "user"
+
+    # Stable widget keys under chat-history search filtering
+    viewed_keys.clear()
+    fake_st.inputs.clear()
+    fake_st.inputs[f"{state.SessionKeys.CHAT_SEARCH}_c1"] = "MATCH_ONE"
+    fe_app._render_page()
+    assert viewed_keys == ["chat_c1_1_1_1", "chat_c1_a2_1_1"]
     assert any("confidence 0.9" in c for c in fake_st.caption_calls)

@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import or_, select, update
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.paperloom.database.models import Job, JobStage, PaperAnalysis
@@ -63,8 +64,9 @@ async def get_latest_jobs_for_chats(
     uuids = [uuid.UUID(str(c)) for c in chat_ids]
     stmt = (
         select(Job)
+        .ext(postgresql.distinct_on(Job.chat_id))
         .where(Job.chat_id.in_(uuids), Job.job_type == job_type)
-        .order_by(Job.created_at.desc())
+        .order_by(Job.chat_id.asc(), Job.created_at.desc())
     )
     out: dict[str, Job] = {}
     for job in (await db.execute(stmt)).scalars().all():

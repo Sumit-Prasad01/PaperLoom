@@ -43,7 +43,9 @@ from src.paperloom.rag.reranker import rerank_documents_with_scores
 from src.paperloom.rag.retriever_graph import (
     _LEADING_STOPWORDS,
     _extract_query_entities,
+    apply_ppr_boosts,
     balance_comparative_chunks,
+    get_graph_context_and_boosts_impl,
     get_graph_context_impl,
     get_ppr_paper_boosts_impl,
     retrieve_community_summaries,
@@ -98,6 +100,20 @@ def _rrf_fuse(dense: list[tuple[Document, float]], bm25: list[Document]) -> list
     return _rrf_fuse_lists([[d for d, _ in dense], bm25])
 
 
+def _get_graph_context_and_boosts(
+    chat_id: str,
+    query: str,
+    *,
+    alias_map: dict[str, str] | None = None,
+) -> tuple[str, dict[str, float]]:
+    return get_graph_context_and_boosts_impl(
+        chat_id,
+        query,
+        alias_map=alias_map,
+        extract_entities_fn=_extract_query_entities,
+    )
+
+
 def _get_graph_context(
     chat_id: str,
     query: str,
@@ -131,6 +147,9 @@ async def _hybrid_fetch(
     query: str,
     chat_id: str,
     paper_ids: list[str] | None = None,
+    *,
+    include_graph: bool = True,
+    alias_map: dict[str, str] | None = None,
 ) -> tuple[list[Document], str]:
     try:
         bm25_obj = await _get_bm25(chat_id)
@@ -138,18 +157,31 @@ async def _hybrid_fetch(
             query, k=DENSE_FETCH_K, chat_id=chat_id, paper_ids=paper_ids, doc_type="chunk"
         )
         bm25_task = run_in_executor(bm25_obj.search, query, BM25_FETCH_K, paper_ids)
-        graph_task = run_in_executor(_get_graph_context, chat_id, query)
-        dense_results, bm25_results, graph_context = await asyncio.gather(
-            dense_task, bm25_task, graph_task
-        )
+        if include_graph:
+            graph_task = run_in_executor(
+                lambda: _get_graph_context_and_boosts(chat_id, query, alias_map=alias_map)
+            )
+            dense_results, bm25_results, (graph_context, _boosts) = await asyncio.gather(
+                dense_task, bm25_task, graph_task
+            )
+        else:
+            dense_results, bm25_results = await asyncio.gather(dense_task, bm25_task)
+            graph_context = ""
     except CustomException:
         logger.warning("[RETRIEVER] BM25 unavailable — falling back to dense + graph")
-        dense_results, graph_context = await asyncio.gather(
-            async_search_with_score(
-                query, k=DENSE_FETCH_K, chat_id=chat_id, paper_ids=paper_ids, doc_type="chunk"
-            ),
-            run_in_executor(_get_graph_context, chat_id, query),
+        dense_task = async_search_with_score(
+            query, k=DENSE_FETCH_K, chat_id=chat_id, paper_ids=paper_ids, doc_type="chunk"
         )
+        if include_graph:
+            dense_results, (graph_context, _boosts) = await asyncio.gather(
+                dense_task,
+                run_in_executor(
+                    lambda: _get_graph_context_and_boosts(chat_id, query, alias_map=alias_map)
+                ),
+            )
+        else:
+            dense_results = await dense_task
+            graph_context = ""
         bm25_results = []
 
     logger.info(
@@ -223,16 +255,30 @@ async def retrieve_graphrag_parts(
     """Return `(formatted_chunks_text, graph_context_text, sources)` with PPR chunk boost."""
     logger.info(f"[RETRIEVER] query={query!r} chat_id={chat_id} paper_ids={paper_ids}")
 
+    graph_task = run_in_executor(
+        lambda: _get_graph_context_and_boosts(chat_id, query, alias_map=alias_map)
+    )
     if getattr(settings, "ENABLE_MULTI_QUERY", False):
         variants = multi_query_variants(query)
-        bundles = await asyncio.gather(
-            *[_hybrid_fetch(v, chat_id, paper_ids=paper_ids) for v in variants]
+        bundles, (graph_context, ppr_boosts) = await asyncio.gather(
+            asyncio.gather(
+                *[
+                    _hybrid_fetch(
+                        v, chat_id, paper_ids=paper_ids, include_graph=False, alias_map=alias_map
+                    )
+                    for v in variants
+                ]
+            ),
+            graph_task,
         )
-        ranked_lists = [docs for docs, _ in bundles if docs]
-        graph_context = next((g for _, g in bundles if g), "")
-        fused = _rrf_fuse_lists(ranked_lists)
+        fused = _rrf_fuse_lists([docs for docs, _ in bundles if docs])
     else:
-        fused, graph_context = await _hybrid_fetch(query, chat_id, paper_ids=paper_ids)
+        (fused, _), (graph_context, ppr_boosts) = await asyncio.gather(
+            _hybrid_fetch(
+                query, chat_id, paper_ids=paper_ids, include_graph=False, alias_map=alias_map
+            ),
+            graph_task,
+        )
 
     if not fused and not graph_context:
         logger.warning("[RETRIEVER] no documents found")
@@ -241,32 +287,8 @@ async def retrieve_graphrag_parts(
     texts = [d.page_content for d in fused]
     overfetch_k = max(top_k * 2, top_k) if settings.ENABLE_MMR_DIVERSIFY else top_k
     ranked_items = await run_in_executor(rerank_documents_with_scores, query, texts, overfetch_k)
-    if graph_context and ranked_items and query_type != "factual":
-        ppr_boosts = await run_in_executor(
-            lambda: _get_ppr_paper_boosts(chat_id, query, alias_map=alias_map)
-        )
-        if ppr_boosts:
-            n_items = max(1, len(ranked_items))
-            ranked_items = [
-                item
-                for _sc, item in sorted(
-                    [
-                        (
-                            (n_items - r) / n_items
-                            + ppr_boosts.get(
-                                str((fused[it[0]].metadata or {}).get("paper_id") or "")
-                                if 0 <= it[0] < len(fused)
-                                else "",
-                                0.0,
-                            ),
-                            it,
-                        )
-                        for r, it in enumerate(ranked_items)
-                    ],
-                    key=lambda x: x[0],
-                    reverse=True,
-                )
-            ]
+    if graph_context and ranked_items and query_type != "factual" and ppr_boosts:
+        ranked_items = apply_ppr_boosts(ranked_items, fused, ppr_boosts)
 
     if query_type == "comparative" and len(ranked_items) > top_k:
         ranked_items = balance_comparative_chunks(ranked_items, fused, top_k)
@@ -288,10 +310,18 @@ async def retrieve_context_with_sources(
     chat_id: str,
     top_k: int = FINAL_TOP_K,
     paper_ids: list[str] | None = None,
+    *,
+    query_type: str = "factual",
+    alias_map: dict[str, str] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Retrieve context string plus structured per-chunk source provenance."""
     chunks_text, graph_context, sources = await retrieve_graphrag_parts(
-        query, chat_id, top_k=top_k, paper_ids=paper_ids
+        query,
+        chat_id,
+        top_k=top_k,
+        paper_ids=paper_ids,
+        query_type=query_type,
+        alias_map=alias_map,
     )
     parts = [
         p
@@ -341,11 +371,13 @@ __all__ = [
     "_extract_query_entities",
     "_get_bm25",
     "_get_graph_context",
+    "_get_graph_context_and_boosts",
     "_get_ppr_paper_boosts",
     "_hybrid_fetch",
     "_resolve_page_number",
     "_rrf_fuse",
     "_rrf_fuse_lists",
+    "apply_ppr_boosts",
     "async_search_with_score",
     "balance_comparative_chunks",
     "get_chat_version",

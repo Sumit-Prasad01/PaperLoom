@@ -1,7 +1,6 @@
-"""Phase 0 characterization / contract tests locking in known defects from IMPROVEMENT_PLAN.md.
+"""Phase 0 characterization / contract tests for defects tracked in IMPROVEMENT_PLAN.md.
 
-Each `xfail(strict=True)` test captures a real broken contract on HEAD and will flip green
-when its corresponding fix lands in Phases 1-3 (do NOT weaken these assertions).
+Fixed defects keep strict assertions without `xfail` (do NOT weaken these assertions).
 """
 
 from __future__ import annotations
@@ -237,13 +236,10 @@ def test_f03_summary_expander_renders_verifier_sentence_details(monkeypatch) -> 
     assert any("SparseSciBERT achieves 74.2 F1" in line for line in rendered)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="F-05: retrieve_graphrag_parts exports Neo4j triples and runs PPR twice per comparative query",
-)
 @pytest.mark.asyncio
 async def test_f05_graphrag_retrieval_exports_triples_once_and_forwards_route(monkeypatch) -> None:
     export_calls = 0
+    ppr_calls = 0
     fake_triples = [
         {
             "subject": "BERT",
@@ -254,13 +250,28 @@ async def test_f05_graphrag_retrieval_exports_triples_once_and_forwards_route(mo
             "faithfulness_score": 0.9,
         }
     ]
+    real_ppr = graphrag.personalized_pagerank_triples
 
     def _fake_export(_chat_id: str, neo4j: Any = None, **_kw: Any) -> list[dict[str, Any]]:
         nonlocal export_calls
         export_calls += 1
         return fake_triples
 
-    async def _fake_hybrid(_query: str, _chat_id: str, paper_ids: Any = None):
+    def _counting_ppr(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        nonlocal ppr_calls
+        ppr_calls += 1
+        return real_ppr(*args, **kwargs)
+
+    async def _fake_hybrid(
+        _query: str,
+        _chat_id: str,
+        paper_ids: Any = None,
+        *,
+        include_graph: bool = True,
+        alias_map: Any = None,
+    ):
+        _ = (paper_ids, alias_map)
+        assert include_graph is False
         docs = [
             Document(
                 page_content="BERT evaluated on GLUE",
@@ -271,12 +282,14 @@ async def test_f05_graphrag_retrieval_exports_triples_once_and_forwards_route(mo
                 metadata={"chunk_id": "c2", "paper_id": "p2", "page_number": 1},
             ),
         ]
-        graph_ctx = graphrag.format_triples_context(
-            graphrag.personalized_pagerank_triples(_fake_export(_chat_id), ["BERT"])
-        )
-        return docs, graph_ctx
+        return docs, ""
 
     monkeypatch.setattr(graphrag, "export_chat_triples_for_graphrag", _fake_export)
+    monkeypatch.setattr(graphrag, "personalized_pagerank_triples", _counting_ppr)
+    monkeypatch.setattr(
+        "src.paperloom.knowledge_graph.store.Neo4jService",
+        lambda: SimpleNamespace(get_subgraph_text=lambda _cid, _ents: ""),
+    )
     monkeypatch.setattr(retriever, "_hybrid_fetch", _fake_hybrid)
     monkeypatch.setattr(
         retriever,
@@ -285,16 +298,14 @@ async def test_f05_graphrag_retrieval_exports_triples_once_and_forwards_route(mo
     )
     monkeypatch.setattr(retriever, "_extract_query_entities", lambda _q: ["BERT"])
 
-    await retriever.retrieve_graphrag_parts(
+    _chunks, graph_ctx, _sources = await retriever.retrieve_graphrag_parts(
         "Compare BERT and RoBERTa", "c1", top_k=5, query_type="comparative"
     )
     assert export_calls == 1
+    assert ppr_calls == 1
+    assert "BERT" in graph_ctx
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="F-05: stream_qa_with_sources never forwards query_type/alias_map to retrieve_graphrag_parts",
-)
 @pytest.mark.asyncio
 async def test_f05_stream_qa_forwards_query_type_and_alias_map(monkeypatch) -> None:
     seen_kwargs: list[dict[str, Any]] = []
@@ -322,10 +333,6 @@ async def test_f05_stream_qa_forwards_query_type_and_alias_map(monkeypatch) -> N
     assert seen_kwargs[0].get("alias_map") == {"roberta-base": "RoBERTa"}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="F-06: verifier slices chunks[:48] dropping late-paper evidence",
-)
 def test_f06_verifier_reaches_chunk_58_in_60_chunk_paper(monkeypatch) -> None:
     fake_ce = FakeCrossEncoder()
     monkeypatch.setattr(
@@ -348,10 +355,6 @@ def test_f06_verifier_reaches_chunk_58_in_60_chunk_paper(monkeypatch) -> None:
     assert res["faithfulness_score"] == 1.0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="F-06: filter_triples fails open marking unverified triples is_supported=True",
-)
 def test_f06_filter_triples_fails_closed_when_reranker_errors(monkeypatch) -> None:
     def _boom(*_a: Any, **_kw: Any) -> list[float]:
         raise RuntimeError("CUDA OOM")
@@ -360,7 +363,8 @@ def test_f06_filter_triples_fails_closed_when_reranker_errors(monkeypatch) -> No
     triples = [{"subject": "ModelA", "relation": "EVALUATED_ON", "object": "DataB"}]
     chunks = [{"text": "ModelA evaluated on DataB.", "page": 1}]
     out = verifier.filter_triples(triples, chunks)
-    assert out[0]["is_supported"] is not True
+    assert out[0]["is_supported"] is None
+    assert out[0]["rejected_reason"] == "verifier_unavailable"
 
 
 def test_f08_multi_metric_achieves_edges_are_keyed_by_metric() -> None:

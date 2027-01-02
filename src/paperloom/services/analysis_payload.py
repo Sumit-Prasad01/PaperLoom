@@ -20,61 +20,79 @@ from src.paperloom.database.repos.triples import get_chat_triples_grouped
 from src.paperloom.utils.text_utils import clean_paper_title
 
 
-async def build_analysis_payload(db: AsyncSession, chat_id: str) -> dict[str, Any] | None:
-    """Assemble full chat analysis using batched repo reads and single-SoT knowledge_triples."""
+async def build_analysis_payload(
+    db: AsyncSession,
+    chat_id: str,
+    include_details: bool = True,
+    limit: int | None = None,
+    offset: int = 0,
+) -> dict[str, Any] | None:
+    """Assemble chat analysis using batched repo reads and single-SoT knowledge_triples."""
     cid = str(chat_id)
     analyses = await get_chat_analyses(db, cid)
     if not analyses:
         return None
 
+    total_papers = len(analyses)
+    safe_offset = max(0, int(offset))
+    sliced = (
+        analyses[safe_offset:] if limit is None else analyses[safe_offset : safe_offset + limit]
+    )
+
     comparison = await get_comparison(db, cid)
     lit_review = await get_literature_review(db, cid)
-    tables_by_paper = await get_chat_tables_grouped(db, cid)
-    figs_by_paper = await get_chat_figures_grouped(db, cid)
-    refs_by_paper = await get_chat_references_grouped(db, cid)
-    triples_by_paper = await get_chat_triples_grouped(db, cid, supported_only=True)
     snapshots = await get_chat_snapshots(db, cid)
 
+    tables_by_paper: dict[str, list[dict[str, Any]]] = {}
+    figs_by_paper: dict[str, list[dict[str, Any]]] = {}
+    refs_by_paper: dict[str, list[dict[str, Any]]] = {}
+    triples_by_paper: dict[str, list[dict[str, Any]]] = {}
+    if include_details:
+        tables_by_paper = await get_chat_tables_grouped(db, cid)
+        figs_by_paper = await get_chat_figures_grouped(db, cid)
+        refs_by_paper = await get_chat_references_grouped(db, cid)
+        triples_by_paper = await get_chat_triples_grouped(db, cid, supported_only=True)
+
     paper_list: list[dict[str, Any]] = []
-    for a in analyses:
+    for a in sliced:
         pid = str(a.id)
-        refs = refs_by_paper.get(pid, [])
-        linked_count = sum(1 for r in refs if r.get("linked_paper_id"))
-        paper_list.append(
-            {
-                "paper_id": pid,
-                "filename": clean_paper_title(str(a.filename)),
-                "stored_filename": a.filename,
-                "file_size_bytes": int(a.file_size_bytes or 0),
-                "parser_used": a.parser_used,
-                "paper_year": a.paper_year,
-                "status": a.analysis_status,
-                "failed_stages": list(a.failed_stages or []),
-                "error_message": (
-                    "Analysis failed. Check server logs for details."
-                    if settings.is_production and a.error_message
-                    else a.error_message
-                ),
-                "entities": a.entities or {},
-                "summaries": a.summaries or {},
-                "refined_summary": a.refined_summary or "",
-                "quality_score": a.quality_score,
-                "critic_validated": bool(a.critic_validated),
-                "missing_entities": a.missing_entities or [],
-                "research_gaps": a.research_gaps or [],
-                "future_directions": a.future_directions or [],
-                "novelty_score": a.novelty_score,
-                "triples": triples_by_paper.get(pid, []),
-                "hallucination_score": a.hallucination_score,
-                "faithfulness_score": a.faithfulness_score,
-                "hallucinated_sentences": a.hallucinated_sentences or [],
-                "summary_sentence_support": a.summary_sentence_support or [],
-                "references": refs,
-                "tables": tables_by_paper.get(pid, []),
-                "figures": figs_by_paper.get(pid, []),
-                "reference_stats": {"total": len(refs), "linked": linked_count},
-            }
-        )
+        item: dict[str, Any] = {
+            "paper_id": pid,
+            "filename": clean_paper_title(str(a.filename)),
+            "stored_filename": a.filename,
+            "file_size_bytes": int(a.file_size_bytes or 0),
+            "parser_used": a.parser_used,
+            "paper_year": a.paper_year,
+            "status": a.analysis_status,
+            "failed_stages": list(a.failed_stages or []),
+            "error_message": (
+                "Analysis failed. Check server logs for details."
+                if settings.is_production and a.error_message
+                else a.error_message
+            ),
+            "entities": a.entities or {},
+            "summaries": a.summaries or {},
+            "refined_summary": a.refined_summary or "",
+            "quality_score": a.quality_score,
+            "critic_validated": bool(a.critic_validated),
+            "missing_entities": a.missing_entities or [],
+            "research_gaps": a.research_gaps or [],
+            "future_directions": a.future_directions or [],
+            "novelty_score": a.novelty_score,
+            "hallucination_score": a.hallucination_score,
+            "faithfulness_score": a.faithfulness_score,
+            "hallucinated_sentences": a.hallucinated_sentences or [],
+            "summary_sentence_support": a.summary_sentence_support or [],
+        }
+        if include_details:
+            refs = refs_by_paper.get(pid, [])
+            linked_count = sum(1 for r in refs if r.get("linked_paper_id"))
+            item["triples"] = triples_by_paper.get(pid, [])
+            item["references"] = refs
+            item["tables"] = tables_by_paper.get(pid, [])
+            item["figures"] = figs_by_paper.get(pid, [])
+            item["reference_stats"] = {"total": len(refs), "linked": linked_count}
+        paper_list.append(item)
 
     evolution_curve = [
         {
@@ -97,6 +115,9 @@ async def build_analysis_payload(db: AsyncSession, chat_id: str) -> dict[str, An
 
     return {
         "papers": paper_list,
+        "total_papers": total_papers,
+        "limit": limit,
+        "offset": safe_offset,
         "evolution": {"curve": evolution_curve},
         "comparison": (
             {

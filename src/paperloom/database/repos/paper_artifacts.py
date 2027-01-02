@@ -22,6 +22,12 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+def _paginate(stmt: Any, limit: int | None, offset: int) -> Any:
+    if offset > 0:
+        stmt = stmt.offset(offset)
+    return stmt.limit(limit) if limit is not None else stmt
+
+
 async def save_paper_tables(
     db: AsyncSession, paper_id: str, chat_id: str, tables: list[Any]
 ) -> None:
@@ -119,28 +125,33 @@ async def get_chat_tables_grouped(
 async def get_chat_figures_grouped(
     db: AsyncSession, chat_id: str
 ) -> dict[str, list[dict[str, Any]]]:
-    rows = (
-        (
-            await db.execute(
-                select(PaperFigure)
-                .where(PaperFigure.chat_id == uuid.UUID(str(chat_id)))
-                .order_by(PaperFigure.page.asc())
-            )
+    has_image_expr = PaperFigure.image_path.is_not(None) & (PaperFigure.image_path != "")
+    stmt = (
+        select(
+            PaperFigure.id,
+            PaperFigure.paper_id,
+            PaperFigure.page,
+            PaperFigure.caption,
+            PaperFigure.ocr_text,
+            PaperFigure.width,
+            PaperFigure.height,
+            has_image_expr.label("has_image"),
         )
-        .scalars()
-        .all()
+        .where(PaperFigure.chat_id == uuid.UUID(str(chat_id)))
+        .order_by(PaperFigure.page.asc())
     )
+    rows = (await db.execute(stmt)).all()
     grouped: dict[str, list[dict[str, Any]]] = {}
-    for r in rows:
-        grouped.setdefault(str(r.paper_id), []).append(
+    for fid, pid, page, caption, ocr_text, width, height, has_image in rows:
+        grouped.setdefault(str(pid), []).append(
             {
-                "id": str(r.id),
-                "page": r.page + 1,
-                "caption": r.caption,
-                "width": r.width,
-                "height": r.height,
-                "ocr_text": r.ocr_text,
-                "has_image": bool(r.image_path),
+                "id": str(fid),
+                "page": page + 1,
+                "caption": caption or "",
+                "ocr_text": ocr_text or "",
+                "width": width,
+                "height": height,
+                "has_image": bool(has_image),
             }
         )
     return grouped
@@ -186,17 +197,31 @@ async def get_paper_figure_by_id(
     return (await db.execute(stmt)).scalar_one_or_none()
 
 
+async def get_paper_figure_image_path(
+    db: AsyncSession, chat_id: str, paper_id: str, figure_id: str
+) -> str | None:
+    stmt = select(PaperFigure.image_path).where(
+        PaperFigure.id == uuid.UUID(str(figure_id)),
+        PaperFigure.paper_id == uuid.UUID(str(paper_id)),
+        PaperFigure.chat_id == uuid.UUID(str(chat_id)),
+    )
+    val = (await db.execute(stmt)).scalar_one_or_none()
+    return str(val) if val else None
+
+
 async def get_paper_tables(
-    db: AsyncSession, paper_id: str, chat_id: str | None = None
+    db: AsyncSession,
+    paper_id: str,
+    chat_id: str | None = None,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
     conds: list[Any] = [PaperTable.paper_id == uuid.UUID(str(paper_id))]
     if chat_id:
         conds.append(PaperTable.chat_id == uuid.UUID(str(chat_id)))
-    rows = (
-        (await db.execute(select(PaperTable).where(*conds).order_by(PaperTable.page.asc())))
-        .scalars()
-        .all()
-    )
+    stmt = select(PaperTable).where(*conds).order_by(PaperTable.page.asc(), PaperTable.id.asc())
+    rows = (await db.execute(_paginate(stmt, limit, offset))).scalars().all()
     return [
         {
             "id": str(r.id),
@@ -210,16 +235,18 @@ async def get_paper_tables(
 
 
 async def get_paper_figures(
-    db: AsyncSession, paper_id: str, chat_id: str | None = None
+    db: AsyncSession,
+    paper_id: str,
+    chat_id: str | None = None,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
     conds: list[Any] = [PaperFigure.paper_id == uuid.UUID(str(paper_id))]
     if chat_id:
         conds.append(PaperFigure.chat_id == uuid.UUID(str(chat_id)))
-    rows = (
-        (await db.execute(select(PaperFigure).where(*conds).order_by(PaperFigure.page.asc())))
-        .scalars()
-        .all()
-    )
+    stmt = select(PaperFigure).where(*conds).order_by(PaperFigure.page.asc(), PaperFigure.id.asc())
+    rows = (await db.execute(_paginate(stmt, limit, offset))).scalars().all()
     return [
         {
             "id": str(r.id),
@@ -235,12 +262,18 @@ async def get_paper_figures(
 
 
 async def get_paper_references(
-    db: AsyncSession, paper_id: str, chat_id: str | None = None
+    db: AsyncSession,
+    paper_id: str,
+    chat_id: str | None = None,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
     conds: list[Any] = [PaperReference.paper_id == uuid.UUID(str(paper_id))]
     if chat_id:
         conds.append(PaperReference.chat_id == uuid.UUID(str(chat_id)))
-    rows = (await db.execute(select(PaperReference).where(*conds))).scalars().all()
+    stmt = select(PaperReference).where(*conds).order_by(PaperReference.id.asc())
+    rows = (await db.execute(_paginate(stmt, limit, offset))).scalars().all()
     return [
         {
             "id": str(r.id),

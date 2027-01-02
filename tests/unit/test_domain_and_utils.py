@@ -178,11 +178,15 @@ def test_local_references_h23_and_linking():
     raw = (
         "[1] Vaswani, A. Attention Is All You Need. In Proceedings of NeurIPS, 2017. "
         "https://arxiv.org/abs/1706.03762\n"
-        "[2] Smith, J. Learning In The Wild For Vision. CVPR, 2021."
+        "[2] Smith, J. Learning In The Wild For Vision. CVPR, 2021.\n"
+        "[3] J. A. Smith. Multi Initial Title Test. NeurIPS, 2022."
     )
     refs = parse_references_raw(raw)
-    assert len(refs) >= 2
+    assert len(refs) == 3
+    assert refs[0]["authors"] == ["Vaswani, A"]
     assert "In The Wild" in refs[1]["title"] or "Learning In The Wild" in json.dumps(refs[1])
+    assert refs[2]["authors"] == ["J. A. Smith"]
+    assert refs[2]["title"] == "Multi Initial Title Test"
 
     sibling_meta = [
         {"id": "p-attn", "filename": "attention.pdf", "title": "Attention Is All You Need"}

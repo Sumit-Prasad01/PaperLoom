@@ -77,8 +77,8 @@ def configure_logging() -> None:
             )
             fh.setFormatter(formatter)
             root.addHandler(fh)
-        except OSError:
-            pass
+        except OSError as exc:
+            root.warning("File logging disabled (logs/paperloom.log): %s", exc)
 
 
 def get_logger(name: str) -> logging.Logger:

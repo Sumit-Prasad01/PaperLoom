@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import html
+import logging
+import math
 import re
 from collections.abc import Sequence
 from typing import Any, TypedDict
@@ -20,6 +22,18 @@ from frontend.graph_ui import (
 )
 from frontend.helpers import clean_paper_title
 from frontend.page_viewer import fetch_figure_png, render_view_page_button
+
+logger = logging.getLogger(__name__)
+
+
+def _format_faithfulness(val: Any) -> str:
+    """Format a faithfulness score as a percentage, or 'N/A' when missing or non-numeric."""
+    if val is None or isinstance(val, bool) or not isinstance(val, (int, float)):
+        return "N/A"
+    num = float(val)
+    if not math.isfinite(num):
+        return "N/A"
+    return f"{num:.0%}"
 
 
 class SentenceSupportItem(TypedDict, total=False):
@@ -150,7 +164,8 @@ def _render_knowledge_graph(papers: list[dict[str, Any]]) -> None:
     except ImportError:
         st.warning("Install `pyvis` to enable graph visualization.")
     except Exception as exc:  # noqa: BLE001
-        st.error(f"Graph render error: {exc}")
+        logger.exception("Graph render error: %s", exc)
+        st.error("Unable to render knowledge graph.")
 
 
 def _normalize_ranking(ranking: Any) -> str:
@@ -223,9 +238,7 @@ def _render_overview_tab(
                 clean_paper_title(str(p.get("filename") or "Paper"), default="Paper")
             )
             q_val = float(p.get("quality_score") or 0.0)
-            f_val = (
-                float(p["faithfulness_score"]) if p.get("faithfulness_score") is not None else 1.0
-            )
+            f_txt = _format_faithfulness(p.get("faithfulness_score"))
             p_gaps = p.get("research_gaps") or []
             top_gap_raw = ""
             if p_gaps:
@@ -240,7 +253,7 @@ def _render_overview_tab(
                     "border-radius:10px;background:rgba(99,102,241,0.06);margin-bottom:10px'>"
                     f"<div style='font-weight:600;font-size:0.86rem;margin-bottom:4px'>{cname}</div>"
                     f"<div style='font-size:0.76rem;color:#a5b4fc;margin-bottom:4px'>"
-                    f"Quality {q_val:.1f}/10 · Faithfulness {f_val:.0%} · {len(p_gaps)} gap(s)</div>"
+                    f"Quality {q_val:.1f}/10 · Faithfulness {f_txt} · {len(p_gaps)} gap(s)</div>"
                     f"<div style='font-size:0.74rem;color:#9ea0b8'>{top_gap_txt}</div>"
                     "</div>",
                     unsafe_allow_html=True,
@@ -256,9 +269,7 @@ def _render_overview_tab(
         dirs = paper.get("future_directions") or []
         quality = float(paper.get("quality_score") or 0.0)
         hall_score = float(paper.get("hallucination_score") or 0.0)
-        faith_score = float(
-            paper["faithfulness_score"] if paper.get("faithfulness_score") is not None else 1.0
-        )
+        faith_txt = _format_faithfulness(paper.get("faithfulness_score"))
         hall_sents = paper.get("hallucinated_sentences") or []
         sent_support = paper.get("summary_sentence_support") or []
         clean_name = clean_paper_title(fname, default="Paper")
@@ -287,7 +298,7 @@ def _render_overview_tab(
 
         c1, c2, c3 = st.columns(3)
         c1.metric("Quality Score", f"{quality:.1f} / 10")
-        c2.metric("Faithfulness", f"{faith_score:.0%}")
+        c2.metric("Faithfulness", faith_txt)
         c3.metric(
             "Hallucination",
             f"{hall_score:.0%}",

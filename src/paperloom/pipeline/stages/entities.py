@@ -24,7 +24,7 @@ async def extract_entities(
             f"INTRODUCTION: {pick_section(sections, ('introduction',), 1500)}",
             f"METHODOLOGY: {pick_section(sections, ('methodology', 'body'), 2500)}",
             f"RESULTS: {pick_section(sections, ('results', 'discussion'), 2500)}",
-            f"CONCLUSION: {pick_section(sections, ('conclusion',), 1200)}",
+            f"CONCLUSION: {pick_section(sections, ('conclusion', 'limitations', 'future_work'), 1200)}",
             f"RESULTS TABLES: {clean_text(sections.get('tables', ''), 2500) or 'none'}",
         ]
     )

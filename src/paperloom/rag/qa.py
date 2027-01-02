@@ -1,14 +1,4 @@
-"""PDF-only RAG QA system with true incremental Ollama streaming and honest confidence.
-
-Replaces `core/qa_system.py`:
-- Offline PDF-only (no web search).
-- Fixes `research_gaps` dict formatting crash (H-11).
-- Removes destructive CamelCase / dot / punctuation regexes (H-14).
-- Takes `raw_user_message` separately from history prompt (H-14).
-- Cache keyed by `(chat_id, chat_version, model, sha256(query))`; never caches abstentions.
-- True incremental NDJSON token streaming via `ollama_client.stream_chat()`.
-- Honest heuristic retrieval confidence (abstention opt-in via `QA_CONFIDENCE_ABSTAIN_ENABLED`).
-"""
+"""PDF-only RAG QA system with incremental Ollama streaming and honest confidence."""
 
 from __future__ import annotations
 
@@ -21,10 +11,12 @@ from src.paperloom.config.settings import settings
 from src.paperloom.constants import RAG_TIMEOUT
 from src.paperloom.infra.ollama_client import ollama_client
 from src.paperloom.infra.resources import Priority
+from src.paperloom.rag import retriever as _retriever
 from src.paperloom.rag.qa_context import (
     _BUDGET_ALLOCATIONS,
     _GRAPH_SECTION_MARKER,
     ABSTENTION_MESSAGE,
+    QA_ERROR_MESSAGE,
     _build_prompt,
     _cache_key,
     _clip_chunk_blocks,
@@ -81,6 +73,42 @@ async def _gather_context(
         return "", [], ""
 
 
+async def _gather_graphrag_context(
+    retrieval_query: str,
+    chat_id: str,
+    *,
+    paper_ids: list[str] | None = None,
+    query_type: str = "factual",
+    alias_map: dict[str, str] | None = None,
+) -> tuple[str, str, list[dict[str, Any]], str]:
+    """Fetch `(chunks_text, graph_context, sources, paper_context)` directly."""
+    try:
+        rag_task = asyncio.wait_for(
+            _retriever.retrieve_graphrag_parts(
+                retrieval_query,
+                chat_id,
+                paper_ids=paper_ids,
+                query_type=query_type,
+                alias_map=alias_map,
+            ),
+            timeout=RAG_TIMEOUT,
+        )
+        ctx_task = asyncio.wait_for(_get_paper_context(chat_id), timeout=5.0)
+        rag_res, paper_ctx = await asyncio.gather(rag_task, ctx_task, return_exceptions=True)
+        if isinstance(rag_res, BaseException):
+            logger.warning(f"[QA] retrieval error: {rag_res}")
+            chunks_text, graph_ctx, sources = "", "", []
+        else:
+            chunks_text, graph_ctx, sources = rag_res
+        if isinstance(paper_ctx, BaseException):
+            logger.warning(f"[QA] paper context error: {paper_ctx}")
+            paper_ctx = ""
+        return chunks_text or "", graph_ctx or "", list(sources or []), str(paper_ctx or "")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[QA] gather failed: {exc}")
+        return "", "", [], ""
+
+
 async def _fetch_optional_communities(query: str, chat_id: str, query_type: str) -> str:
     if query_type not in ("thematic", "comparative", "summary_or_gap"):
         return ""
@@ -110,7 +138,7 @@ async def run_qa_system(
 ) -> dict[str, Any]:
     """Answer a question strictly from the chat's uploaded PDFs with GraphRAG routing."""
     question = (raw_user_message or query or "").strip()
-    known_entities, _alias_map = await _get_chat_entities_for_routing(chat_id)
+    known_entities, alias_map = await _get_chat_entities_for_routing(chat_id)
     decision = route_query(question, known_entities=known_entities)
     model = (llm_id or settings.OLLAMA_MODEL).strip()
     version = await get_chat_version(chat_id)
@@ -121,17 +149,22 @@ async def run_qa_system(
         f"{decision.query_type}:{question}|{history_context}|{paper_ids or ''}",
     )
 
-    now = time.time()
+    now = time.monotonic()
     entry = _answer_cache.get(key)
     if entry and (now - entry[1]) < _CACHE_TTL:
         logger.info("[QA] cache hit")
         return {**entry[0], "cached": True}
 
-    (rag_result, sources, paper_context), comm_ctx = await asyncio.gather(
-        _gather_context(question, chat_id, paper_ids=paper_ids),
+    (chunks_text, graph_ctx, sources, paper_context), comm_ctx = await asyncio.gather(
+        _gather_graphrag_context(
+            question,
+            chat_id,
+            paper_ids=paper_ids,
+            query_type=decision.query_type,
+            alias_map=alias_map,
+        ),
         _fetch_optional_communities(question, chat_id, decision.query_type),
     )
-    chunks_text, graph_ctx = _split_rag_and_graph(rag_result)
     if not chunks_text and not paper_context and not graph_ctx and not comm_ctx:
         return {
             "answer": "No relevant information found in the uploaded PDFs.",
@@ -163,7 +196,15 @@ async def run_qa_system(
         answer = sanitize_citations(_format_answer(msg.content), len(sources))
     except Exception as exc:  # noqa: BLE001
         logger.error(f"[QA] Ollama chat failed: {exc}")
-        answer = buckets["chunks"] or buckets["analysis"] or "Failed to generate answer."
+        return {
+            "answer": QA_ERROR_MESSAGE,
+            "source": "error",
+            "confidence": 0.0,
+            "sources": sources,
+            "abstained": False,
+            "query_type": decision.query_type,
+            "generation_failed": True,
+        }
 
     confidence = _compute_confidence(
         question,
@@ -210,13 +251,19 @@ async def stream_qa_with_sources(
 ) -> AsyncIterator[str | dict[str, Any]]:
     """Yield incremental tokens from Ollama and finish with `{"type": "sources", ...}`."""
     question = (raw_user_message or query or "").strip()
-    decision = route_query(question)
+    known_entities, alias_map = await _get_chat_entities_for_routing(chat_id)
+    decision = route_query(question, known_entities=known_entities)
     model = (llm_id or settings.OLLAMA_MODEL).strip()
-    (rag_result, sources, paper_context), comm_ctx = await asyncio.gather(
-        _gather_context(question, chat_id, paper_ids=paper_ids),
+    (chunks_text, graph_ctx, sources, paper_context), comm_ctx = await asyncio.gather(
+        _gather_graphrag_context(
+            question,
+            chat_id,
+            paper_ids=paper_ids,
+            query_type=decision.query_type,
+            alias_map=alias_map,
+        ),
         _fetch_optional_communities(question, chat_id, decision.query_type),
     )
-    chunks_text, graph_ctx = _split_rag_and_graph(rag_result)
 
     if not chunks_text and not paper_context and not graph_ctx and not comm_ctx:
         yield "No relevant information found in the uploaded PDFs."
@@ -268,7 +315,8 @@ async def stream_qa_with_sources(
                 yield chunk.content
     except Exception as exc:  # noqa: BLE001
         logger.error(f"[QA] stream failed: {exc}")
-        yield buckets["chunks"] or buckets["analysis"] or "Failed to generate answer."
+        yield {"type": "error", "detail": QA_ERROR_MESSAGE, "query_type": decision.query_type}
+        return
 
     yield {
         "type": "sources",
@@ -311,6 +359,7 @@ def invalidate_qa_cache(chat_id: str | None = None) -> None:
 
 __all__ = [
     "ABSTENTION_MESSAGE",
+    "QA_ERROR_MESSAGE",
     "_BUDGET_ALLOCATIONS",
     "_CACHE_TTL",
     "_GRAPH_SECTION_MARKER",
@@ -325,6 +374,7 @@ __all__ = [
     "_format_answer",
     "_format_gap_item",
     "_gather_context",
+    "_gather_graphrag_context",
     "_get_chat_entities_for_routing",
     "_get_paper_context",
     "_norm_dedupe_line",

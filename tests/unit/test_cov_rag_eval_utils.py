@@ -497,14 +497,14 @@ class TestRetriever:
 
         # Cache TTL + LRU eviction + version mismatch + invalidation
         cache = retriever._BM25Cache(max_size=2, ttl_s=10.0)
-        monkeypatch.setattr(retriever.time, "time", lambda: 100.0)
+        monkeypatch.setattr(retriever.time, "monotonic", lambda: 100.0)
         cache.set("a", idx, 1)
         cache.set("b", idx, 1)
         assert cache.get("a", 1) is idx  # moves "a" to MRU
         cache.set("c", idx, 1)  # evicts "b"
         assert cache.get("b", 1) is None
         assert cache.get("a", 2) is None  # version mismatch pops "a"
-        monkeypatch.setattr(retriever.time, "time", lambda: 120.0)
+        monkeypatch.setattr(retriever.time, "monotonic", lambda: 120.0)
         assert cache.get("c", 1) is None  # TTL expired
         cache.set("d", idx, 1)
         cache.invalidate("d")
@@ -539,7 +539,9 @@ class TestRetriever:
         assert retriever._resolve_page_number({"page": "bad"}) == 1
         assert retriever._resolve_page_number({}) == 1
 
-    def test_build_bm25_pagination_and_graph_context(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_build_bm25_pagination_and_graph_context(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
         fake_client = MagicMock()
         fake_client.scroll.side_effect = [
             (
@@ -570,6 +572,19 @@ class TestRetriever:
         )
         idx = retriever._build_bm25("chat-1")
         assert len(idx.docs) == 2
+
+        from src.paperloom.rag.bm25_index import build_bm25_index
+
+        with caplog.at_level(logging.WARNING):
+            build_bm25_index(
+                "chat-cap",
+                lambda _cid, **_kw: [
+                    Document(page_content="alpha beta", metadata={"chunk_id": "1"}),
+                    Document(page_content="gamma delta", metadata={"chunk_id": "2"}),
+                ],
+                max_docs=2,
+            )
+        assert any("max_docs=2" in rec.message for rec in caplog.records)
 
         monkeypatch.setattr(retriever, "scroll_chunks", lambda _cid, **_kw: [])
         with pytest.raises(retriever.CustomException, match="No documents"):
@@ -627,7 +642,9 @@ class TestRetriever:
         monkeypatch.setattr(retriever, "get_chat_version", _fake_ver)
         monkeypatch.setattr(retriever, "_build_bm25", lambda _cid: retriever._BM25Index([d1, d2]))
         monkeypatch.setattr(retriever, "async_search_with_score", _fake_dense)
-        monkeypatch.setattr(retriever, "_get_graph_context", lambda _cid, _q: "A -USES-> B")
+        monkeypatch.setattr(
+            retriever, "_get_graph_context_and_boosts", lambda _cid, _q, **_kw: ("A -USES-> B", {})
+        )
         monkeypatch.setattr(
             retriever,
             "rerank_documents_with_scores",
@@ -666,7 +683,9 @@ class TestRetriever:
 
         monkeypatch.setattr(retriever, "_build_bm25", _no_bm25)
         monkeypatch.setattr(retriever, "async_search_with_score", _empty_dense)
-        monkeypatch.setattr(retriever, "_get_graph_context", lambda _cid, _q: "")
+        monkeypatch.setattr(
+            retriever, "_get_graph_context_and_boosts", lambda _cid, _q, **_kw: ("", {})
+        )
         assert await retriever.retrieve_context_with_sources("q", "c1") == ("", [])
 
         # _build_sources_and_context out-of-range doc_idx
@@ -804,10 +823,12 @@ class TestQA:
 
         seen_queries: list[str] = []
 
-        async def _fake_gather(q, _cid, paper_ids=None):
+        async def _fake_gather(q, _cid, *, paper_ids=None, query_type="factual", alias_map=None):
+            _ = (paper_ids, query_type, alias_map)
             seen_queries.append(q)
             return (
                 "### Retrieved Chunks\n[1] SparseSciBERT reaches 74.2 F1 on SciFact.",
+                "",
                 [{"index": 1, "paper_id": "p1", "filename": "a.pdf", "page": 1, "score": 0.9}],
                 "Paper: a.pdf",
             )
@@ -823,7 +844,7 @@ class TestQA:
             return SimpleNamespace(content=long_answer)
 
         monkeypatch.setattr(qa, "get_chat_version", _get_ver)
-        monkeypatch.setattr(qa, "_gather_context", _fake_gather)
+        monkeypatch.setattr(qa, "_gather_graphrag_context", _fake_gather)
         monkeypatch.setattr(qa.ollama_client, "chat", _fake_chat)
         monkeypatch.setattr(settings, "QA_CONFIDENCE_ABSTAIN_ENABLED", False)
 
@@ -868,30 +889,38 @@ class TestQA:
         monkeypatch.setattr(settings, "QA_CONFIDENCE_ABSTAIN_ENABLED", False)
         monkeypatch.setattr(qa, "_MAX_CACHE_SIZE", 2)
         qa.invalidate_qa_cache("c1")
-        monkeypatch.setattr(qa.time, "time", lambda: 100.0)
+        monkeypatch.setattr(qa.time, "monotonic", lambda: 100.0)
         await qa.run_qa_system("q1", "c1", llm_id="m")
-        monkeypatch.setattr(qa.time, "time", lambda: 105.0)
+        monkeypatch.setattr(qa.time, "monotonic", lambda: 105.0)
         await qa.run_qa_system("q2", "c1", llm_id="m")
-        monkeypatch.setattr(qa.time, "time", lambda: 106.0)
+        monkeypatch.setattr(qa.time, "monotonic", lambda: 106.0)
         await qa.run_qa_system("q3", "c1", llm_id="m")
         assert len(qa._answer_cache) == 2
-        monkeypatch.setattr(qa.time, "time", lambda: 900.0)
+        monkeypatch.setattr(qa.time, "monotonic", lambda: 900.0)
         await qa.run_qa_system("q4", "c1", llm_id="m")
         assert len(qa._answer_cache) == 1
 
-        # Ollama failure falls back to rag_result
+        # Ollama failure returns honest QA_ERROR_MESSAGE, skips abstention, and is never cached
         async def _boom_chat(*_a, **_kw):
             raise RuntimeError("ollama down")
 
+        monkeypatch.setattr(settings, "QA_CONFIDENCE_ABSTAIN_ENABLED", True)
+        monkeypatch.setattr(settings, "QA_ABSTENTION_THRESHOLD", 0.99)
         monkeypatch.setattr(qa.ollama_client, "chat", _boom_chat)
+        cache_before = len(qa._answer_cache)
         fb = await qa.run_qa_system("fail-q", "c1", llm_id="m")
-        assert "SparseSciBERT reaches 74.2 F1" in fb["answer"]
+        assert fb["generation_failed"] is True
+        assert fb["answer"] == qa.QA_ERROR_MESSAGE
+        assert fb["source"] == "error"
+        assert fb["confidence"] == 0.0
+        assert fb["abstained"] is False
+        assert len(qa._answer_cache) == cache_before
 
         # No context returns source="none"
         async def _empty_gather(*_a, **_kw):
-            return "", [], ""
+            return "", "", [], ""
 
-        monkeypatch.setattr(qa, "_gather_context", _empty_gather)
+        monkeypatch.setattr(qa, "_gather_graphrag_context", _empty_gather)
         none_res = await qa.run_qa_system("missing?", "c1")
         assert none_res["source"] == "none"
 
@@ -900,17 +929,17 @@ class TestQA:
 
     async def test_stream_qa_paths(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def _empty_gather(*_a, **_kw):
-            return "", [], ""
+            return "", "", [], ""
 
-        monkeypatch.setattr(qa, "_gather_context", _empty_gather)
+        monkeypatch.setattr(qa, "_gather_graphrag_context", _empty_gather)
         evs_empty = [ev async for ev in qa.stream_qa_with_sources("q", "c1")]
         assert "No relevant information" in evs_empty[0]
         assert evs_empty[-1]["type"] == "sources"
 
         async def _gather_ok(*_a, **_kw):
-            return "chunk text", [{"index": 1, "score": 0.2}], ""
+            return "chunk text", "", [{"index": 1, "score": 0.2}], ""
 
-        monkeypatch.setattr(qa, "_gather_context", _gather_ok)
+        monkeypatch.setattr(qa, "_gather_graphrag_context", _gather_ok)
         monkeypatch.setattr(settings, "QA_CONFIDENCE_ABSTAIN_ENABLED", True)
         monkeypatch.setattr(settings, "QA_ABSTENTION_THRESHOLD", 0.99)
         evs_abs = [ev async for ev in qa.stream_qa_with_sources("q", "c1")]
@@ -924,7 +953,9 @@ class TestQA:
 
         monkeypatch.setattr(qa.ollama_client, "stream_chat", _stream_fail)
         evs_err = [ev async for ev in qa.stream_qa_with_sources("q", "c1")]
-        assert evs_err[0] == "chunk text" and evs_err[-1]["type"] == "sources"
+        assert evs_err == [
+            {"type": "error", "detail": qa.QA_ERROR_MESSAGE, "query_type": "factual"}
+        ]
 
         async def _stream_ok(*_a, **_kw):
             yield SimpleNamespace(content="tok1 ")
@@ -1445,6 +1476,8 @@ class TestChunkingAndVerifier:
         assert verifier._sigmoid(100.0) == 1.0
         assert verifier._sigmoid(-100.0) < 1e-12
         assert verifier.split_sentences("") == []
+        assert verifier.split_sentences("Short. Ten chars!!") == ["Ten chars!!"]
+        assert verifier.split_sentences("Too tiny. 1234567890") == ["1234567890"]
 
         # No 15-sentence truncation
         many_sents = " ".join(
@@ -1472,6 +1505,28 @@ class TestChunkingAndVerifier:
         )
         assert "numeric_mismatch:88%" in fails
         assert "entity_missing:Model-V9" in fails
+        assert (
+            verifier.run_deterministic_checks(
+                "Model-V9 ran on GLUE.",
+                "Baseline ran on GLUE.",
+                known_entities=["Model-V9"],
+            )
+            == []
+        )
+
+        # Deterministic check re-runs against top-3 joined candidate chunks
+        monkeypatch.setattr(verifier, "score_pairs", lambda _p, **_kw: [3.0, 2.5, 2.0])
+        split_rows, split_ok = verifier.verify_claims(
+            ["Model-V9 achieved 88% on GLUE benchmark."],
+            [
+                "Model-V9 is introduced as a sparse architecture here.",
+                "Evaluation on GLUE benchmark reaches exactly 88% accuracy.",
+                "Unrelated discussion about optimization schedules and warmup.",
+            ],
+            threshold=0.5,
+            known_entities=["BERT"],
+        )
+        assert split_ok is True and split_rows[0]["is_supported"] is True
 
         # Numbers checked against FULL chunk text beyond char 220
         long_chunk = ("filler text " * 30) + "Final reported score is 81.3% on SciFact."
@@ -1520,7 +1575,10 @@ class TestChunkingAndVerifier:
         monkeypatch.setattr(verifier, "score_pairs", _boom)
         fb_triples = verifier.filter_triples(triples, ["enough text " * 5])
         assert all(
-            t["is_supported"] is True and t["faithfulness_score"] is None for t in fb_triples
+            t["is_supported"] is None
+            and t["faithfulness_score"] is None
+            and t["rejected_reason"] == "verifier_unavailable"
+            for t in fb_triples
         )
         fb_gaps = verifier.score_gaps([{"gap": "x"}], ["enough text " * 5])
         assert fb_gaps[0]["evidence_score"] is None

@@ -5,11 +5,11 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from neo4j.exceptions import ServiceUnavailable
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.deps import get_current_user, get_owned_chat
+from api.deps import enforce_rate_limit, get_current_user, get_owned_chat
 from api.schemas import (
     EvolutionPoint,
     GraphEvolutionResponse,
@@ -19,7 +19,7 @@ from api.schemas import (
     VelocityStats,
 )
 from src.paperloom.database.engine import get_db
-from src.paperloom.database.repos.papers import get_chat_analyses
+from src.paperloom.database.repos.papers import get_chat_paper_filenames
 from src.paperloom.database.repos.snapshots import get_chat_snapshots
 from src.paperloom.infra.executors import run_in_executor
 from src.paperloom.knowledge_graph.graph_evolution_tracker import GraphEvolutionTracker
@@ -32,8 +32,8 @@ router = APIRouter(prefix="/chats", tags=["graph"])
 
 
 async def _paper_name_map(db: AsyncSession, chat_id: str) -> dict[str, str]:
-    analyses = await get_chat_analyses(db, chat_id)
-    return {str(a.id): clean_paper_title(str(a.filename)) for a in analyses if a.filename}
+    raw = await get_chat_paper_filenames(db, chat_id)
+    return {pid: clean_paper_title(fname) for pid, fname in raw.items() if fname}
 
 
 def _fetch_graph_sync(
@@ -55,6 +55,7 @@ def _fetch_graph_sync(
 @router.get("/{chat_id}/graph", response_model=GraphResponse)
 async def get_graph(
     chat_id: uuid.UUID,
+    request: Request,
     paper_id: uuid.UUID | None = Query(default=None),
     min_confidence: float | None = Query(default=None, ge=0.0, le=1.0),
     limit: int = Query(default=300, ge=1, le=1000),
@@ -62,6 +63,8 @@ async def get_graph(
     user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    uid = str(user.get("sub") or "")
+    await enforce_rate_limit(request, "graph_read", limit=60, window_seconds=60, subject=uid)
     await get_owned_chat(db, chat_id, user)
     try:
         data = await run_in_executor(
@@ -84,9 +87,12 @@ async def get_graph(
 @router.get("/{chat_id}/graph/evolution", response_model=GraphEvolutionResponse)
 async def get_graph_evolution(
     chat_id: uuid.UUID,
+    request: Request,
     user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    uid = str(user.get("sub") or "")
+    await enforce_rate_limit(request, "graph_read", limit=60, window_seconds=60, subject=uid)
     await get_owned_chat(db, chat_id, user)
     cid = str(chat_id)
     snapshots = await get_chat_snapshots(db, cid)
@@ -103,10 +109,13 @@ async def get_graph_evolution(
 @router.get("/{chat_id}/graph/persistent-gaps", response_model=PersistentGapsResponse)
 async def get_persistent_gaps(
     chat_id: uuid.UUID,
+    request: Request,
     min_appearances: int = Query(default=2, ge=1, le=100),
     user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    uid = str(user.get("sub") or "")
+    await enforce_rate_limit(request, "graph_read", limit=60, window_seconds=60, subject=uid)
     await get_owned_chat(db, chat_id, user)
     cid = str(chat_id)
     snapshots = await get_chat_snapshots(db, cid)

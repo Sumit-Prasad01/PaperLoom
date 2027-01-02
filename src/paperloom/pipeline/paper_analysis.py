@@ -16,12 +16,17 @@ from src.paperloom.database.repos.papers import (
     save_paper_references,
     update_paper_analysis,
 )
-from src.paperloom.database.repos.triples import save_entity_aliases, save_triples
+from src.paperloom.database.repos.triples import (
+    get_chat_entity_aliases,
+    save_entity_aliases,
+    save_triples,
+)
 from src.paperloom.infra.executors import run_in_executor
 from src.paperloom.infra.resources import coordinator
 from src.paperloom.knowledge_graph.canonicalize import canonicalize_entities
 from src.paperloom.knowledge_graph.store import Neo4jService
 from src.paperloom.pipeline.stage_helpers import (
+    PAPER_STAGES,
     compute_fingerprint,
     fetch_paper_chunks_sync,
     noop_bool,
@@ -40,6 +45,7 @@ from src.paperloom.pipeline.stages import (
     extract_triples,
     summarize_paper,
 )
+from src.paperloom.pipeline.stages.common import paper_summary_text
 from src.paperloom.rag.vector_store import active_collection_name
 from src.paperloom.rag.verifier import filter_triples, score_gaps
 from src.paperloom.tools.local_references import link_local_papers
@@ -61,7 +67,6 @@ async def analyze_single_paper(
 ) -> dict[str, Any]:
     """Run extraction, summary, critic, triples, KG build, refs, and gap detection for one paper."""
     pid = str(paper_id)
-    pfp = compute_fingerprint([pid], model, scope="paper")
     failed_stages: list[str] = []
 
     async with AsyncSessionLocal() as db:
@@ -75,8 +80,14 @@ async def analyze_single_paper(
         )
         paper = await get_paper_analysis(db, pid, chat_id=chat_id)
         tables = await get_paper_tables(db, pid, chat_id=chat_id)
+        existing_aliases = await get_chat_entity_aliases(db, chat_id)
     if not paper:
         raise RuntimeError(f"PaperAnalysis {pid} not found.")
+    file_hash = getattr(paper, "file_hash", None)
+    paper_fps = {
+        s: compute_fingerprint([pid], model, scope="paper", stage_name=s, file_hash=file_hash)
+        for s in PAPER_STAGES
+    }
 
     sections, rich_chunks = await run_in_executor(fetch_paper_chunks_sync, chat_id, pid)
     if not rich_chunks:
@@ -91,14 +102,23 @@ async def analyze_single_paper(
         chat_id=chat_id,
         paper_id=pid,
         stage_name="entity_extraction",
-        fingerprint=pfp,
+        fingerprint=paper_fps["entity_extraction"],
         completed=completed,
         force=force,
         output_pointer=f"paper_analyses:{pid}:entities",
         fn=functools.partial(extract_entities, sections, model=model),
         on_skip=functools.partial(reload_field, pid, "entities", {}),
     )
-    entities, alias_records, alias_lookup = canonicalize_entities(entities or {})
+    seed_canonicals = {
+        str(k).strip().lower(): str(row.canonical_name).strip()
+        for row in existing_aliases
+        if getattr(row, "canonical_name", None)
+        for k in (getattr(row, "alias_name", ""), row.canonical_name)
+        if str(k).strip()
+    }
+    entities, alias_records, alias_lookup = canonicalize_entities(
+        entities or {}, seed_canonicals=seed_canonicals or None
+    )
     year = extract_paper_year(entities, sections.get("abstract", ""))
     async with AsyncSessionLocal() as db:
         await update_paper_analysis(db, pid, chat_id=chat_id, entities=entities, paper_year=year)
@@ -111,7 +131,7 @@ async def analyze_single_paper(
             chat_id=chat_id,
             paper_id=pid,
             stage_name="summarization",
-            fingerprint=pfp,
+            fingerprint=paper_fps["summarization"],
             completed=completed,
             force=force,
             output_pointer=f"paper_analyses:{pid}:summaries",
@@ -128,7 +148,7 @@ async def analyze_single_paper(
         chat_id=chat_id,
         paper_id=pid,
         stage_name="critic",
-        fingerprint=pfp,
+        fingerprint=paper_fps["critic"],
         completed=completed,
         force=force,
         output_pointer=f"paper_analyses:{pid}:refined_summary",
@@ -173,7 +193,7 @@ async def analyze_single_paper(
             chat_id=chat_id,
             paper_id=pid,
             stage_name="triple_extraction",
-            fingerprint=pfp,
+            fingerprint=paper_fps["triple_extraction"],
             completed=completed,
             force=force,
             output_pointer=f"knowledge_triples:{pid}",
@@ -198,23 +218,29 @@ async def analyze_single_paper(
             await save_triples(db, pid, chat_id, checked)
         return [t for t in checked if t.get("is_supported") is True]
 
-    supported_triples = (
-        await run_stage(
-            job_id=job_id,
-            chat_id=chat_id,
-            paper_id=pid,
-            stage_name="triple_filter",
-            fingerprint=pfp,
-            completed=completed,
-            force=force,
-            output_pointer=f"knowledge_triples:{pid}:supported",
-            fn=_filter_and_persist_triples,
-            on_skip=functools.partial(reload_triples, pid, supported_only=True),
-            non_fatal=True,
-            failed_stages=failed_stages,
+    if "triple_extraction" in failed_stages:
+        logger.warning(
+            f"[TRIPLES] skipping triple_filter for paper_id={pid} because triple_extraction failed"
         )
-        or []
-    )
+        supported_triples: list[dict[str, Any]] = []
+    else:
+        supported_triples = (
+            await run_stage(
+                job_id=job_id,
+                chat_id=chat_id,
+                paper_id=pid,
+                stage_name="triple_filter",
+                fingerprint=paper_fps["triple_filter"],
+                completed=completed,
+                force=force,
+                output_pointer=f"knowledge_triples:{pid}:supported",
+                fn=_filter_and_persist_triples,
+                on_skip=functools.partial(reload_triples, pid, supported_only=True),
+                non_fatal=True,
+                failed_stages=failed_stages,
+            )
+            or []
+        )
 
     async def _build_graph() -> bool:
         await Neo4jService().build_paper_graph(
@@ -232,7 +258,7 @@ async def analyze_single_paper(
         chat_id=chat_id,
         paper_id=pid,
         stage_name="knowledge_graph",
-        fingerprint=pfp,
+        fingerprint=paper_fps["knowledge_graph"],
         completed=completed,
         force=force,
         output_pointer=f"neo4j:{chat_id}:{pid}",
@@ -268,7 +294,7 @@ async def analyze_single_paper(
         chat_id=chat_id,
         paper_id=pid,
         stage_name="local_references",
-        fingerprint=pfp,
+        fingerprint=paper_fps["local_references"],
         completed=completed,
         force=force,
         output_pointer=f"paper_references:{pid}",
@@ -285,10 +311,10 @@ async def analyze_single_paper(
         sib_summaries = [
             {
                 "filename": clean_paper_title(str(r.filename)),
-                "summary": str(r.refined_summary or (r.summaries or {}).get("comprehensive") or ""),
+                "summary": paper_summary_text(r),
             }
             for r in chat_rows
-            if str(r.id) != pid and (r.refined_summary or (r.summaries or {}).get("comprehensive"))
+            if str(r.id) != pid and paper_summary_text(r)
         ]
         neo = await run_in_executor(Neo4jService)
         gap_res = await detect_paper_gaps(
@@ -332,7 +358,7 @@ async def analyze_single_paper(
         chat_id=chat_id,
         paper_id=pid,
         stage_name="gap_detection",
-        fingerprint=pfp,
+        fingerprint=paper_fps["gap_detection"],
         completed=completed,
         force=force,
         output_pointer=f"paper_analyses:{pid}:research_gaps",

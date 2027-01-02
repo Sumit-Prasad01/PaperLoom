@@ -225,19 +225,15 @@ def build_interactive_graph_html(
         is_active = not dim_mode or nid in highlight_set
         color = base_color if is_active else "#252535"
         font_color = "#f0f0f8" if is_active else "#555568"
-        safe_name = html.escape(name)
-        safe_type = html.escape(ntype)
-        safe_file = html.escape(fname) if fname else ""
-        safe_aliases = html.escape(aliases_csv) if aliases_csv else ""
         title = (
-            f"{safe_type}: {safe_name}"
-            + (f"\nFile: {safe_file}" if safe_file else "")
-            + (f"\nAliases: {safe_aliases}" if safe_aliases else "")
+            f"{ntype}: {name}"
+            + (f"\nFile: {fname}" if fname else "")
+            + (f"\nAliases: {aliases_csv}" if aliases_csv else "")
         )
         size = 24 if ntype == "Paper" else (22 if (dim_mode and nid in highlight_set) else 17)
         net.add_node(
             nid,
-            label=html.escape(name[:40]),
+            label=name[:40],
             color=color,
             size=size,
             title=title,
@@ -247,18 +243,21 @@ def build_interactive_graph_html(
     for src, dst, rel, conf, faith in edges_tuple:
         is_active = not dim_mode or (src in highlight_set and dst in highlight_set)
         color = RELATION_COLORS.get(rel, "#64748b") if is_active else "#1e1e2c"
-        safe_rel = html.escape(rel)
         faith_txt = f" · faith {faith:.2f}" if faith is not None else ""
         net.add_edge(
             src,
             dst,
-            label=safe_rel if is_active else "",
+            label=rel if is_active else "",
             color=color,
-            title=f"{safe_rel} (conf {conf:.2f}{faith_txt})",
+            title=f"{rel} (conf {conf:.2f}{faith_txt})",
             arrows="to",
         )
 
-    return net.generate_html()
+    html_out = net.generate_html()
+    return html_out.replace(
+        "popup.innerHTML = nodeData[0].title;",
+        "popup.textContent = nodeData[0].title;",
+    )
 
 
 def render_knowledge_graph_tab(

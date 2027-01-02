@@ -5,16 +5,26 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+import uuid
 from collections.abc import Callable, Coroutine
 from typing import Any, TypeVar
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.paperloom.config.settings import settings
 from src.paperloom.database.engine import AsyncSessionLocal
+from src.paperloom.database.models import JobStage
 from src.paperloom.database.repos.jobs import (
     finish_job_stage,
     is_job_cancelled,
     start_job_stage,
 )
-from src.paperloom.database.repos.papers import get_paper_analysis
+from src.paperloom.database.repos.papers import (
+    get_comparison,
+    get_literature_review,
+    get_paper_analysis,
+)
 from src.paperloom.database.repos.triples import get_paper_triples
 from src.paperloom.domain.prompts import PROMPT_VERSIONS
 from src.paperloom.rag.vector_store import scroll_chunks
@@ -29,14 +39,122 @@ class JobCancelledError(RuntimeError):
     """Raised cooperatively when cancel is requested between stages."""
 
 
-def compute_fingerprint(paper_ids: list[str], model: str, scope: str = "paper") -> str:
-    payload = {
-        "scope": scope,
-        "paper_ids": sorted(str(p) for p in paper_ids),
-        "model": model,
-        "prompts": PROMPT_VERSIONS,
-    }
+STAGE_PROMPT_KEYS: dict[str, tuple[str, ...]] = {
+    "entity_extraction": ("extraction",),
+    "summarization": ("summary",),
+    "critic": ("critic_eval", "critic_refine"),
+    "triple_extraction": ("triple_extraction",),
+    "triple_filter": (),
+    "knowledge_graph": (),
+    "local_references": (),
+    "gap_detection": ("gap_interpretation",),
+    "comparison": ("comparison",),
+    "cross_paper_gaps": ("cross_paper_gaps",),
+    "literature_review": ("lit_review_themes", "lit_review_generate"),
+    "community_summaries": ("community_summary",),
+}
+PAPER_STAGES: tuple[str, ...] = (
+    "entity_extraction",
+    "summarization",
+    "critic",
+    "triple_extraction",
+    "triple_filter",
+    "knowledge_graph",
+    "local_references",
+    "gap_detection",
+)
+CHAT_STAGES: tuple[str, ...] = (
+    "comparison",
+    "cross_paper_gaps",
+    "literature_review",
+    "community_summaries",
+)
+
+
+def _stage_settings_snapshot(stage_name: str, model: str) -> dict[str, Any]:
+    if stage_name == "critic":
+        return {
+            "model": (settings.CRITIC_MODEL or model).strip(),
+            "reranker_model": settings.RERANKER_MODEL_NAME,
+            "critic_max_attempts": int(settings.CRITIC_MAX_ATTEMPTS),
+            "verifier_summary_threshold": float(settings.VERIFIER_SUMMARY_THRESHOLD),
+        }
+    if stage_name == "triple_filter":
+        return {
+            "reranker_model": settings.RERANKER_MODEL_NAME,
+            "verifier_triple_threshold": float(settings.VERIFIER_TRIPLE_THRESHOLD),
+        }
+    if stage_name in ("gap_detection", "cross_paper_gaps"):
+        return {
+            "model": model,
+            "reranker_model": settings.RERANKER_MODEL_NAME,
+            "verifier_gap_threshold": float(settings.VERIFIER_GAP_THRESHOLD),
+            "gap_workspace_novelty_enabled": bool(settings.GAP_WORKSPACE_NOVELTY_ENABLED),
+            "embedding_model": settings.OLLAMA_EMBEDDING_MODEL,
+        }
+    if stage_name == "community_summaries":
+        return {
+            "model": model,
+            "embedding_model": settings.OLLAMA_EMBEDDING_MODEL,
+            "graphrag_max_communities": int(settings.GRAPHRAG_MAX_COMMUNITIES),
+        }
+    if stage_name in ("knowledge_graph", "local_references"):
+        return {}
+    return {"model": model}
+
+
+def compute_fingerprint(
+    paper_ids: list[str],
+    model: str,
+    scope: str = "paper",
+    *,
+    stage_name: str | None = None,
+    file_hash: str | None = None,
+    input_hashes: dict[str, str | None] | None = None,
+) -> str:
+    if stage_name is None:
+        payload: dict[str, Any] = {
+            "scope": scope,
+            "paper_ids": sorted(str(p) for p in paper_ids),
+            "model": model,
+            "prompts": PROMPT_VERSIONS,
+        }
+    else:
+        prompt_keys = STAGE_PROMPT_KEYS.get(stage_name, ())
+        payload = {
+            "scope": scope,
+            "stage": stage_name,
+            "paper_ids": sorted(str(p) for p in paper_ids),
+            "prompts": {k: PROMPT_VERSIONS[k] for k in prompt_keys if k in PROMPT_VERSIONS},
+            "config": _stage_settings_snapshot(stage_name, model),
+        }
+    if file_hash:
+        payload["file_hash"] = file_hash
+    if input_hashes:
+        payload["input_hashes"] = {str(k): v or "" for k, v in sorted(input_hashes.items())}
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:32]
+
+
+async def get_completed_stage_keys_for_fps(
+    db: AsyncSession,
+    chat_id: str,
+    expected_fps: dict[tuple[str | None, str], str],
+) -> set[tuple[str | None, str]]:
+    """Return `(paper_id, stage_name)` pairs that succeeded with matching expected fingerprints."""
+    if not expected_fps:
+        return set()
+    stmt = select(JobStage.paper_id, JobStage.stage_name, JobStage.fingerprint).where(
+        JobStage.chat_id == uuid.UUID(str(chat_id)),
+        JobStage.status == "succeeded",
+        JobStage.fingerprint.in_(set(expected_fps.values())),
+    )
+    rows = (await db.execute(stmt)).all()
+    matched: set[tuple[str | None, str]] = set()
+    for pid, stage, fp in rows:
+        key = (str(pid) if pid else None, str(stage))
+        if expected_fps.get(key) == fp:
+            matched.add(key)
+    return matched
 
 
 def fetch_paper_chunks_sync(
@@ -44,6 +162,11 @@ def fetch_paper_chunks_sync(
 ) -> tuple[dict[str, str], list[dict[str, Any]]]:
     """Paginate and sort ALL Qdrant chunks for one paper via public `scroll_chunks` (F-18)."""
     docs = scroll_chunks(chat_id, paper_id=paper_id, exclude_community=False, max_docs=5000)
+    if len(docs) >= 5000:
+        logger.warning(
+            f"[CHUNKS] hit 5000-chunk scroll cap for chat_id={chat_id} paper_id={paper_id}; "
+            "late chunks may be truncated."
+        )
     rich_chunks: list[dict[str, Any]] = []
     for idx, doc in enumerate(docs):
         text = str(doc.page_content or "").strip()
@@ -196,6 +319,31 @@ async def reload_gaps(pid: str) -> dict[str, Any]:
             "research_gaps": row.research_gaps or [],
             "future_directions": row.future_directions or [],
             "novelty_score": row.novelty_score,
+        }
+
+
+async def reload_comparison(chat_id: str) -> dict[str, Any]:
+    async with AsyncSessionLocal() as db:
+        row = await get_comparison(db, chat_id)
+        if not row:
+            return {}
+        return {
+            "comparison_table": row.comparison_table or {},
+            "ranking": list(row.ranking or []),
+            "evolution_trends": str(row.evolution_trends or ""),
+            "positioning": str(row.positioning or ""),
+        }
+
+
+async def reload_cross_paper_gaps(chat_id: str) -> dict[str, Any]:
+    async with AsyncSessionLocal() as db:
+        row = await get_literature_review(db, chat_id)
+        if not row:
+            return {}
+        return {
+            "cross_paper_gaps": list(row.cross_paper_gaps or []),
+            "overall_novelty_score": float(row.cross_paper_novelty or 0.0),
+            "field_level_insight": str(row.field_insight or ""),
         }
 
 

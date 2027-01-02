@@ -16,6 +16,10 @@ logger = get_logger(__name__)
 ABSTENTION_MESSAGE = (
     "I do not have enough grounded evidence in the uploaded PDFs to answer this reliably."
 )
+QA_ERROR_MESSAGE = (
+    "Unable to generate an answer right now because the local language model is unavailable. "
+    "Please try again."
+)
 
 _RE_MULTI_NL = re.compile(r"\n{3,}")
 _RE_CITATION = re.compile(r"\[(\d+)\]")

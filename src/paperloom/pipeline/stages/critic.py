@@ -11,7 +11,7 @@ from src.paperloom.domain.prompts import CRITIC_PATCH_PROMPT, PROMPT_VERSIONS, w
 from src.paperloom.domain.schemas import SummaryPatchOutput
 from src.paperloom.infra.ollama_client import OllamaClient, ollama_client
 from src.paperloom.infra.resources import Priority
-from src.paperloom.rag.verifier import verify_summary
+from src.paperloom.rag.verifier import split_sentences, verify_summary
 
 _WORD_TOK_RE = re.compile(r"[a-z0-9][a-z0-9.\-%]*")
 
@@ -110,15 +110,33 @@ def _retrieve_evidence_chunks(
     return out
 
 
+def _replace_anchored(text: str, old: str, new: str) -> tuple[str, bool]:
+    """Replace an exact full sentence first; fall back to unambiguous boundary match."""
+    sents = split_sentences(text)
+    if old in sents:
+        sent_pat = re.compile(r"(?:(?<=^)|(?<=\s))" + re.escape(old) + r"(?=\s|$)")
+        updated, count = sent_pat.subn(lambda _m: new, text, count=1)
+        if count == 1:
+            return updated, True
+    bound_pat = re.compile(r"(?<!\w)" + re.escape(old) + r"(?!\w)")
+    matches = list(bound_pat.finditer(text))
+    if len(matches) == 1:
+        m = matches[0]
+        return f"{text[: m.start()]}{new}{text[m.end() :]}", True
+    return text, False
+
+
 def _apply_surgical_patches(text: str, patch_out: SummaryPatchOutput) -> tuple[str, int]:
     updated = text
     applied = 0
     for patch in patch_out.patches:
         old = (patch.old or "").strip()
-        if not old or old not in updated:
+        if not old:
             continue
-        updated = updated.replace(old, (patch.new or "").strip(), 1)
-        applied += 1
+        candidate, did_replace = _replace_anchored(updated, old, (patch.new or "").strip())
+        if did_replace:
+            updated = candidate
+            applied += 1
     updated = re.sub(r"\s{2,}", " ", updated).strip()
     low_updated = updated.lower()
     for addition in patch_out.missing_additions[:2]:

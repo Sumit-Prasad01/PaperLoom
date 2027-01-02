@@ -6,10 +6,12 @@ import asyncio
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import UploadFile as StarletteUploadFile
+from starlette.formparsers import MultiPartException
 
 from api.deps import enforce_rate_limit, get_current_user, get_owned_chat
 from src.paperloom.database.engine import get_db
@@ -22,9 +24,12 @@ from src.paperloom.database.repos.jobs import (
     request_job_cancel,
 )
 from src.paperloom.database.repos.papers import (
-    get_chat_analyses,
-    get_paper_analysis,
+    get_chat_paper_ids,
+    get_paper_figures,
+    get_paper_filename,
     get_paper_references,
+    get_paper_tables,
+    paper_exists,
 )
 from src.paperloom.pipeline.job_runner import signal_job_cancel
 from src.paperloom.services.analysis_payload import build_analysis_payload
@@ -50,7 +55,6 @@ def _raise_http(exc: PaperServiceError) -> HTTPException:
 async def upload_pdf(
     chat_id: uuid.UUID,
     request: Request,
-    file: UploadFile = File(...),
     user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -58,11 +62,20 @@ async def upload_pdf(
     await enforce_rate_limit(request, "paper_upload", limit=15, window_seconds=60, subject=uid)
     await get_owned_chat(db, chat_id, user)
     try:
-        return await upload_paper_pdf(db, chat_id, uid, file)
+        form = await request.form(max_files=1, max_fields=1)
+    except MultiPartException as exc:
+        raise HTTPException(400, str(exc)) from exc
+    try:
+        upload = form.get("file")
+        if not isinstance(upload, StarletteUploadFile):
+            raise HTTPException(400, "Missing PDF file upload field 'file'.")
+        return await upload_paper_pdf(db, chat_id, uid, upload)
     except PaperServiceError as exc:
         if exc.content is not None:
             return JSONResponse(status_code=exc.status_code, content=exc.content)
         raise _raise_http(exc) from exc
+    finally:
+        await form.close()
 
 
 @router.get("/{chat_id}/status")
@@ -74,8 +87,7 @@ async def ingest_status(
     await get_owned_chat(db, chat_id, user)
     cid = str(chat_id)
     jobs = await list_chat_jobs(db, cid, job_type="ingest", limit=20)
-    analyses = await get_chat_analyses(db, cid)
-    paper_ids = [str(a.id) for a in analyses]
+    paper_ids = await get_chat_paper_ids(db, cid)
     latest = jobs[0] if jobs else None
 
     if any(j.status in ("queued", "running") for j in jobs):
@@ -112,8 +124,7 @@ async def trigger_analysis(
     if await get_active_job(db, cid, "ingest") is not None:
         raise HTTPException(400, "PDF still processing — please wait.")
 
-    analyses = await get_chat_analyses(db, cid)
-    paper_ids = [str(a.id) for a in analyses]
+    paper_ids = await get_chat_paper_ids(db, cid)
     if not paper_ids:
         raise HTTPException(400, "No papers found. Upload a PDF first.")
 
@@ -149,9 +160,12 @@ async def trigger_analysis(
 @router.post("/{chat_id}/analysis/cancel")
 async def cancel_analysis(
     chat_id: uuid.UUID,
+    request: Request,
     user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    uid = str(user.get("sub") or "")
+    await enforce_rate_limit(request, "paper_cancel", limit=20, window_seconds=60, subject=uid)
     await get_owned_chat(db, chat_id, user)
     active = await get_active_job(db, str(chat_id), "analyze")
     if not active:
@@ -189,11 +203,16 @@ async def analysis_status(
 @router.get("/{chat_id}/analysis")
 async def get_analysis(
     chat_id: uuid.UUID,
+    include_details: bool = Query(default=True),
+    limit: int | None = Query(default=None, ge=1, le=50),
+    offset: int = Query(default=0, ge=0),
     user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     await get_owned_chat(db, chat_id, user)
-    payload = await build_analysis_payload(db, str(chat_id))
+    payload = await build_analysis_payload(
+        db, str(chat_id), include_details=include_details, limit=limit, offset=offset
+    )
     if payload is None:
         raise HTTPException(404, "No analysis found. Run analysis first.")
     return payload
@@ -203,25 +222,82 @@ async def get_analysis(
 async def get_paper_refs(
     chat_id: uuid.UUID,
     paper_id: uuid.UUID,
+    limit: int | None = Query(default=None, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     await get_owned_chat(db, chat_id, user)
     cid, pid = str(chat_id), str(paper_id)
-    if not await get_paper_analysis(db, pid, chat_id=cid):
+    if not await paper_exists(db, pid, chat_id=cid):
         raise HTTPException(404, "Paper not found.")
-    refs = await get_paper_references(db, pid, chat_id=cid)
+    refs = await get_paper_references(db, pid, chat_id=cid, limit=limit, offset=offset)
     linked = sum(1 for r in refs if r.get("linked_paper_id"))
-    return {"paper_id": pid, "total": len(refs), "linked": linked, "references": refs}
+    return {
+        "paper_id": pid,
+        "total": len(refs),
+        "linked": linked,
+        "limit": limit,
+        "offset": offset,
+        "references": refs,
+    }
+
+
+@router.get("/{chat_id}/papers/{paper_id}/tables")
+async def get_paper_tables_route(
+    chat_id: uuid.UUID,
+    paper_id: uuid.UUID,
+    request: Request,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    uid = str(user.get("sub") or "")
+    await enforce_rate_limit(request, "paper_tables", limit=60, window_seconds=60, subject=uid)
+    await get_owned_chat(db, chat_id, user)
+    cid, pid = str(chat_id), str(paper_id)
+    if not await paper_exists(db, pid, chat_id=cid):
+        raise HTTPException(404, "Paper not found.")
+    tables = await get_paper_tables(db, pid, chat_id=cid, limit=limit, offset=offset)
+    return {"paper_id": pid, "limit": limit, "offset": offset, "tables": tables}
+
+
+@router.get("/{chat_id}/papers/{paper_id}/figures")
+async def get_paper_figures_route(
+    chat_id: uuid.UUID,
+    paper_id: uuid.UUID,
+    request: Request,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    uid = str(user.get("sub") or "")
+    await enforce_rate_limit(request, "paper_figures", limit=60, window_seconds=60, subject=uid)
+    await get_owned_chat(db, chat_id, user)
+    cid, pid = str(chat_id), str(paper_id)
+    if not await paper_exists(db, pid, chat_id=cid):
+        raise HTTPException(404, "Paper not found.")
+    figs = await get_paper_figures(db, pid, chat_id=cid, limit=limit, offset=offset)
+    public_figs = [
+        {k: f[k] for k in ("id", "page", "caption", "width", "height", "ocr_text")}
+        | {"has_image": bool(f.get("image_path"))}
+        for f in figs
+    ]
+    return {"paper_id": pid, "limit": limit, "offset": offset, "figures": public_figs}
 
 
 @router.delete("/{chat_id}/papers/{paper_id}")
 async def remove_paper(
     chat_id: uuid.UUID,
     paper_id: uuid.UUID,
+    request: Request,
     user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    uid = str(user.get("sub") or "")
+    await enforce_rate_limit(request, "paper_delete", limit=20, window_seconds=60, subject=uid)
     await get_owned_chat(db, chat_id, user)
     try:
         return await delete_paper_and_assets(db, str(chat_id), str(paper_id))
@@ -246,11 +322,11 @@ async def get_paper_page_image(
         raise HTTPException(400, "Page number must be >= 1.")
 
     cid, pid = str(chat_id), str(paper_id)
-    paper = await get_paper_analysis(db, pid, chat_id=cid)
-    if not paper:
+    filename = await get_paper_filename(db, pid, chat_id=cid)
+    if not filename:
         raise HTTPException(404, "Paper not found.")
 
-    pdf_path = await asyncio.to_thread(_resolve_paper_pdf_path, cid, str(paper.filename))
+    pdf_path = await asyncio.to_thread(_resolve_paper_pdf_path, cid, filename)
     if not pdf_path:
         raise HTTPException(404, "PDF file not found on disk.")
 
@@ -270,9 +346,12 @@ async def get_paper_figure_image(
     chat_id: uuid.UUID,
     paper_id: uuid.UUID,
     figure_id: uuid.UUID,
+    request: Request,
     user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    uid = str(user.get("sub") or "")
+    await enforce_rate_limit(request, "paper_figure", limit=60, window_seconds=60, subject=uid)
     await get_owned_chat(db, chat_id, user)
     try:
         raw_bytes, media_type = await read_paper_figure(

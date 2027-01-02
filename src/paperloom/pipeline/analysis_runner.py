@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import functools
 from typing import Any
 
 from src.paperloom.config.settings import settings
 from src.paperloom.database.engine import AsyncSessionLocal
-from src.paperloom.database.repos.jobs import get_completed_stage_keys
 from src.paperloom.database.repos.papers import (
     get_chat_analyses,
     get_paper_references,
@@ -19,10 +19,15 @@ from src.paperloom.knowledge_graph.graph_evolution_tracker import GraphEvolution
 from src.paperloom.knowledge_graph.store import Neo4jService
 from src.paperloom.pipeline.paper_analysis import analyze_single_paper
 from src.paperloom.pipeline.stage_helpers import (
+    CHAT_STAGES,
+    PAPER_STAGES,
     JobCancelledError,
     compute_fingerprint,
+    get_completed_stage_keys_for_fps,
     noop_dict,
     noop_int,
+    reload_comparison,
+    reload_cross_paper_gaps,
     run_stage,
 )
 from src.paperloom.pipeline.stages import (
@@ -30,6 +35,7 @@ from src.paperloom.pipeline.stages import (
     detect_cross_paper_gaps,
     generate_literature_review,
 )
+from src.paperloom.pipeline.stages.common import paper_summary_text
 from src.paperloom.services.redis_service import bump_chat_version
 from src.paperloom.utils.logger import get_logger
 from src.paperloom.utils.observability import chat_id_var, paper_id_var
@@ -51,18 +57,6 @@ async def run_full_analysis(
 ) -> dict[str, Any]:
     model = (llm_id or settings.OLLAMA_MODEL or "qwen3.5:4b").strip()
     chat_tok = chat_id_var.set(str(chat_id))
-    cross_fp = compute_fingerprint(paper_ids, model, scope="chat")
-
-    completed_by_paper: dict[str, set[tuple[str | None, str]]] = {}
-    completed_cross: set[tuple[str | None, str]] = set()
-    if resume and not force:
-        async with AsyncSessionLocal() as db:
-            for pid in paper_ids:
-                pfp = compute_fingerprint([pid], model, scope="paper")
-                completed_by_paper[pid] = await get_completed_stage_keys(
-                    db, chat_id, fingerprint=pfp
-                )
-            completed_cross = await get_completed_stage_keys(db, chat_id, fingerprint=cross_fp)
 
     per_paper_results: dict[str, dict[str, Any]] = {}
     succeeded_ids: list[str] = []
@@ -75,6 +69,39 @@ async def run_full_analysis(
             {"id": str(p.id), "filename": p.filename, "title": clean_paper_title(str(p.filename))}
             for p in all_chat_papers
         ]
+        file_hashes: dict[str, str | None] = {
+            str(p.id): getattr(p, "file_hash", None) for p in all_chat_papers
+        }
+        input_hashes = {str(pid): file_hashes.get(str(pid)) for pid in paper_ids}
+        cross_fps = {
+            s: compute_fingerprint(
+                paper_ids, model, scope="chat", stage_name=s, input_hashes=input_hashes
+            )
+            for s in CHAT_STAGES
+        }
+        completed_by_paper: dict[str, set[tuple[str | None, str]]] = {}
+        completed_cross: set[tuple[str | None, str]] = set()
+        if resume and not force:
+            expected_fps: dict[tuple[str | None, str], str] = {
+                (str(pid), s): compute_fingerprint(
+                    [pid],
+                    model,
+                    scope="paper",
+                    stage_name=s,
+                    file_hash=file_hashes.get(str(pid)),
+                )
+                for pid in paper_ids
+                for s in PAPER_STAGES
+            }
+            for s in CHAT_STAGES:
+                expected_fps[(None, s)] = cross_fps[s]
+            async with AsyncSessionLocal() as db:
+                matched = await get_completed_stage_keys_for_fps(db, chat_id, expected_fps)
+            for m_pid, m_stage in matched:
+                if m_pid is None:
+                    completed_cross.add((None, m_stage))
+                else:
+                    completed_by_paper.setdefault(m_pid, set()).add((m_pid, m_stage))
 
         for pid in paper_ids:
             ptok = paper_id_var.set(str(pid))
@@ -142,12 +169,12 @@ async def run_full_analysis(
             chat_id=chat_id,
             paper_id=None,
             stage_name="comparison",
-            fingerprint=cross_fp,
+            fingerprint=cross_fps["comparison"],
             completed=completed_cross,
             force=force,
             output_pointer=f"paper_comparisons:{chat_id}",
             fn=lambda: compare_papers(analyses_sorted, model=model),
-            on_skip=noop_dict,
+            on_skip=functools.partial(reload_comparison, chat_id),
             non_fatal=True,
         )
         if comp_out:
@@ -182,12 +209,10 @@ async def run_full_analysis(
                 chat_summaries = [
                     {
                         "filename": clean_paper_title(str(a.filename)),
-                        "summary": str(
-                            a.refined_summary or (a.summaries or {}).get("comprehensive") or ""
-                        ),
+                        "summary": paper_summary_text(a),
                     }
                     for a in analyses_sorted
-                    if (a.refined_summary or (a.summaries or {}).get("comprehensive"))
+                    if paper_summary_text(a)
                 ]
                 return await detect_cross_paper_gaps(
                     paper_dicts,
@@ -205,12 +230,12 @@ async def run_full_analysis(
                     chat_id=chat_id,
                     paper_id=None,
                     stage_name="cross_paper_gaps",
-                    fingerprint=cross_fp,
+                    fingerprint=cross_fps["cross_paper_gaps"],
                     completed=completed_cross,
                     force=force,
                     output_pointer=f"literature_reviews:{chat_id}:cross_gaps",
                     fn=_run_cross_gaps,
-                    on_skip=noop_dict,
+                    on_skip=functools.partial(reload_cross_paper_gaps, chat_id),
                     non_fatal=True,
                 )
                 or {}
@@ -221,7 +246,7 @@ async def run_full_analysis(
             chat_id=chat_id,
             paper_id=None,
             stage_name="literature_review",
-            fingerprint=cross_fp,
+            fingerprint=cross_fps["literature_review"],
             completed=completed_cross,
             force=force,
             output_pointer=f"literature_reviews:{chat_id}",
@@ -278,7 +303,7 @@ async def run_full_analysis(
                 chat_id=chat_id,
                 paper_id=None,
                 stage_name="community_summaries",
-                fingerprint=cross_fp,
+                fingerprint=cross_fps["community_summaries"],
                 completed=completed_cross,
                 force=force,
                 output_pointer=f"qdrant:{chat_id}:communities",

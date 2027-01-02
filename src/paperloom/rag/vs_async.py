@@ -31,6 +31,7 @@ from src.paperloom.rag.vs_cache import (
 )
 from src.paperloom.utils.custom_exception import CustomException
 from src.paperloom.utils.logger import get_logger
+from src.paperloom.utils.math_utils import normalize_embeddings
 
 logger = get_logger(__name__)
 
@@ -67,20 +68,10 @@ class OllamaEmbeddings(EmbeddingsProtocol):
                 f"Ollama /api/embed HTTP {resp.status_code} ({self.model_name}): {resp.text[:200]}"
             )
         raw_vecs = (resp.json() or {}).get("embeddings") or []
-        if len(raw_vecs) != len(texts):
-            raise CustomException(
-                f"Ollama /api/embed returned {len(raw_vecs)} vectors for {len(texts)} inputs"
-            )
-        out: list[list[float]] = []
-        for row in raw_vecs:
-            if len(row) < self.target_dim:
-                raise CustomException(
-                    f"Embedding dim {len(row)} < expected {self.target_dim} for {self.model_name}"
-                )
-            sliced = row[: self.target_dim]
-            norm = math.sqrt(sum(float(x) * float(x) for x in sliced)) or 1e-12
-            out.append([float(x) / norm for x in sliced])
-        return out
+        try:
+            return normalize_embeddings(raw_vecs, len(texts), self.target_dim, self.model_name)
+        except ValueError as exc:
+            raise CustomException(str(exc)) from exc
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         if not texts:

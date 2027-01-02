@@ -25,7 +25,7 @@ async def summarize_paper(
             f"Methodology: {pick_section(sections, ('methodology', 'body'), 3000)}",
             f"Results: {pick_section(sections, ('results', 'discussion'), 3000)}",
             f"Tables: {clean_text(sections.get('tables', ''), 1800)}",
-            f"Conclusion: {pick_section(sections, ('conclusion',), 1500)}",
+            f"Conclusion: {pick_section(sections, ('conclusion', 'limitations', 'future_work'), 1500)}",
             f"Models: {', '.join((entities.get('models') or [])[:10])}",
             f"Datasets: {', '.join((entities.get('datasets') or [])[:10])}",
             f"Metrics: {', '.join((entities.get('metrics') or [])[:10])}",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 
 from src.paperloom.config.settings import settings
@@ -63,13 +64,14 @@ def _extract_query_entities(query: str) -> list[str]:
     return list(dict.fromkeys(entities))[:10]
 
 
-def get_graph_context_impl(
+def get_graph_context_and_boosts_impl(
     chat_id: str,
     query: str,
     *,
     alias_map: dict[str, str] | None = None,
     extract_entities_fn: Callable[[str], list[str]] = _extract_query_entities,
-) -> str:
+) -> tuple[str, dict[str, float]]:
+    """Fetch GraphRAG PPR context and per-paper boosts `[0, 0.25]` in one Neo4j pass."""
     try:
         from src.paperloom.knowledge_graph.graphrag import (
             export_chat_triples_for_graphrag,
@@ -80,7 +82,7 @@ def get_graph_context_impl(
 
         entities = extract_entities_fn(query)
         if not entities:
-            return ""
+            return "", {}
         neo = Neo4jService()
         try:
             triples = export_chat_triples_for_graphrag(chat_id, neo4j=neo)
@@ -96,15 +98,39 @@ def get_graph_context_impl(
             )
             if ranked:
                 context = format_triples_context(ranked)
+                boosts: dict[str, float] = {}
+                for tr in ranked:
+                    pid = str(tr.get("paper_id") or "").strip()
+                    if pid:
+                        boosts[pid] = max(
+                            boosts.get(pid, 0.0),
+                            min(0.25, float(tr.get("ppr_score") or 0.0) * 0.20),
+                        )
                 logger.info(f"[GRAPHRAG] got {len(ranked)} PPR triples from Neo4j")
-                return context
+                return context, boosts
         context = neo.get_subgraph_text(chat_id, entities)
         if context:
             logger.info(f"[GRAPHRAG] got {len(context.splitlines())} fallback triples from Neo4j")
-        return context
+        return context, {}
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"[GRAPHRAG] Neo4j context unavailable (degrading to chunks): {exc}")
-        return ""
+        return "", {}
+
+
+def get_graph_context_impl(
+    chat_id: str,
+    query: str,
+    *,
+    alias_map: dict[str, str] | None = None,
+    extract_entities_fn: Callable[[str], list[str]] = _extract_query_entities,
+) -> str:
+    context, _boosts = get_graph_context_and_boosts_impl(
+        chat_id,
+        query,
+        alias_map=alias_map,
+        extract_entities_fn=extract_entities_fn,
+    )
+    return context
 
 
 def get_ppr_paper_boosts_impl(
@@ -115,30 +141,35 @@ def get_ppr_paper_boosts_impl(
     extract_entities_fn: Callable[[str], list[str]] = _extract_query_entities,
 ) -> dict[str, float]:
     """Compute per-paper PPR boost scores `[0, 0.25]` aligning live retrieval with eval."""
-    try:
-        from src.paperloom.knowledge_graph.graphrag import (
-            export_chat_triples_for_graphrag,
-            personalized_pagerank_triples,
-        )
+    _context, boosts = get_graph_context_and_boosts_impl(
+        chat_id,
+        query,
+        alias_map=alias_map,
+        extract_entities_fn=extract_entities_fn,
+    )
+    return boosts
 
-        entities = extract_entities_fn(query)
-        if not entities:
-            return {}
-        triples = export_chat_triples_for_graphrag(chat_id)
-        ranked = personalized_pagerank_triples(
-            triples, entities, alias_map=alias_map, top_k=int(settings.GRAPHRAG_PPR_TOP_K)
+
+def apply_ppr_boosts(
+    ranked_items: list[tuple[int, str, float]],
+    fused: list[Document],
+    ppr_boosts: dict[str, float],
+) -> list[tuple[int, str, float]]:
+    """Fuse per-paper PPR boosts with sigmoid-normalized reranker logits."""
+    if not ranked_items or not ppr_boosts:
+        return ranked_items
+    scored: list[tuple[float, tuple[int, str, float]]] = []
+    for item in ranked_items:
+        doc_idx, _text, logit = item
+        pid = (
+            str((fused[doc_idx].metadata or {}).get("paper_id") or "")
+            if 0 <= doc_idx < len(fused)
+            else ""
         )
-        boosts: dict[str, float] = {}
-        for tr in ranked:
-            pid = str(tr.get("paper_id") or "").strip()
-            if pid:
-                boosts[pid] = max(
-                    boosts.get(pid, 0.0), min(0.05, float(tr.get("ppr_score") or 0.0) * 0.08)
-                )
-        return boosts
-    except Exception as exc:  # noqa: BLE001
-        logger.debug(f"[GRAPHRAG] PPR chunk boost unavailable: {exc}")
-        return {}
+        prob = 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, float(logit)))))
+        scored.append((prob + ppr_boosts.get(pid, 0.0), item))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [item for _score, item in scored]
 
 
 def balance_comparative_chunks(

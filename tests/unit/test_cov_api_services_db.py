@@ -21,6 +21,7 @@ import pymupdf
 import pytest
 from httpx import ASGITransport, AsyncClient
 from neo4j.exceptions import ServiceUnavailable
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from starlette.requests import Request
 
@@ -356,6 +357,9 @@ async def test_job_repository_lifecycle_and_recovery():
     latest_map = await job_repository.get_latest_jobs_for_chats(db_batch, [cid1, cid2], "ingest")
     assert latest_map[cid1] is j_new
     assert latest_map[cid2] is j_other
+    pg_sql = str(db_batch.executed[0].compile(dialect=postgresql.dialect()))
+    assert "DISTINCT ON (jobs.chat_id)" in pg_sql
+    assert "ORDER BY jobs.chat_id ASC, jobs.created_at DESC" in pg_sql
 
     # mark_job_running missing -> None, found -> updates attempts & started_at
     db_run_none = _FakeAsyncSession([_FakeResult(scalar=None)])
@@ -472,12 +476,24 @@ async def test_paper_repository_operations():
             _FakeResult(scalar=paper),
             _FakeResult(scalars=[paper]),
             _FakeResult(scalar=3),
+            _FakeResult(scalars=[uuid.UUID(pid)]),
+            _FakeResult(rows=[(uuid.UUID(pid), "stored.pdf"), (uuid.uuid4(), "")]),
+            _FakeResult(scalar="stored.pdf"),
+            _FakeResult(scalar=None),
+            _FakeResult(scalar=uuid.UUID(pid)),
+            _FakeResult(scalar=None),
         ]
     )
     assert await paper_repository.get_paper_analysis(db_reads, pid, chat_id=cid) is paper
     assert await paper_repository.get_paper_by_hash(db_reads, cid, "abc") is paper
     assert len(await paper_repository.get_chat_analyses(db_reads, cid)) == 1
     assert await paper_repository.count_chat_papers(db_reads, cid) == 3
+    assert await paper_repository.get_chat_paper_ids(db_reads, cid) == [pid]
+    assert await paper_repository.get_chat_paper_filenames(db_reads, cid) == {pid: "stored.pdf"}
+    assert await paper_repository.get_paper_filename(db_reads, pid, chat_id=cid) == "stored.pdf"
+    assert await paper_repository.get_paper_filename(db_reads, pid, chat_id=cid) is None
+    assert await paper_repository.paper_exists(db_reads, pid, chat_id=cid) is True
+    assert await paper_repository.paper_exists(db_reads, pid, chat_id=cid) is False
 
     # update_paper_analysis rejects disallowed field, permits allowed fields
     db_upd = _FakeAsyncSession()
@@ -580,29 +596,37 @@ async def test_paper_repository_operations():
     db_grp = _FakeAsyncSession(
         [
             _FakeResult(scalars=[tbl_row]),
-            _FakeResult(scalars=[fig_row]),
+            _FakeResult(rows=[(uuid.UUID(fid), uuid.UUID(pid), 1, "F1", "ocr", 10, 20, True)]),
             _FakeResult(scalars=[ref_row]),
             _FakeResult(scalar=fig_row),
+            _FakeResult(scalar="/x.png"),
             _FakeResult(scalars=[tbl_row]),
             _FakeResult(scalars=[fig_row]),
             _FakeResult(scalars=[ref_row]),
         ]
     )
     assert (await paper_repository.get_chat_tables_grouped(db_grp, cid))[pid][0]["page"] == 1
-    assert (await paper_repository.get_chat_figures_grouped(db_grp, cid))[pid][0][
-        "has_image"
-    ] is True
+    grouped_fig = (await paper_repository.get_chat_figures_grouped(db_grp, cid))[pid][0]
+    assert grouped_fig["has_image"] is True
+    assert grouped_fig["caption"] == "F1" and grouped_fig["ocr_text"] == "ocr"
+    assert "image_path" not in grouped_fig
     assert (await paper_repository.get_chat_references_grouped(db_grp, cid))[pid][0][
         "linked_paper_id"
     ] == linked_pid
     assert await paper_repository.get_paper_figure_by_id(db_grp, cid, pid, fid) is fig_row
-    assert (await paper_repository.get_paper_tables(db_grp, pid, chat_id=cid))[0]["page"] == 1
-    assert (await paper_repository.get_paper_figures(db_grp, pid, chat_id=cid))[0][
-        "image_path"
-    ] == "/x.png"
-    assert (await paper_repository.get_paper_references(db_grp, pid, chat_id=cid))[0][
-        "title"
-    ] == "T"
+    assert await paper_repository.get_paper_figure_image_path(db_grp, cid, pid, fid) == "/x.png"
+    assert (await paper_repository.get_paper_tables(db_grp, pid, chat_id=cid, limit=5, offset=2))[
+        0
+    ]["page"] == 1
+    assert (await paper_repository.get_paper_figures(db_grp, pid, chat_id=cid, limit=5, offset=2))[
+        0
+    ]["image_path"] == "/x.png"
+    assert (
+        await paper_repository.get_paper_references(db_grp, pid, chat_id=cid, limit=5, offset=2)
+    )[0]["title"] == "T"
+    for stmt in db_grp.executed[-3:]:
+        sql = str(stmt.compile(dialect=postgresql.dialect()))
+        assert "LIMIT" in sql and "OFFSET" in sql
 
     # comparison upsert (insert + update) and get
     existing_comp = SimpleNamespace(id=uuid.uuid4())
@@ -824,14 +848,26 @@ async def test_auth_service_full_edge_cases(monkeypatch):
     fake_r = _patch_redis(monkeypatch)
     monkeypatch.setattr(settings, "SECRET_KEY", _TEST_SECRET)
 
-    # _verify_password invalid salt returns False
+    # _verify_password invalid salt or >72 UTF-8 bytes returns False
     assert auth_service._verify_password("pw", "not-a-bcrypt-hash") is False
+    assert (
+        auth_service._verify_password("a" * 73, auth_service._hash_password("StrongPass99!"))
+        is False
+    )
+    assert (
+        auth_service._verify_password("é" * 37, auth_service._hash_password("StrongPass99!"))
+        is False
+    )
 
     # validate_password edge cases
     with pytest.raises(ValueError, match="at least"):
         auth_service.validate_password("short")
     with pytest.raises(ValueError, match="too common"):
         auth_service.validate_password("password1234")
+    with pytest.raises(ValueError, match="72 UTF-8 bytes"):
+        auth_service.validate_password("a" * 73)
+    with pytest.raises(ValueError, match="72 UTF-8 bytes"):
+        auth_service.validate_password("é" * 37)
     auth_service.validate_password("UniqueStrongPass!9")
 
     # decode_token edge cases
@@ -864,18 +900,18 @@ async def test_auth_service_full_edge_cases(monkeypatch):
     assert user.email == "alice@example.com" and user.username == "alice"
 
     db_dup_email = _FakeAsyncSession([_FakeResult(scalar=user)])
-    with pytest.raises(ValueError, match="Email already registered"):
+    with pytest.raises(ValueError, match=r"^Email or username already registered\.$"):
         await auth_service.register_user(db_dup_email, "alice@example.com", "bob", "StrongPass99!")
 
     db_dup_user = _FakeAsyncSession([_FakeResult(scalar=None), _FakeResult(scalar=user)])
-    with pytest.raises(ValueError, match="Username already taken"):
+    with pytest.raises(ValueError, match=r"^Email or username already registered\.$"):
         await auth_service.register_user(db_dup_user, "bob@example.com", "alice", "StrongPass99!")
 
     db_integrity = _FakeAsyncSession(
         [_FakeResult(scalar=None), _FakeResult(scalar=None)],
         commit_error=IntegrityError("dup", {}, Exception("unique")),
     )
-    with pytest.raises(ValueError, match="already registered"):
+    with pytest.raises(ValueError, match=r"^Email or username already registered\.$"):
         await auth_service.register_user(db_integrity, "c@example.com", "carol", "StrongPass99!")
     assert db_integrity.rollbacks == 1
 
@@ -1019,11 +1055,14 @@ async def test_chat_service_process_stream_history_and_delete(monkeypatch, tmp_p
     async def _qa_boom(**_kwargs):
         raise RuntimeError("qa down")
 
+    saved.clear()
     monkeypatch.setattr(chat_service, "run_qa_system", _qa_boom)
     err_res = await chat_service.process_chat(chat_uid, "hello", "qwen3.5:4b", _FakeAsyncSession())  # type: ignore[arg-type]
-    assert err_res["source"] == "error" and err_res["answer"] == "Something went wrong."
+    assert err_res["source"] == "error"
+    assert err_res["answer"] == "Unable to generate an answer right now."
+    assert [m["role"] for m in saved] == ["user"]
 
-    # stream_chat_events happy, empty response, and failure
+    # stream_chat_events happy, empty response, upstream error, and failure
     async def _stream_ok(**_kwargs):
         yield {"type": "sources", "sources": [{"page": 2}], "confidence": 0.7, "abstained": False}
         yield "Hello "
@@ -1064,12 +1103,32 @@ async def test_chat_service_process_stream_history_and_delete(monkeypatch, tmp_p
     assert empty_events[-1]["type"] == "sources"
     assert len(saved) == 1  # only user message persisted
 
+    async def _stream_upstream_err(**_kwargs):
+        yield "partial "
+        yield {"type": "error", "detail": "secret-ollama-detail"}
+
+    monkeypatch.setattr(chat_service, "stream_qa_with_sources", _stream_upstream_err)
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    saved.clear()
+    up_events = [
+        ev
+        async for ev in chat_service.stream_chat_events(
+            chat_uid,
+            "q",
+            "qwen3.5:4b",
+            _FakeAsyncSession(),  # type: ignore[arg-type]
+        )
+    ]
+    assert up_events == ["partial ", {"type": "error", "detail": "Stream error."}]
+    assert [m["role"] for m in saved] == ["user"]
+    monkeypatch.setattr(settings, "ENVIRONMENT", "development")
+
     async def _stream_boom(**_kwargs):
-        if False:
-            yield ""
+        yield "partial "
         raise RuntimeError("stream boom")
 
     monkeypatch.setattr(chat_service, "stream_qa_with_sources", _stream_boom)
+    saved.clear()
     boom_events = [
         ev
         async for ev in chat_service.stream_chat_events(
@@ -1079,8 +1138,8 @@ async def test_chat_service_process_stream_history_and_delete(monkeypatch, tmp_p
             _FakeAsyncSession(),  # type: ignore[arg-type]
         )
     ]
-    assert boom_events[0] == "Something went wrong."
-    assert boom_events[-1]["type"] == "sources"
+    assert boom_events == ["partial ", {"type": "error", "detail": "Stream error."}]
+    assert [m["role"] for m in saved] == ["user"]
 
     # load_chat_history
     monkeypatch.setattr(
@@ -1472,6 +1531,9 @@ async def test_auth_router_all_routes(monkeypatch):
         monkeypatch.setattr(auth_router, "revoke_session", lambda *_a, **_kw: _aval(True))
         r_del = await client.delete("/api/v1/auth/session/sid1")
         assert r_del.status_code == 200
+        too_long = "s" * 65
+        assert (await client.get(f"/api/v1/auth/session/{too_long}")).status_code == 422
+        assert (await client.delete(f"/api/v1/auth/session/{too_long}")).status_code == 422
 
 
 # ── api/chat_router.py ────────────────────────────────────────────────────────
@@ -1583,6 +1645,12 @@ async def test_graph_router_all_routes(monkeypatch):
 
     app.dependency_overrides[database.get_db] = _ov_db
     app.dependency_overrides[deps.get_current_user] = lambda: {"sub": uid, "username": "alice"}
+    rl_calls: list[tuple[str, int, int, str | None]] = []
+
+    async def _rec_rl(_req, scope, limit, window_seconds=60, subject=None):
+        rl_calls.append((scope, limit, window_seconds, subject))
+
+    monkeypatch.setattr(graph_router, "enforce_rate_limit", _rec_rl)
     monkeypatch.setattr(graph_router, "get_owned_chat", lambda *_a: _aval(SimpleNamespace(id=cid)))
 
     class _FakeNeo4j:
@@ -1621,8 +1689,8 @@ async def test_graph_router_all_routes(monkeypatch):
         monkeypatch.setattr(graph_router, "get_chat_snapshots", lambda *_a: _aval([]))
         monkeypatch.setattr(
             graph_router,
-            "get_chat_analyses",
-            lambda *_a: _aval([SimpleNamespace(id=pid, filename="uuid_My_Paper.pdf")]),
+            "get_chat_paper_filenames",
+            lambda *_a: _aval({str(pid): "uuid_My_Paper.pdf"}),
         )
         monkeypatch.setattr(
             graph_router.GraphEvolutionTracker,
@@ -1644,6 +1712,7 @@ async def test_graph_router_all_routes(monkeypatch):
         )
         r_gaps = await client.get(f"/api/v1/chats/{cid}/graph/persistent-gaps?min_appearances=2")
         assert r_gaps.status_code == 200 and r_gaps.json()["gaps"][0]["gap"] == "g1"
+        assert rl_calls == [("graph_read", 60, 60, uid)] * 5
 
 
 # ── api/paper_router.py ───────────────────────────────────────────────────────
@@ -1719,20 +1788,19 @@ async def test_paper_router_upload_and_storage_branches(monkeypatch, tmp_path):
         )
         assert r_ext.status_code == 400
 
-        # MAX_FILES_PER_CHAT -> 400
+        # MAX_FILES_PER_CHAT -> 400 (cleans up streamed temp file)
         monkeypatch.setattr(
-            paper_service,
-            "get_chat_analyses",
-            lambda *_a: _aval([SimpleNamespace(id=uuid.uuid4())] * MAX_FILES_PER_CHAT),
+            paper_service, "count_chat_papers", lambda *_a: _aval(MAX_FILES_PER_CHAT)
         )
         r_max = await client.post(
             f"/api/v1/chats/{cid}/upload",
             files={"file": ("a.pdf", b"%PDF-1.4", "application/pdf")},
         )
         assert r_max.status_code == 400
+        assert list((tmp_path / str(cid)).glob("*.pdf")) == []
 
         # Quota already exceeded -> 413
-        monkeypatch.setattr(paper_service, "get_chat_analyses", lambda *_a: _aval([]))
+        monkeypatch.setattr(paper_service, "count_chat_papers", lambda *_a: _aval(0))
         monkeypatch.setattr(
             paper_service,
             "_user_storage_bytes",
@@ -1839,7 +1907,7 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         # ingest_status: processing, failed, ready, unknown
-        monkeypatch.setattr(paper_router, "get_chat_analyses", lambda *_a: _aval([]))
+        monkeypatch.setattr(paper_router, "get_chat_paper_ids", lambda *_a: _aval([]))
         monkeypatch.setattr(
             paper_router,
             "list_chat_jobs",
@@ -1882,12 +1950,10 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
         assert (await client.post(f"/api/v1/chats/{cid}/analyze")).status_code == 400
 
         monkeypatch.setattr(paper_router, "get_active_job", lambda *_a: _aval(None))
-        monkeypatch.setattr(paper_router, "get_chat_analyses", lambda *_a: _aval([]))
+        monkeypatch.setattr(paper_router, "get_chat_paper_ids", lambda *_a: _aval([]))
         assert (await client.post(f"/api/v1/chats/{cid}/analyze")).status_code == 400
 
-        monkeypatch.setattr(
-            paper_router, "get_chat_analyses", lambda *_a: _aval([SimpleNamespace(id=pid)])
-        )
+        monkeypatch.setattr(paper_router, "get_chat_paper_ids", lambda *_a: _aval([str(pid)]))
         monkeypatch.setattr(
             paper_router,
             "get_active_job",
@@ -2039,23 +2105,63 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
         monkeypatch.setattr(analysis_payload, "get_chat_snapshots", lambda *_a: _aval([snap]))
         r_full = await client.get(f"/api/v1/chats/{cid}/analysis")
         assert r_full.status_code == 200
+        assert r_full.json()["total_papers"] == 1
         assert r_full.json()["papers"][0]["reference_stats"] == {"total": 2, "linked": 1}
         assert r_full.json()["evolution"]["curve"][0]["nodes"] == 5
 
-        # get_paper_refs 404 + happy
-        monkeypatch.setattr(paper_router, "get_paper_analysis", lambda *_a, **_kw: _aval(None))
-        assert (await client.get(f"/api/v1/chats/{cid}/papers/{pid}/references")).status_code == 404
-
-        monkeypatch.setattr(
-            paper_router, "get_paper_analysis", lambda *_a, **_kw: _aval(analysis_row)
+        r_slim = await client.get(
+            f"/api/v1/chats/{cid}/analysis?include_details=false&limit=1&offset=0"
         )
+        assert r_slim.status_code == 200
+        p0 = r_slim.json()["papers"][0]
+        assert r_slim.json()["total_papers"] == 1 and r_slim.json()["limit"] == 1
+        for omitted in ("tables", "figures", "references", "triples"):
+            assert omitted not in p0
+
+        # get_paper_refs 404 + happy + paginated tables/figures routes
+        monkeypatch.setattr(paper_router, "paper_exists", lambda *_a, **_kw: _aval(False))
+        assert (await client.get(f"/api/v1/chats/{cid}/papers/{pid}/references")).status_code == 404
+        assert (await client.get(f"/api/v1/chats/{cid}/papers/{pid}/tables")).status_code == 404
+        assert (await client.get(f"/api/v1/chats/{cid}/papers/{pid}/figures")).status_code == 404
+
+        monkeypatch.setattr(paper_router, "paper_exists", lambda *_a, **_kw: _aval(True))
         monkeypatch.setattr(
             paper_router,
             "get_paper_references",
             lambda *_a, **_kw: _aval([{"linked_paper_id": str(pid)}]),
         )
-        r_refs = await client.get(f"/api/v1/chats/{cid}/papers/{pid}/references")
+        r_refs = await client.get(f"/api/v1/chats/{cid}/papers/{pid}/references?limit=10&offset=0")
         assert r_refs.status_code == 200 and r_refs.json()["linked"] == 1
+        monkeypatch.setattr(
+            paper_router,
+            "get_paper_tables",
+            lambda *_a, **_kw: _aval(
+                [{"id": "t1", "page": 1, "caption": "T", "rows": [], "markdown": ""}]
+            ),
+        )
+        r_tbls = await client.get(f"/api/v1/chats/{cid}/papers/{pid}/tables?limit=5&offset=0")
+        assert r_tbls.status_code == 200 and r_tbls.json()["tables"][0]["id"] == "t1"
+        monkeypatch.setattr(
+            paper_router,
+            "get_paper_figures",
+            lambda *_a, **_kw: _aval(
+                [
+                    {
+                        "id": str(fid),
+                        "page": 2,
+                        "caption": "Fig 1",
+                        "image_path": "/secret/fig1.png",
+                        "width": 100,
+                        "height": 80,
+                        "ocr_text": "diagram",
+                    }
+                ]
+            ),
+        )
+        r_figs = await client.get(f"/api/v1/chats/{cid}/papers/{pid}/figures?limit=5&offset=0")
+        assert r_figs.status_code == 200
+        fig_item = r_figs.json()["figures"][0]
+        assert fig_item["has_image"] is True and "image_path" not in fig_item
 
         # remove_paper: 409 active job, 404 missing, 404 delete false, happy with Qdrant/Neo4j errs
         monkeypatch.setattr(
@@ -2064,11 +2170,11 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
         assert (await client.delete(f"/api/v1/chats/{cid}/papers/{pid}")).status_code == 409
 
         monkeypatch.setattr(paper_service, "get_active_job", lambda *_a: _aval(None))
-        monkeypatch.setattr(paper_service, "get_paper_analysis", lambda *_a, **_kw: _aval(None))
+        monkeypatch.setattr(paper_service, "get_paper_filename", lambda *_a, **_kw: _aval(None))
         assert (await client.delete(f"/api/v1/chats/{cid}/papers/{pid}")).status_code == 404
 
         monkeypatch.setattr(
-            paper_service, "get_paper_analysis", lambda *_a, **_kw: _aval(analysis_row)
+            paper_service, "get_paper_filename", lambda *_a, **_kw: _aval("abc_My_Paper.pdf")
         )
         monkeypatch.setattr(paper_service, "delete_paper_analysis", lambda *_a: _aval(False))
         assert (await client.delete(f"/api/v1/chats/{cid}/papers/{pid}")).status_code == 404
@@ -2084,10 +2190,10 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
 
         # page image endpoint: <1 -> 400, missing paper -> 404, missing pdf -> 404, oob -> 404, ok
         assert (await client.get(f"/api/v1/chats/{cid}/papers/{pid}/page/0.png")).status_code == 400
-        monkeypatch.setattr(paper_router, "get_paper_analysis", lambda *_a, **_kw: _aval(None))
+        monkeypatch.setattr(paper_router, "get_paper_filename", lambda *_a, **_kw: _aval(None))
         assert (await client.get(f"/api/v1/chats/{cid}/papers/{pid}/page/1.png")).status_code == 404
         monkeypatch.setattr(
-            paper_router, "get_paper_analysis", lambda *_a, **_kw: _aval(analysis_row)
+            paper_router, "get_paper_filename", lambda *_a, **_kw: _aval("abc_My_Paper.pdf")
         )
         monkeypatch.setattr(paper_router, "_resolve_paper_pdf_path", lambda *_a: None)
         assert (await client.get(f"/api/v1/chats/{cid}/papers/{pid}/page/1.png")).status_code == 404
@@ -2108,7 +2214,7 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
         assert r_png_miss.status_code == 200
 
         # figure image endpoint: missing row -> 404, traversal -> 404, happy -> 200
-        monkeypatch.setattr(paper_service, "get_paper_figure_by_id", lambda *_a: _aval(None))
+        monkeypatch.setattr(paper_service, "get_paper_figure_image_path", lambda *_a: _aval(None))
         assert (
             await client.get(f"/api/v1/chats/{cid}/papers/{pid}/figures/{fid}.png")
         ).status_code == 404
@@ -2117,8 +2223,8 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
         outside.write_bytes(b"secret")
         monkeypatch.setattr(
             paper_service,
-            "get_paper_figure_by_id",
-            lambda *_a: _aval(SimpleNamespace(image_path=str(outside))),
+            "get_paper_figure_image_path",
+            lambda *_a: _aval(str(outside)),
         )
         assert (
             await client.get(f"/api/v1/chats/{cid}/papers/{pid}/figures/{fid}.png")
@@ -2126,8 +2232,8 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
 
         monkeypatch.setattr(
             paper_service,
-            "get_paper_figure_by_id",
-            lambda *_a: _aval(SimpleNamespace(image_path=str(fig_file))),
+            "get_paper_figure_image_path",
+            lambda *_a: _aval(str(fig_file)),
         )
         r_fig = await client.get(f"/api/v1/chats/{cid}/papers/{pid}/figures/{fid}.png")
         assert r_fig.status_code == 200 and r_fig.content.startswith(b"\x89PNG")

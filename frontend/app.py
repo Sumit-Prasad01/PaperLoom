@@ -6,6 +6,7 @@ import html
 import json
 import logging
 import sys
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -22,9 +23,9 @@ from frontend.api_client import (  # noqa: E402
     auth_headers,
     fetch_analysis_cached,
     fetch_chats_cached,
-    get_http_session,
+    fetch_models_cached,
     invalidate_data_caches,
-    refresh_access_token,
+    open_authed_stream,
 )
 from frontend.auth_ui import render_login_page  # noqa: E402
 from frontend.config import BACKEND_ORIGIN_URL, DEFAULT_LLM_OPTIONS  # noqa: E402
@@ -37,6 +38,27 @@ from frontend.styles import GLOBAL_CSS, THINKING_HTML  # noqa: E402
 logger = logging.getLogger(__name__)
 BACKEND = BACKEND_ORIGIN_URL
 LLM_OPTIONS = DEFAULT_LLM_OPTIONS
+_ALLOWED_SSE_EVENTS = frozenset({"message", "delta", "sources", "error"})
+
+
+def _resolve_llm_options() -> list[str]:
+    """Return backend-advertised Ollama models with default first, else static fallback."""
+    payload = fetch_models_cached(BACKEND)
+    if not isinstance(payload, dict):
+        return list(LLM_OPTIONS)
+    allowed = payload.get("allowed_models")
+    default_model = str(payload.get("default_model") or "").strip()
+    options: list[str] = []
+    if isinstance(allowed, list):
+        for item in allowed:
+            model_id = str(item or "").strip()
+            if model_id and model_id not in options:
+                options.append(model_id)
+    if default_model:
+        if default_model in options:
+            options.remove(default_model)
+        options.insert(0, default_model)
+    return options or list(LLM_OPTIONS)
 
 
 def _api(method: str, path: str, show_error: bool = True, **kw: Any):
@@ -82,7 +104,7 @@ def _sync_chat_status(cid: str, chat: dict[str, Any]) -> None:
         if status == "complete":
             chat["ready"] = chat["analyzed"] = True
             return
-        if status in ("queued", "running"):
+        if status == "running":
             chat["ready"] = True
             state.set_poll_analysis_chat_id(cid)
             return
@@ -297,8 +319,8 @@ def _analysis_status_fragment(cid: str) -> None:
 
     done_n = sum(1 for stg in stages if stg.get("status") in ("succeeded", "complete", "skipped"))
     total_n = max(len(stages), 1)
-    if status == "queued":
-        st.progress(0, text="🤖 Analysis queued — waiting for worker …")
+    if job_status == "queued":
+        st.progress(0, text="🤖 Analysis queued — waiting to start …")
         if st.button("🛑 Cancel Analysis", key=f"cancel_btn_{cid}"):
             _cancel_analysis(cid)
         return
@@ -375,13 +397,28 @@ def parse_sse_lines(lines: Any) -> Any:
         yield event_name, "\n".join(data_lines)
 
 
-def _read_sse_stream(resp: Any, placeholder: Any) -> tuple[str, list[dict[str, Any]]]:
+def _read_stream_error_detail(resp: Any, fallback: str) -> str:
+    try:
+        if callable(getattr(resp, "read", None)):
+            resp.read()
+        data = resp.json()
+        if isinstance(data, dict) and data.get("detail"):
+            return str(data["detail"])
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Unable to read stream error detail: %s", exc)
+    return fallback
+
+
+def _read_sse_stream(resp: Any, placeholder: Any) -> tuple[str, list[dict[str, Any]], str, bool]:
     full = ""
     sources: list[dict[str, Any]] = []
     final_answer = ""
+    query_type = ""
     for event_name, data in parse_sse_lines(resp.iter_lines()):
         if data == "[DONE]":
             break
+        if event_name not in _ALLOWED_SSE_EVENTS:
+            continue
         if event_name == "sources":
             try:
                 payload = json.loads(data)
@@ -390,15 +427,19 @@ def _read_sse_stream(resp: Any, placeholder: Any) -> tuple[str, list[dict[str, A
                     final_answer = str(payload.get("answer") or "")
                     qt = str(payload.get("query_type") or "")
                     if qt:
-                        st.session_state["_last_qtype"] = qt
+                        query_type = qt
             except json.JSONDecodeError as exc:
                 logger.warning("Malformed SSE sources event: %s", exc)
             continue
         if event_name == "error":
             try:
-                return f"[ERROR] {json.loads(data).get('detail', 'Stream error.')}", []
-            except json.JSONDecodeError:
-                return f"[ERROR] {data}", []
+                payload = json.loads(data)
+            except json.JSONDecodeError as exc:
+                logger.warning("Malformed SSE error event: %s", exc)
+                return "Stream error.", [], "", True
+            if isinstance(payload, dict):
+                return str(payload.get("detail") or "Stream error."), [], "", True
+            return "Stream error.", [], "", True
         try:
             payload = json.loads(data)
             delta = str(payload.get("delta") or "") if isinstance(payload, dict) else data
@@ -407,35 +448,40 @@ def _read_sse_stream(resp: Any, placeholder: Any) -> tuple[str, list[dict[str, A
         full += delta
         # Never render untrusted streamed tokens with unsafe_allow_html (fixes H-20)
         placeholder.markdown(full + "▌")
-    return final_answer or full, sources
+    return final_answer or full, sources, query_type, False
 
 
-def _stream_answer(cid: str, message: str, llm_id: str) -> tuple[str, list[dict[str, Any]]]:
+def _stream_answer(
+    cid: str, message: str, llm_id: str
+) -> tuple[str, list[dict[str, Any]], str, bool]:
     placeholder = st.empty()
     placeholder.markdown(THINKING_HTML, unsafe_allow_html=True)
     try:
-
-        def _open_stream():
-            return get_http_session().stream(
-                "POST",
-                f"{BACKEND}/chats/{cid}/stream",
-                headers=auth_headers(),
-                json={"message": message, "llm_id": llm_id},
-                timeout=120.0,
-            )
-
-        with _open_stream() as resp:
-            if resp.status_code == 401 and refresh_access_token(BACKEND):
-                with _open_stream() as retried:
-                    if retried.status_code != 200:
-                        raise RuntimeError(f"Stream HTTP {retried.status_code}")
-                    full, sources = _read_sse_stream(retried, placeholder)
-            elif resp.status_code == 200:
-                full, sources = _read_sse_stream(resp, placeholder)
-            else:
+        with open_authed_stream(
+            BACKEND,
+            f"/chats/{cid}/stream",
+            {"message": message, "llm_id": llm_id},
+            timeout=120.0,
+        ) as resp:
+            if resp.status_code in (401, 429):
+                default_msg = (
+                    "Session expired — please sign in again."
+                    if resp.status_code == 401
+                    else "Rate limit reached — please wait a moment and try again."
+                )
+                msg = _read_stream_error_detail(resp, default_msg)
+                placeholder.empty()
+                st.error(msg)
+                return msg, [], "", True
+            if resp.status_code != 200:
                 raise RuntimeError(f"Stream HTTP {resp.status_code}")
+            full, sources, query_type, is_error = _read_sse_stream(resp, placeholder)
+        if is_error:
+            placeholder.empty()
+            st.error(full)
+            return full, [], "", True
         placeholder.markdown(full)
-        return full, sources
+        return full, sources, query_type, False
     except Exception as exc:  # noqa: BLE001
         logger.warning("SSE stream failed, falling back to /message: %s", exc)
         r = _api("post", f"/chats/{cid}/message", json={"message": message, "llm_id": llm_id})
@@ -443,14 +489,26 @@ def _stream_answer(cid: str, message: str, llm_id: str) -> tuple[str, list[dict[
             data = r.json()
             answer = str(data.get("answer") or "Error.")
             sources = list(data.get("sources") or [])
+            query_type = str(data.get("query_type") or "")
+            placeholder.markdown(answer)
+            return answer, sources, query_type, False
+        if r is not None and r.status_code in (401, 429):
+            default_msg = (
+                "Session expired — please sign in again."
+                if r.status_code == 401
+                else "Rate limit reached — please wait a moment and try again."
+            )
+            msg = _read_stream_error_detail(r, default_msg)
         else:
-            answer = "Failed to get a response from the server."
-            sources = []
-        placeholder.markdown(answer)
-        return answer, sources
+            msg = "Failed to get a response from the server."
+        placeholder.empty()
+        st.error(msg)
+        return msg, [], "", True
 
 
-def _render_sources_expander(chat_id: str, sources: list[dict[str, Any]], msg_idx: int) -> None:
+def _render_sources_expander(
+    chat_id: str, sources: list[dict[str, Any]], msg_key: str | int
+) -> None:
     if not sources:
         return
     with st.expander(f"📚 Sources ({len(sources)})"):
@@ -473,7 +531,7 @@ def _render_sources_expander(chat_id: str, sources: list[dict[str, Any]], msg_id
                     paper_id,
                     int(page_num),
                     highlight=snippet,
-                    key=f"chat_{msg_idx}_{cite_num}_{s_idx}",
+                    key=f"chat_{chat_id}_{msg_key}_{cite_num}_{s_idx}",
                 )
 
 
@@ -488,7 +546,8 @@ def _render_page() -> None:
     if not state.get_chats_loaded():
         _load_chats()
 
-    action = render_sidebar(LLM_OPTIONS, _api, on_settings_change=_update_chat_settings)
+    llm_options = _resolve_llm_options()
+    action = render_sidebar(llm_options, _api, on_settings_change=_update_chat_settings)
     if action == "__new__":
         _new_chat()
     elif action and action.startswith("__select__"):
@@ -624,16 +683,20 @@ def _render_page() -> None:
             key=f"{state.SessionKeys.CHAT_SEARCH}_{cid}",
         )
 
-    visible_messages = filter_chat_messages(chat["messages"], history_query)
+    raw_messages = chat["messages"]
+    orig_indices = {id(m): idx for idx, m in enumerate(raw_messages)}
+    visible_messages = filter_chat_messages(raw_messages, history_query)
     if history_query.strip() and not visible_messages:
         st.caption(f"No messages matching `{history_query.strip()}`.")
 
-    for msg_idx, msg in enumerate(visible_messages):
+    for fallback_idx, msg in enumerate(visible_messages):
+        orig_idx = orig_indices.get(id(msg), fallback_idx)
+        msg_key = str(msg.get("id") or orig_idx)
         with st.chat_message(msg["role"]):
             st.markdown(str(msg.get("content") or ""))
             if msg["role"] == "assistant":
                 if msg.get("sources"):
-                    _render_sources_expander(cid, msg["sources"], msg_idx)
+                    _render_sources_expander(cid, msg["sources"], msg_key)
                 if msg.get("source"):
                     qtype = str(msg.get("query_type") or "")
                     route_txt = f" · 🧭 {qtype}" if qtype else ""
@@ -643,24 +706,27 @@ def _render_page() -> None:
 
     user_input = st.chat_input("Ask anything about your research paper …")
     if user_input:
-        chat["messages"].append({"role": "user", "content": user_input})
+        chat["messages"].append({"id": uuid.uuid4().hex, "role": "user", "content": user_input})
         with st.chat_message("user"):
             st.markdown(user_input)
 
         with st.chat_message("assistant"):
-            answer, sources = _stream_answer(cid, user_input, state.get_llm_id(LLM_OPTIONS[0]))
+            answer, sources, query_type, is_error = _stream_answer(
+                cid, user_input, state.get_llm_id(llm_options[0])
+            )
 
-        last_qt = str(st.session_state.pop("_last_qtype", "") or "")
-        chat["messages"].append(
-            {
-                "role": "assistant",
-                "content": answer,
-                "source": "stream",
-                "sources": sources,
-                "query_type": last_qt,
-            }
-        )
-        st.rerun()
+        if not is_error:
+            chat["messages"].append(
+                {
+                    "id": uuid.uuid4().hex,
+                    "role": "assistant",
+                    "content": answer,
+                    "source": "stream",
+                    "sources": sources,
+                    "query_type": query_type,
+                }
+            )
+            st.rerun()
 
 
 if __name__ == "__main__":

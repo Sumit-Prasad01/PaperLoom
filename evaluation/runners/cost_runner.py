@@ -18,9 +18,9 @@ from evaluation.metrics import (
 from src.paperloom.config.settings import settings
 from src.paperloom.domain.schemas import (
     ExtractedEntities,
-    GapInterpretationOutput,
+    GapInterpretationLLMOutput,
     KnowledgeTriple,
-    ResearchGapItem,
+    ResearchGapLLMItem,
     SummaryPatchOutput,
     TripleListOutput,
 )
@@ -77,10 +77,10 @@ async def run_cost_eval(
                         )
                     ]
                 ), {"attempts": 1, "repaired": False}
-            if schema is GapInterpretationOutput:
-                return GapInterpretationOutput(
+            if schema is GapInterpretationLLMOutput:
+                return GapInterpretationLLMOutput(
                     research_gaps=[
-                        ResearchGapItem(gap="Low-resource evaluation", novelty_score=7.5)
+                        ResearchGapLLMItem(gap="Low-resource evaluation", novelty_score=7.5)
                     ],
                     overall_novelty_score=7.5,
                 ), {"attempts": 1, "repaired": False}

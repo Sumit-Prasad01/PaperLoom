@@ -20,10 +20,10 @@ from src.paperloom.constants import BASE_DIR, MAX_FILES_PER_CHAT, MAX_MB, MAX_US
 from src.paperloom.database.models import Chat, PaperAnalysis
 from src.paperloom.database.repos.jobs import create_job, get_active_job
 from src.paperloom.database.repos.papers import (
+    count_chat_papers,
     delete_paper_analysis,
-    get_chat_analyses,
-    get_paper_analysis,
-    get_paper_figure_by_id,
+    get_paper_figure_image_path,
+    get_paper_filename,
 )
 from src.paperloom.database.repos.workspaces import get_chat, update_chat_title
 from src.paperloom.rag.retriever import invalidate_retriever_cache
@@ -189,14 +189,6 @@ async def upload_paper_pdf(
     orig_name = _sanitize_filename(file.filename or "document.pdf")
     if not orig_name.lower().endswith(".pdf"):
         raise PaperServiceError(400, "Only PDF files are accepted.")
-    await _acquire_user_upload_lock(db, user_id)
-    existing_analyses = await get_chat_analyses(db, cid)
-    if len(existing_analyses) >= MAX_FILES_PER_CHAT:
-        raise PaperServiceError(400, f"Maximum {MAX_FILES_PER_CHAT} PDFs per chat.")
-    used_bytes = await _user_storage_bytes(db, user_id)
-    remaining_quota = max(0, MAX_USER_STORAGE_MB * 1024 * 1024 - used_bytes)
-    if remaining_quota <= 0:
-        raise PaperServiceError(413, f"User storage quota ({MAX_USER_STORAGE_MB} MB) exceeded.")
     chat_dir = _anchored_path(BASE_DIR, cid)
     if not chat_dir:
         raise PaperServiceError(400, "Invalid chat storage path.")
@@ -217,21 +209,19 @@ async def upload_paper_pdf(
             total_bytes += len(chunk)
             if total_bytes > max_bytes:
                 raise PaperServiceError(413, f"File exceeds {MAX_MB} MB.")
-            if total_bytes > remaining_quota:
-                raise PaperServiceError(
-                    413, f"User storage quota ({MAX_USER_STORAGE_MB} MB) exceeded."
-                )
             hasher.update(chunk)
             await asyncio.to_thread(out_f.write, chunk)
         if not header_checked:
             raise PaperServiceError(400, "Invalid PDF file (empty upload).")
         file_hash = hasher.hexdigest()
-    except Exception:
+    except BaseException:
         await asyncio.to_thread(out_f.close)
         await asyncio.to_thread(_remove_file_sync, file_path)
         raise
     else:
         await asyncio.to_thread(out_f.close)
+
+    # Acquire per-user advisory lock only after streaming finishes so slow uploads never pin a txn.
     paper = PaperAnalysis(
         id=uuid.uuid4(),
         chat_id=chat_id,
@@ -240,14 +230,26 @@ async def upload_paper_pdf(
         file_size_bytes=total_bytes,
         analysis_status="pending",
     )
-    db.add(paper)
     try:
+        await _acquire_user_upload_lock(db, user_id)
+        paper_count = await count_chat_papers(db, cid)
+        if paper_count >= MAX_FILES_PER_CHAT:
+            raise PaperServiceError(400, f"Maximum {MAX_FILES_PER_CHAT} PDFs per chat.")
+        used_bytes = await _user_storage_bytes(db, user_id)
+        remaining_quota = max(0, MAX_USER_STORAGE_MB * 1024 * 1024 - used_bytes)
+        if total_bytes > remaining_quota:
+            raise PaperServiceError(413, f"User storage quota ({MAX_USER_STORAGE_MB} MB) exceeded.")
+        db.add(paper)
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
         await asyncio.to_thread(_remove_file_sync, file_path)
         dup_msg = "This PDF has already been uploaded to this chat."
         raise PaperServiceError(409, dup_msg, {"detail": dup_msg, "duplicate": True}) from exc
+    except BaseException:
+        await db.rollback()
+        await asyncio.to_thread(_remove_file_sync, file_path)
+        raise
     await db.refresh(paper)
     pid = str(paper.id)
     try:
@@ -271,7 +273,7 @@ async def upload_paper_pdf(
             logger.warning(f"[PAPER] rollback delete failed for paper_id={pid}: {cleanup_exc}")
         await asyncio.to_thread(_remove_file_sync, file_path)
         raise
-    if not existing_analyses:
+    if paper_count == 0:
         chat_row = await get_chat(db, cid)
         if chat_row and (chat_row.title or "").strip() in ("", "New Chat"):
             await update_chat_title(db, cid, clean_paper_title(orig_name)[:100])
@@ -290,11 +292,11 @@ async def delete_paper_and_assets(db: AsyncSession, chat_id: str, paper_id: str)
             409, "Cannot delete a paper while an ingest or analysis job is active."
         )
 
-    paper = await get_paper_analysis(db, paper_id, chat_id=chat_id)
-    if not paper:
+    filename = await get_paper_filename(db, paper_id, chat_id=chat_id)
+    if not filename:
         raise PaperServiceError(404, "Paper not found.")
 
-    pdf_path = await asyncio.to_thread(_resolve_paper_pdf_path, chat_id, str(paper.filename))
+    pdf_path = await asyncio.to_thread(_resolve_paper_pdf_path, chat_id, filename)
     figures_dir = _anchored_path(BASE_DIR, chat_id, "figures", paper_id)
 
     ok = await delete_paper_analysis(db, paper_id, chat_id)
@@ -331,15 +333,15 @@ async def delete_paper_and_assets(db: AsyncSession, chat_id: str, paper_id: str)
 async def read_paper_figure(
     db: AsyncSession, chat_id: str, paper_id: str, figure_id: str
 ) -> tuple[bytes, str]:
-    target = await get_paper_figure_by_id(db, chat_id, paper_id, figure_id)
-    if not target or not target.image_path:
+    image_path = await get_paper_figure_image_path(db, chat_id, paper_id, figure_id)
+    if not image_path:
         raise PaperServiceError(404, "Figure image not found.")
 
     def _read() -> tuple[bytes, str] | None:
         allowed_root = _anchored_path(BASE_DIR, chat_id, "figures", paper_id)
         if not allowed_root:
             return None
-        resolved = os.path.realpath(str(target.image_path))
+        resolved = os.path.realpath(image_path)
         try:
             in_root = os.path.commonpath([allowed_root, resolved]) == allowed_root
         except ValueError:

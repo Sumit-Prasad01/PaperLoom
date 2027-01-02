@@ -21,6 +21,14 @@ _VENUE_TAIL_RE = re.compile(
 )
 _LEADING_NUM_RE = re.compile(r"^\s*(?:\[\d+\]|\d+[.)])\s*")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_PAREN_YEAR_RE = re.compile(r"\(((?:19|20)\d{2})\)")
+_LAST_INITIAL_RE = re.compile(r"[A-Za-z'’\-]+,\s*[A-Z](?:\.|(?=[,;\s]|$))")
+_AUTHOR_SPLIT_LAST_INIT_RE = re.compile(
+    r"(?:;\s*|,\s*(?:and|&)\s*|\s+(?:and|&)\s+|(?<=\.)\s*,\s*|(?<=,\s[A-Z])\s*,\s*)"
+)
+_SENTENCE_SPLIT_NO_INITIAL_RE = re.compile(
+    r"(?:\.\s+(?=[A-Z][a-z]{2,}\s+[A-Za-z])|(?<![A-Z])\.\s+)"
+)
 
 
 def normalize_title(title: str) -> str:
@@ -30,6 +38,33 @@ def normalize_title(title: str) -> str:
 def clean_reference_title(raw_title: str) -> str:
     cleaned = _VENUE_TAIL_RE.sub("", (raw_title or "").strip())
     return cleaned.strip(' .;,"“”')
+
+
+def _extract_year(text: str) -> int | None:
+    paren_years = [int(y) for y in _PAREN_YEAR_RE.findall(text) if 1950 <= int(y) <= 2035]
+    if paren_years:
+        return paren_years[-1]
+    years = [int(y) for y in _YEAR_RE.findall(text) if 1950 <= int(y) <= 2035]
+    return years[-1] if years else None
+
+
+def _split_authors(prefix: str) -> list[str]:
+    text = (prefix or "").strip(" ,;")
+    if not text:
+        return []
+    if _LAST_INITIAL_RE.search(text):
+        parts = _AUTHOR_SPLIT_LAST_INIT_RE.split(text)
+    else:
+        parts = re.split(r",|\band\b|\s*&\s*", text.rstrip("."))
+    authors = [p.strip(" ,;") for p in parts]
+    return [a for a in authors if a and a.lower() not in {"and", "&"}][:8]
+
+
+def _token_jaccard(a: str, b: str) -> float:
+    ta, tb = set(a.split()), set(b.split())
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / len(ta | tb)
 
 
 def parse_references_raw(references_raw: str, max_refs: int = 80) -> list[dict[str, Any]]:
@@ -47,21 +82,20 @@ def parse_references_raw(references_raw: str, max_refs: int = 80) -> list[dict[s
         clean = _LEADING_NUM_RE.sub("", " ".join(block.split())).strip()
         doi_m = _DOI_RE.search(clean)
         arxiv_m = _ARXIV_RE.search(clean)
-        year_m = _YEAR_RE.search(clean)
-        year = int(year_m.group(1)) if year_m else None
+        year = _extract_year(clean)
 
         quoted = _QUOTED_TITLE_RE.search(clean)
         authors: list[str] = []
         if quoted:
             title = clean_reference_title(quoted.group(1))
-            prefix = clean[: quoted.start()].strip(" .,;:")
+            prefix = clean[: quoted.start()].strip(" ,;:")
             if prefix:
-                authors = [a.strip() for a in re.split(r",|\band\b", prefix) if a.strip()][:8]
+                authors = _split_authors(prefix)
         else:
-            # Heuristic: Authors. Title. Venue...
-            parts = [p.strip() for p in re.split(r"\.\s+", clean) if p.strip()]
+            # Heuristic: Authors. Title. Venue... (avoid splitting on single-letter initials)
+            parts = [p.strip() for p in _SENTENCE_SPLIT_NO_INITIAL_RE.split(clean) if p.strip()]
             if len(parts) >= 2:
-                authors = [a.strip() for a in re.split(r",|\band\b", parts[0]) if a.strip()][:8]
+                authors = _split_authors(parts[0])
                 title = clean_reference_title(parts[1])
             else:
                 title = clean_reference_title(clean[:200])
@@ -105,11 +139,15 @@ def link_local_papers(
         best_id: str | None = None
         best_score = 0.0
         for pid, cand_norm in candidates:
-            if ref_norm == cand_norm or ref_norm in cand_norm or cand_norm in ref_norm:
+            if ref_norm == cand_norm:
                 best_id, best_score = pid, 1.0
                 break
             ratio = SequenceMatcher(None, ref_norm, cand_norm).ratio()
-            if ratio > best_score:
+            if (
+                ratio >= threshold
+                and _token_jaccard(ref_norm, cand_norm) >= 0.65
+                and ratio > best_score
+            ):
                 best_id, best_score = pid, ratio
         if best_id and best_score >= threshold:
             ref["linked_paper_id"] = best_id

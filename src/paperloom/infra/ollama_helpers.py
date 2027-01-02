@@ -11,6 +11,7 @@ import httpx
 
 from src.paperloom.config.settings import settings
 from src.paperloom.utils.logger import get_logger
+from src.paperloom.utils.text_utils import decode_first_json
 
 logger = get_logger(__name__)
 
@@ -73,21 +74,7 @@ def _build_chat_payload(
 
 
 def _decode_first_json(raw: str) -> Any:
-    if not raw:
-        raise ValueError("Empty LLM response")
-    try:
-        return json.loads(raw)
-    except json.JSONDecodeError:
-        pass
-    decoder = json.JSONDecoder()
-    for idx, ch in enumerate(raw):
-        if ch in "{[":
-            try:
-                obj, _ = decoder.raw_decode(raw[idx:])
-                return obj
-            except json.JSONDecodeError:
-                continue
-    raise ValueError("No valid JSON object or array found in response")
+    return decode_first_json(raw, allow_array=True)
 
 
 def _is_high_value_figure(fig: Any) -> bool:
@@ -106,19 +93,30 @@ def _figure_priority(caption: str) -> int:
     return sum(1 for kw in _VLM_KEYWORDS if kw in low)
 
 
-async def check_health(base_url: str, timeout_s: float = 2.0) -> bool:
+async def check_health(
+    base_url: str,
+    timeout_s: float = 2.0,
+    client: httpx.AsyncClient | None = None,
+) -> bool:
     """Return True if Ollama responds HTTP 200 on `/api/tags`."""
     try:
         url = f"{base_url}/api/tags"
+        if client is not None:
+            resp = await client.get(url, timeout=timeout_s)
+            return resp.status_code == 200
         async with httpx.AsyncClient(timeout=timeout_s) as c:
-            resp = await c.get(url)
+            resp = await c.get(url, timeout=timeout_s)
             return resp.status_code == 200
     except Exception as exc:  # noqa: BLE001
         logger.debug(f"[OLLAMA] health check failed: {exc}")
         return False
 
 
-async def check_models(base_url: str, timeout_s: float = 2.0) -> dict[str, Any]:
+async def check_models(
+    base_url: str,
+    timeout_s: float = 2.0,
+    client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
     """Verify Ollama reachability and presence of configured LLM, VLM, and embedding models."""
     required = list(
         dict.fromkeys(
@@ -133,16 +131,19 @@ async def check_models(base_url: str, timeout_s: float = 2.0) -> dict[str, Any]:
     )
     try:
         url = f"{base_url}/api/tags"
-        async with httpx.AsyncClient(timeout=timeout_s) as c:
-            resp = await c.get(url)
-            if resp.status_code != 200:
-                return {
-                    "reachable": False,
-                    "available_models": [],
-                    "missing_models": required,
-                    "warning": f"Ollama returned HTTP {resp.status_code} on /api/tags.",
-                }
-            data = resp.json()
+        if client is not None:
+            resp = await client.get(url, timeout=timeout_s)
+        else:
+            async with httpx.AsyncClient(timeout=timeout_s) as c:
+                resp = await c.get(url, timeout=timeout_s)
+        if resp.status_code != 200:
+            return {
+                "reachable": False,
+                "available_models": [],
+                "missing_models": required,
+                "warning": f"Ollama returned HTTP {resp.status_code} on /api/tags.",
+            }
+        data = resp.json()
     except Exception as exc:  # noqa: BLE001
         logger.debug(f"[OLLAMA] model check failed: {exc}")
         return {

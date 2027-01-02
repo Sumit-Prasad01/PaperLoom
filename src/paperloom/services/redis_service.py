@@ -184,7 +184,16 @@ async def check_rate_limit(
     except Exception as exc:  # noqa: BLE001
         if settings.is_production and (
             scope.startswith("auth_")
-            or scope in {"paper_upload", "paper_analyze", "chat_message", "export", "bib_import"}
+            or scope
+            in {
+                "paper_upload",
+                "paper_analyze",
+                "paper_cancel",
+                "paper_delete",
+                "chat_message",
+                "export",
+                "bib_import",
+            }
         ):
             logger.error(f"[RATE LIMIT] Redis unavailable for {scope} (failing closed): {exc}")
             return False, min(30, max(1, int(window_seconds)))

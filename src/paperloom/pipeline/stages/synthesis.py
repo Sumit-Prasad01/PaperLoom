@@ -18,6 +18,7 @@ from src.paperloom.domain.schemas import (
 )
 from src.paperloom.infra.ollama_client import OllamaClient, ollama_client
 from src.paperloom.infra.resources import Priority
+from src.paperloom.pipeline.stages.common import paper_summary_text
 from src.paperloom.utils.exporters import normalize_review_text
 
 
@@ -38,7 +39,7 @@ async def compare_papers(
     parts: list[str] = []
     for i, a in enumerate(analyses, start=1):
         ents = a.entities or {}
-        summary = (a.refined_summary or (a.summaries or {}).get("comprehensive") or "")[:900]
+        summary = paper_summary_text(a)[:900]
         parts.append(
             f"Paper {i}: {a.filename} (year={a.paper_year or 'unknown'})\n"
             f"  Models: {', '.join((ents.get('models') or [])[:8])}\n"
@@ -87,7 +88,7 @@ async def generate_literature_review(
         gaps = [g["gap"] if isinstance(g, dict) else str(g) for g in (a.research_gaps or [])[:4]]
         paper_blocks.append(
             f"Paper {i} ({a.filename}, year={a.paper_year or 'unknown'}):\n"
-            f"  Summary: {(a.refined_summary or '')[:per_paper_budget]}\n"
+            f"  Summary: {paper_summary_text(a)[:per_paper_budget]}\n"
             f"  Methods: {', '.join((ents.get('methods') or [])[:6])}\n"
             f"  Datasets: {', '.join((ents.get('datasets') or [])[:6])}\n"
             f"  Gaps: {'; '.join(gaps)}"

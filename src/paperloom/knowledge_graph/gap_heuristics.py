@@ -31,10 +31,11 @@ _DOMAIN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
             re.I,
         ),
     ),
+    ("graph_kg", re.compile(r"\bSimplE\b")),
     (
         "graph_kg",
         re.compile(
-            r"\b(transe|transh|transr|transd|distmult|complex|rotate|conve|convkb|tucker|simple|"
+            r"\b(transe|transh|transr|transd|distmult|complex|rotate|conve|convkb|tucker|"
             r"quate|hake|boxe|boxte|lineare|r-?gcn|compgcn|gnn|gcn|gat|node2vec|deepwalk|mde|"
             r"fb15k(?:-?237)?|wn18(?:rr)?|yago\d*-?\d*|nell-?995|kinship|umls|dbp15k|dwy100k|"
             r"dbpedia|wikidata|freebase|wordnet|icews\d*-?\d*|gdelt|link\s+prediction|"

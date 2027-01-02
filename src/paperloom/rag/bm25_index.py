@@ -20,6 +20,7 @@ logger = get_logger(__name__)
 
 _BM25_TTL = 300.0
 _BM25_MAX_CHATS = 32
+_BM25_MAX_DOCS = 10000
 _TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
 
 
@@ -92,7 +93,7 @@ class _BM25Cache:
         self._lock = threading.Lock()
 
     def get(self, chat_id: str, version: int) -> _BM25Index | None:
-        now = time.time()
+        now = time.monotonic()
         with self._lock:
             entry = self._cache.get(chat_id)
             if not entry:
@@ -106,7 +107,7 @@ class _BM25Cache:
 
     def set(self, chat_id: str, index: _BM25Index, version: int) -> None:
         with self._lock:
-            self._cache[chat_id] = (index, version, time.time())
+            self._cache[chat_id] = (index, version, time.monotonic())
             self._cache.move_to_end(chat_id)
             while len(self._cache) > self._max_size:
                 self._cache.popitem(last=False)
@@ -120,10 +121,20 @@ class _BM25Cache:
             self._cache.clear()
 
 
-def build_bm25_index(chat_id: str, scroll_fn: Callable[..., list[Document]]) -> _BM25Index:
-    docs = scroll_fn(chat_id, exclude_community=True, max_docs=10000)
+def build_bm25_index(
+    chat_id: str,
+    scroll_fn: Callable[..., list[Document]],
+    *,
+    max_docs: int = _BM25_MAX_DOCS,
+) -> _BM25Index:
+    docs = scroll_fn(chat_id, exclude_community=True, max_docs=max_docs)
     if not docs:
         raise CustomException(f"No documents for chat_id={chat_id}")
+    if len(docs) >= max_docs:
+        logger.warning(
+            f"[BM25] index hit max_docs={max_docs} cap [chat_id={chat_id}]; "
+            "results may be truncated"
+        )
     logger.info(f"[BM25] {len(docs)} docs indexed [chat_id={chat_id}]")
     return _BM25Index(docs)
 

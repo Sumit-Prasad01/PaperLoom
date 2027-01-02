@@ -56,25 +56,36 @@ def strip_markdown_fences(raw: str) -> str:
     return _OUTER_FENCE_RE.sub("", (raw or "").strip()).strip()
 
 
-def parse_llm_json(raw: str) -> dict[str, Any]:
-    """Extract and parse the first valid JSON object from an LLM response using raw_decode."""
-    cleaned = strip_control_chars(strip_markdown_fences(raw))
-    if not cleaned:
+def decode_first_json(raw: str, *, allow_array: bool = True) -> Any:
+    """Decode the first valid JSON object (or array when `allow_array=True`) using raw_decode."""
+    if not raw:
         raise ValueError("Empty LLM response")
     try:
-        data = json.loads(cleaned)
-        if isinstance(data, dict):
+        data = json.loads(raw)
+        if allow_array or isinstance(data, dict):
             return data
     except json.JSONDecodeError:
         pass
 
     decoder = json.JSONDecoder()
-    for idx, ch in enumerate(cleaned):
-        if ch == "{":
+    open_chars = "{[" if allow_array else "{"
+    for idx, ch in enumerate(raw):
+        if ch in open_chars:
             try:
-                obj, _ = decoder.raw_decode(cleaned[idx:])
-                if isinstance(obj, dict):
+                obj, _ = decoder.raw_decode(raw[idx:])
+                if allow_array or isinstance(obj, dict):
                     return obj
             except json.JSONDecodeError:
                 continue
+    if allow_array:
+        raise ValueError("No valid JSON object or array found in response")
     raise ValueError("No JSON object found in response")
+
+
+def parse_llm_json(raw: str) -> dict[str, Any]:
+    """Extract and parse the first valid JSON object from an LLM response using raw_decode."""
+    cleaned = strip_control_chars(strip_markdown_fences(raw))
+    parsed = decode_first_json(cleaned, allow_array=False)
+    if not isinstance(parsed, dict):
+        raise ValueError("No JSON object found in response")
+    return parsed

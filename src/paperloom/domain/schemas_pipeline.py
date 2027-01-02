@@ -16,7 +16,9 @@ SECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("methodology", re.compile(r"\b(method(ology|s)?|approach|architecture|framework)\b", re.I)),
     ("results", re.compile(r"\b(results?|experiments?|evaluation|findings?)\b", re.I)),
     ("discussion", re.compile(r"\bdiscussion\b", re.I)),
-    ("conclusion", re.compile(r"\b(conclusions?|future\s+work|limitations?)\b", re.I)),
+    ("limitations", re.compile(r"\blimitations?\b", re.I)),
+    ("future_work", re.compile(r"\bfuture\s+work\b", re.I)),
+    ("conclusion", re.compile(r"\bconclusions?\b", re.I)),
     ("references", re.compile(r"\b(references|bibliography|works\s+cited)\b", re.I)),
 ]
 

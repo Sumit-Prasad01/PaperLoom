@@ -63,8 +63,11 @@ def _hash_password(password: str) -> str:
 
 
 def _verify_password(plain: str, hashed: str) -> bool:
+    encoded = plain.encode("utf-8")
+    if len(encoded) > 72:
+        return False
     try:
-        return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
+        return bcrypt.checkpw(encoded, hashed.encode("utf-8"))
     except ValueError:
         return False
 
@@ -82,6 +85,8 @@ def _get_dummy_hash() -> str:
 def validate_password(password: str) -> None:
     if not password or len(password) < MIN_PASSWORD_LEN:
         raise ValueError(f"Password must be at least {MIN_PASSWORD_LEN} characters long.")
+    if len(password.encode("utf-8")) > 72:
+        raise ValueError("Password must be at most 72 UTF-8 bytes long.")
     if password.strip().lower() in _COMMON_PASSWORDS:
         raise ValueError("Password is too common. Please choose a stronger password.")
 
@@ -139,11 +144,11 @@ async def register_user(db: AsyncSession, email: str, username: str, password: s
 
     existing = await db.execute(select(User).where(User.email == norm_email))
     if existing.scalar_one_or_none():
-        raise ValueError("Email already registered.")
+        raise ValueError("Email or username already registered.")
 
     existing_u = await db.execute(select(User).where(User.username == norm_user))
     if existing_u.scalar_one_or_none():
-        raise ValueError("Username already taken.")
+        raise ValueError("Email or username already registered.")
 
     hashed = await asyncio.to_thread(_hash_password, password)
     user = User(email=norm_email, username=norm_user, hashed_password=hashed)
