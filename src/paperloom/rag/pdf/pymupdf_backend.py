@@ -38,12 +38,15 @@ logger = get_logger(__name__)
 def extract_figures_from_pdf(
     pdf_path: str,
     min_dim: int = MIN_FIGURE_DIM,
+    *,
+    doc: Any | None = None,
 ) -> list[ParsedFigure]:
     """Extract embedded raster figures (>= min_dim px) and pair with nearest captions."""
     return _extract_figures_impl(
         pdf_path,
         min_dim=min_dim,
         caption_fn=_match_nearest_figure_caption,
+        doc=doc,
     )
 
 
@@ -268,7 +271,9 @@ class PyMuPDFParser:
 
                 pages.append(ParsedPage(page=page_idx, blocks=page_blocks, raw_text=page_raw))
 
-        figures = extract_figures_from_pdf(pdf_path) if settings.EXTRACT_FIGURES else []
+            figures = (
+                extract_figures_from_pdf(pdf_path, doc=doc) if settings.EXTRACT_FIGURES else []
+            )
         return ParsedDocument(
             pages=pages,
             tables=tables,

@@ -69,6 +69,7 @@ def _stage_badge(status: str) -> str:
     return {
         "succeeded": "✅",
         "complete": "✅",
+        "partial": "⚠️",
         "skipped": "⏭️",
         "running": "⏳",
         "failed": "❌",
@@ -84,7 +85,7 @@ def _apply_inline_statuses(cid: str, chat: dict[str, Any], item: dict[str, Any])
         chat["ready"] = True
     elif ing in ("queued", "running"):
         state.set_poll_ingest_chat_id(cid)
-    if ana == "succeeded":
+    if ana in ("succeeded", "partial"):
         chat["ready"] = True
         chat["analyzed"] = True
     elif ana in ("queued", "running"):
@@ -101,15 +102,14 @@ def _sync_chat_status(cid: str, chat: dict[str, Any]) -> None:
     if r2 and r2.status_code == 200:
         data = r2.json()
         status = data.get("status", "")
-        if status == "complete":
+        if status in ("complete", "partial"):
             chat["ready"] = chat["analyzed"] = True
+            if status == "partial" and data.get("error"):
+                chat["analysis_error"] = data["error"]
             return
         if status == "running":
             chat["ready"] = True
             state.set_poll_analysis_chat_id(cid)
-            return
-        if status == "cancelled":
-            chat["ready"] = True
             return
         if status == "failed":
             chat["ready"] = True
@@ -343,17 +343,25 @@ def _analysis_status_fragment(cid: str) -> None:
             _cancel_analysis(cid)
         return
 
-    if status == "complete":
+    if status in ("complete", "partial"):
         chat = state.get_chats().get(cid)
         if chat is not None:
             chat["analyzed"] = True
-            chat.pop("analysis_error", None)
+            if status == "partial" and data.get("error"):
+                chat["analysis_error"] = str(data["error"])
+            else:
+                chat.pop("analysis_error", None)
         state.set_poll_analysis_chat_id(None)
         invalidate_data_caches()
         data_payload = _fetch_analysis(cid, force_refresh=True)
         if data_payload:
             state.get_analysis_cache()[cid] = data_payload
-        st.success("✅ Analysis complete!")
+        if status == "partial":
+            st.warning(
+                f"⚠️ Analysis completed partially: {data.get('error') or 'some stages failed.'}"
+            )
+        else:
+            st.success("✅ Analysis complete!")
         st.rerun()
 
     # Stop polling on failed, cancelled, pending, or not_started (fixes M-19)

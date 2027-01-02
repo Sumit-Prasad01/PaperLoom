@@ -878,6 +878,12 @@ def test_api_client_cached_fetchers_and_invalidate(
     assert api_client.fetch_chats_cached("http://api", "u1", "tok1") is None
     assert api_client.fetch_analysis_cached("http://api", "u1", "tok1", "c1") is None
     assert api_client.fetch_models_cached("http://api") is None
+    # None must NOT be cached: next valid response returns immediately without .clear()
+    responses["models"] = _FakeResponse(200, {"allowed_models": ["m3"], "default_model": "m3"})
+    assert api_client.fetch_models_cached("http://api") == {
+        "allowed_models": ["m3"],
+        "default_model": "m3",
+    }
 
     api_client.fetch_models_cached.clear()
     responses["models"] = _FakeResponse(200, json_error=True)
@@ -1799,7 +1805,6 @@ def test_app_sse_parser_and_stream_consumer(
     assert fake_st.placeholders[-1].cleared is True
 
     # _stream_answer: HTTP 401 (refresh failed) and 429 do NOT fall back to /message
-    fallback_called = 0
     monkeypatch.setattr(
         fe_app,
         "_api",
@@ -1826,7 +1831,6 @@ def test_app_sse_parser_and_stream_consumer(
         )
         msg_s, srcs_s, qt_s, is_err_s = fe_app._stream_answer("c1", "hi", "qwen3.5:4b")
         assert (msg_s, srcs_s, qt_s, is_err_s) == (expected_msg, [], "", True)
-        assert fallback_called == 0
 
     # _stream_answer: non-200 (500) falls back to /message (200)
     def _stream_500(*_a: Any, **_k: Any):

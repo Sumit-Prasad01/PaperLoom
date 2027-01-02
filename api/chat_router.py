@@ -132,17 +132,18 @@ async def send_message(
     req: ChatMessageRequest,
     request: Request,
     user: dict[str, Any] = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
 ):
     await enforce_rate_limit(
         request, "chat_message", limit=20, window_seconds=60, subject=str(user.get("sub") or "")
     )
-    await get_owned_chat(db, chat_id, user)
+    cid = str(chat_id)
+    async with AsyncSessionLocal() as check_db:
+        await get_owned_chat(check_db, chat_id, user)
     return await process_chat(
-        chat_id=str(chat_id),
+        chat_id=cid,
         user_message=req.message,
         llm_id=req.llm_id,
-        db=db,
+        db=None,
     )
 
 

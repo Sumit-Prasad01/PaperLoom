@@ -190,6 +190,7 @@ async def check_rate_limit(
                 "paper_analyze",
                 "paper_cancel",
                 "paper_delete",
+                "paper_page",
                 "chat_message",
                 "export",
                 "bib_import",

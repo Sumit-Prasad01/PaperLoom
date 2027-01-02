@@ -1190,6 +1190,9 @@ async def test_analysis_runner_happy_path_two_papers_and_helpers(
     # Restore real year ordering across p1 (2024) and p2 (2021)
     years_iter = iter([2024, 2021])
     monkeypatch.setattr(paper_analysis, "extract_paper_year", lambda _e, _t: next(years_iter))
+    import src.paperloom.knowledge_graph.graphrag as graphrag_mod
+
+    monkeypatch.setattr(graphrag_mod, "export_chat_triples_for_graphrag", lambda _cid: [])
 
     res = await analysis_runner.run_full_analysis(
         "c1",
@@ -1528,6 +1531,13 @@ async def test_worker_ingest_paper_and_run_analysis_outcomes(
         lambda **_kw: _ret({"status": "completed", "succeeded": ["p1"], "errors": {}}),
     )
     assert (await worker.run_analysis("j-ana-ok"))["status"] == "succeeded"
+
+    monkeypatch.setattr(
+        worker,
+        "run_full_analysis",
+        lambda **_kw: _ret({"status": "partial", "succeeded": ["p1"], "errors": {"p2": "boom"}}),
+    )
+    assert (await worker.run_analysis("j-ana-partial"))["status"] == "partial"
 
     monkeypatch.setattr(
         worker,

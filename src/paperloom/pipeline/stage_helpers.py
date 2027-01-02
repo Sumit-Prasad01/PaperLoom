@@ -42,7 +42,7 @@ class JobCancelledError(RuntimeError):
 STAGE_PROMPT_KEYS: dict[str, tuple[str, ...]] = {
     "entity_extraction": ("extraction",),
     "summarization": ("summary",),
-    "critic": ("critic_eval", "critic_refine"),
+    "critic": ("critic_eval", "critic_refine", "critic_patch"),
     "triple_extraction": ("triple_extraction",),
     "triple_filter": (),
     "knowledge_graph": (),

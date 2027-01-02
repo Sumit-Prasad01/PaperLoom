@@ -14,6 +14,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.formparsers import MultiPartException
 
 from api.deps import enforce_rate_limit, get_current_user, get_owned_chat
+from src.paperloom.constants import MAX_MB
 from src.paperloom.database.engine import get_db
 from src.paperloom.database.repos.jobs import (
     create_job,
@@ -61,6 +62,14 @@ async def upload_pdf(
     uid = str(user.get("sub") or "")
     await enforce_rate_limit(request, "paper_upload", limit=15, window_seconds=60, subject=uid)
     await get_owned_chat(db, chat_id, user)
+    cl_header = request.headers.get("content-length")
+    if cl_header:
+        try:
+            content_length = int(cl_header)
+        except ValueError:
+            content_length = 0
+        if content_length > (MAX_MB + 2) * 1024 * 1024:
+            raise HTTPException(413, f"File exceeds {MAX_MB} MB.")
     try:
         form = await request.form(max_files=1, max_fields=1)
     except MultiPartException as exc:
@@ -282,7 +291,7 @@ async def get_paper_figures_route(
     figs = await get_paper_figures(db, pid, chat_id=cid, limit=limit, offset=offset)
     public_figs = [
         {k: f[k] for k in ("id", "page", "caption", "width", "height", "ocr_text")}
-        | {"has_image": bool(f.get("image_path"))}
+        | {"has_image": bool(f.get("has_image"))}
         for f in figs
     ]
     return {"paper_id": pid, "limit": limit, "offset": offset, "figures": public_figs}

@@ -789,30 +789,6 @@ class TestQA:
         )
         assert await qa._get_paper_context("c1") == ""
 
-        # _gather_context handles individual task exceptions & outer failure
-        async def _boom_retrieve(*_a, **_kw):
-            raise RuntimeError("rag boom")
-
-        async def _boom_ctx(_cid):
-            raise RuntimeError("ctx boom")
-
-        monkeypatch.setattr(qa, "retrieve_context_with_sources", _boom_retrieve)
-        monkeypatch.setattr(qa, "_get_paper_context", _boom_ctx)
-        assert await qa._gather_context("q", "c1") == ("", [], "")
-
-        with pytest.MonkeyPatch.context() as mp:
-
-            def _noop_wait(coro, **_kw):
-                coro.close()
-                return None
-
-            async def _outer_close(*_args, **_kw):
-                raise RuntimeError("gather boom")
-
-            mp.setattr(qa.asyncio, "wait_for", _noop_wait)
-            mp.setattr(qa.asyncio, "gather", _outer_close)
-            assert await qa._gather_context("q", "c1") == ("", [], "")
-
     async def test_run_qa_system_cache_abstention_camelcase_and_errors(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

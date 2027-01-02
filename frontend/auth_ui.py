@@ -5,7 +5,7 @@ from __future__ import annotations
 import streamlit as st
 
 from frontend import state
-from frontend.api_client import api_request
+from frontend.api_client import api_request, invalidate_data_caches
 
 
 def render_login_page(backend: str) -> None:
@@ -55,6 +55,7 @@ def render_login_page(backend: str) -> None:
                         user=str(user_info.get("username") or email.strip()),
                         user_id=str(user_info.get("id") or ""),
                     )
+                    invalidate_data_caches()
                     st.rerun()
                 elif r is not None:
                     try:

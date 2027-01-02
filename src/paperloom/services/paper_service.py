@@ -42,6 +42,7 @@ ANALYSIS_STATUS_MAP = {
     "queued": "running",
     "running": "running",
     "succeeded": "complete",
+    "partial": "partial",
     "failed": "failed",
     "cancelled": "failed",
 }
@@ -192,6 +193,11 @@ async def upload_paper_pdf(
     chat_dir = _anchored_path(BASE_DIR, cid)
     if not chat_dir:
         raise PaperServiceError(400, "Invalid chat storage path.")
+    # Cheap unlocked fast-fail before streaming to disk (re-checked atomically under lock below).
+    if await count_chat_papers(db, cid) >= MAX_FILES_PER_CHAT:
+        raise PaperServiceError(400, f"Maximum {MAX_FILES_PER_CHAT} PDFs per chat.")
+    if await _user_storage_bytes(db, user_id) >= MAX_USER_STORAGE_MB * 1024 * 1024:
+        raise PaperServiceError(413, f"User storage quota ({MAX_USER_STORAGE_MB} MB) exceeded.")
     await asyncio.to_thread(os.makedirs, chat_dir, exist_ok=True)
     safe_name = f"{uuid.uuid4().hex}_{orig_name}"
     file_path = os.path.join(chat_dir, safe_name)

@@ -51,13 +51,19 @@ async def process_chat(
     chat_id: str,
     user_message: str,
     llm_id: str,
-    db: AsyncSession,
+    db: AsyncSession | None = None,
 ) -> dict[str, Any]:
-    clean_msg = user_message.strip()[:MAX_Q_CHARS]
-    history = await _load_history_context(db, chat_id)
-    logger.info(f"[CHAT] chat_id={chat_id} query={clean_msg!r}")
+    from src.paperloom.database.engine import AsyncSessionLocal
 
-    await save_message(db, chat_id, "user", clean_msg)
+    clean_msg = user_message.strip()[:MAX_Q_CHARS]
+    if db is not None:
+        history = await _load_history_context(db, chat_id)
+        await save_message(db, chat_id, "user", clean_msg)
+    else:
+        async with AsyncSessionLocal() as pre_db:
+            history = await _load_history_context(pre_db, chat_id)
+            await save_message(pre_db, chat_id, "user", clean_msg)
+    logger.info(f"[CHAT] chat_id={chat_id} query={clean_msg!r}")
 
     try:
         result = await run_qa_system(
@@ -80,16 +86,29 @@ async def process_chat(
     answer = str(result.get("answer") or "")
     sources = list(result.get("sources") or [])
     qtype = str(result.get("query_type") or "") or None
-    await save_message(
-        db,
-        chat_id,
-        "assistant",
-        answer,
-        source=str(result.get("source") or ""),
-        confidence=float(result.get("confidence") or 0.0),
-        sources=sources,
-        query_type=qtype,
-    )
+    if db is not None:
+        await save_message(
+            db,
+            chat_id,
+            "assistant",
+            answer,
+            source=str(result.get("source") or ""),
+            confidence=float(result.get("confidence") or 0.0),
+            sources=sources,
+            query_type=qtype,
+        )
+    else:
+        async with AsyncSessionLocal() as post_db:
+            await save_message(
+                post_db,
+                chat_id,
+                "assistant",
+                answer,
+                source=str(result.get("source") or ""),
+                confidence=float(result.get("confidence") or 0.0),
+                sources=sources,
+                query_type=qtype,
+            )
     return result
 
 

@@ -9,6 +9,7 @@ PROMPT_VERSIONS: dict[str, str] = {
     "summary": "summary_v3",
     "critic_eval": "critic_eval_v4",
     "critic_refine": "critic_refine_v4",
+    "critic_patch": "critic_patch_v1",
     "triple_extraction": "triple_extraction_v4",
     "gap_interpretation": "gap_interpretation_v6",
     "cross_paper_gaps": "cross_paper_gaps_v6",

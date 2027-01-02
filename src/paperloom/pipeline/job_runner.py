@@ -197,7 +197,10 @@ async def run_analysis(
             if isinstance(errors, dict)
             else str(errors)
         )
-        final_status = "failed" if res.get("status") == "failed" else "succeeded"
+        raw_status = str(res.get("status") or "succeeded")
+        final_status = (
+            raw_status if raw_status in ("failed", "partial", "succeeded") else "succeeded"
+        )
         if err_text and settings.is_production:
             logger.error(f"[RUNNER] analysis errors job_id={job_id}: {err_text}")
         public_err = _public_job_error(err_text) if err_text else None

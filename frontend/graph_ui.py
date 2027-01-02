@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import logging
+import re
 from typing import Any
 
 import pandas as pd
@@ -36,7 +37,6 @@ RELATION_COLORS: dict[str, str] = {
     "OUTPERFORMS": "#ec4899",
     "PROPOSED_BY": "#f97316",
     "APPLIED_TO": "#06b6d4",
-    "COMPARED_WITH": "#ec4899",
     "BASED_ON": "#84cc16",
     "REPLACES": "#f43f5e",
     "CONTAINS_MODEL": "#94a3b8",
@@ -254,10 +254,14 @@ def build_interactive_graph_html(
         )
 
     html_out = net.generate_html()
-    return html_out.replace(
-        "popup.innerHTML = nodeData[0].title;",
+    patched = re.sub(
+        r"popup\.innerHTML\s*=\s*nodeData\[0\]\.title\s*;",
         "popup.textContent = nodeData[0].title;",
+        html_out,
     )
+    if re.search(r"popup\.innerHTML\s*=", patched):
+        raise RuntimeError("Unexpected PyVis popup.innerHTML sink in generated graph HTML.")
+    return patched
 
 
 def render_knowledge_graph_tab(

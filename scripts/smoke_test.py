@@ -29,7 +29,12 @@ def _poll_until(
     deadline = time.monotonic() + timeout_s
     last_payload: dict[str, Any] = {}
     while time.monotonic() < deadline:
-        resp = session.get(url, timeout=15)
+        try:
+            resp = session.get(url, timeout=15)
+        except requests.ConnectionError as exc:
+            print(f"[SMOKE WARN] {label}: transient GET error ({exc}); retrying ...")
+            time.sleep(interval_s)
+            continue
         if resp.status_code != 200:
             _fail(f"{label}: HTTP {resp.status_code} from {url}: {resp.text}")
         last_payload = resp.json()
@@ -142,7 +147,7 @@ def run_smoke(
             session,
             f"{base_url}/chats/{chat_id}/analysis-status",
             done_values={"complete"},
-            fail_values={"failed"},
+            fail_values={"failed", "partial"},
             timeout_s=timeout_s,
             interval_s=3.0,
             label="analysis",

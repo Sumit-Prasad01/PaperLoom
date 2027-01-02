@@ -601,7 +601,7 @@ async def test_paper_repository_operations():
             _FakeResult(scalar=fig_row),
             _FakeResult(scalar="/x.png"),
             _FakeResult(scalars=[tbl_row]),
-            _FakeResult(scalars=[fig_row]),
+            _FakeResult(rows=[(uuid.UUID(fid), 1, "F1", 10, 20, "ocr", True)]),
             _FakeResult(scalars=[ref_row]),
         ]
     )
@@ -618,9 +618,10 @@ async def test_paper_repository_operations():
     assert (await paper_repository.get_paper_tables(db_grp, pid, chat_id=cid, limit=5, offset=2))[
         0
     ]["page"] == 1
-    assert (await paper_repository.get_paper_figures(db_grp, pid, chat_id=cid, limit=5, offset=2))[
-        0
-    ]["image_path"] == "/x.png"
+    fig_item_repo = (
+        await paper_repository.get_paper_figures(db_grp, pid, chat_id=cid, limit=5, offset=2)
+    )[0]
+    assert fig_item_repo["has_image"] is True and "image_path" not in fig_item_repo
     assert (
         await paper_repository.get_paper_references(db_grp, pid, chat_id=cid, limit=5, offset=2)
     )[0]["title"] == "T"
@@ -1512,16 +1513,17 @@ async def test_auth_router_all_routes(monkeypatch):
         assert r_logout.status_code == 200
         assert called_logout == [("acc.tok", "ref.cookie")]
 
-        # session restore (expired + valid) and delete
+        # session restore (expired + valid) and delete (UUID path param enforced)
+        sid = str(uuid.uuid4())
         monkeypatch.setattr(auth_router, "load_session", lambda *_a, **_kw: _aval(None))
-        assert (await client.get("/api/v1/auth/session/sid1")).status_code == 401
+        assert (await client.get(f"/api/v1/auth/session/{sid}")).status_code == 401
 
         monkeypatch.setattr(
             auth_router,
             "load_session",
             lambda *_a, **_kw: _aval({"token": "t1", "user": {"id": "u1"}, "refresh_token": "r1"}),
         )
-        r_sess = await client.get("/api/v1/auth/session/sid1")
+        r_sess = await client.get(f"/api/v1/auth/session/{sid}")
         assert r_sess.status_code == 200 and r_sess.json()["refresh_token"] == "r1"
 
         app.dependency_overrides[deps.get_current_user] = lambda: {
@@ -1529,11 +1531,10 @@ async def test_auth_router_all_routes(monkeypatch):
             "username": "alice",
         }
         monkeypatch.setattr(auth_router, "revoke_session", lambda *_a, **_kw: _aval(True))
-        r_del = await client.delete("/api/v1/auth/session/sid1")
+        r_del = await client.delete(f"/api/v1/auth/session/{sid}")
         assert r_del.status_code == 200
-        too_long = "s" * 65
-        assert (await client.get(f"/api/v1/auth/session/{too_long}")).status_code == 422
-        assert (await client.delete(f"/api/v1/auth/session/{too_long}")).status_code == 422
+        assert (await client.get("/api/v1/auth/session/not-a-uuid")).status_code == 422
+        assert (await client.delete("/api/v1/auth/session/not-a-uuid")).status_code == 422
 
 
 # ── api/chat_router.py ────────────────────────────────────────────────────────
@@ -2150,10 +2151,10 @@ async def test_paper_router_jobs_analysis_refs_delete_and_images(monkeypatch, tm
                         "id": str(fid),
                         "page": 2,
                         "caption": "Fig 1",
-                        "image_path": "/secret/fig1.png",
                         "width": 100,
                         "height": 80,
                         "ocr_text": "diagram",
+                        "has_image": True,
                     }
                 ]
             ),

@@ -242,22 +242,35 @@ async def get_paper_figures(
     limit: int | None = None,
     offset: int = 0,
 ) -> list[dict[str, Any]]:
+    has_image_expr = PaperFigure.image_path.is_not(None) & (PaperFigure.image_path != "")
     conds: list[Any] = [PaperFigure.paper_id == uuid.UUID(str(paper_id))]
     if chat_id:
         conds.append(PaperFigure.chat_id == uuid.UUID(str(chat_id)))
-    stmt = select(PaperFigure).where(*conds).order_by(PaperFigure.page.asc(), PaperFigure.id.asc())
-    rows = (await db.execute(_paginate(stmt, limit, offset))).scalars().all()
+    stmt = (
+        select(
+            PaperFigure.id,
+            PaperFigure.page,
+            PaperFigure.caption,
+            PaperFigure.width,
+            PaperFigure.height,
+            PaperFigure.ocr_text,
+            has_image_expr.label("has_image"),
+        )
+        .where(*conds)
+        .order_by(PaperFigure.page.asc(), PaperFigure.id.asc())
+    )
+    rows = (await db.execute(_paginate(stmt, limit, offset))).all()
     return [
         {
-            "id": str(r.id),
-            "page": r.page + 1,
-            "caption": r.caption,
-            "image_path": r.image_path,
-            "width": r.width,
-            "height": r.height,
-            "ocr_text": r.ocr_text,
+            "id": str(fid),
+            "page": page + 1,
+            "caption": caption or "",
+            "width": width,
+            "height": height,
+            "ocr_text": ocr_text or "",
+            "has_image": bool(has_image),
         }
-        for r in rows
+        for fid, page, caption, width, height, ocr_text, has_image in rows
     ]
 
 
@@ -298,26 +311,23 @@ async def save_comparison(
     positioning: str,
 ) -> PaperComparison:
     cid = uuid.UUID(str(chat_id))
+    fields: dict[str, Any] = {
+        "comparison_table": comparison_table,
+        "ranking": list(ranking or []),
+        "evolution_trends": evolution_trends,
+        "positioning": positioning,
+    }
     existing = (
         await db.execute(select(PaperComparison).where(PaperComparison.chat_id == cid))
     ).scalar_one_or_none()
     if existing:
-        existing.comparison_table = comparison_table
-        existing.ranking = list(ranking or [])
-        existing.evolution_trends = evolution_trends
-        existing.positioning = positioning
+        for k, v in fields.items():
+            setattr(existing, k, v)
         existing.updated_at = _utcnow()
-        await db.commit()
-        await db.refresh(existing)
-        return existing
-    row = PaperComparison(
-        chat_id=cid,
-        comparison_table=comparison_table,
-        ranking=list(ranking or []),
-        evolution_trends=evolution_trends,
-        positioning=positioning,
-    )
-    db.add(row)
+        row = existing
+    else:
+        row = PaperComparison(chat_id=cid, **fields)
+        db.add(row)
     await db.commit()
     await db.refresh(row)
     return row
@@ -346,36 +356,28 @@ async def save_literature_review(
     bibliography: list[dict[str, Any]] | None = None,
 ) -> LiteratureReview:
     cid = uuid.UUID(str(chat_id))
+    fields: dict[str, Any] = {
+        "themes": list(themes or []),
+        "review_text": review_text,
+        "research_gaps_summary": research_gaps_summary,
+        "future_directions": future_directions,
+        "cross_paper_gaps": list(cross_paper_gaps or []),
+        "cross_paper_novelty": float(cross_paper_novelty),
+        "field_insight": field_insight,
+        "overall_quality": float(overall_quality),
+        "bibliography": list(bibliography or []),
+    }
     existing = (
         await db.execute(select(LiteratureReview).where(LiteratureReview.chat_id == cid))
     ).scalar_one_or_none()
     if existing:
-        existing.themes = list(themes or [])
-        existing.review_text = review_text
-        existing.research_gaps_summary = research_gaps_summary
-        existing.future_directions = future_directions
-        existing.cross_paper_gaps = list(cross_paper_gaps or [])
-        existing.cross_paper_novelty = float(cross_paper_novelty)
-        existing.field_insight = field_insight
-        existing.overall_quality = float(overall_quality)
-        existing.bibliography = list(bibliography or [])
+        for k, v in fields.items():
+            setattr(existing, k, v)
         existing.updated_at = _utcnow()
-        await db.commit()
-        await db.refresh(existing)
-        return existing
-    row = LiteratureReview(
-        chat_id=cid,
-        themes=list(themes or []),
-        review_text=review_text,
-        research_gaps_summary=research_gaps_summary,
-        future_directions=future_directions,
-        cross_paper_gaps=list(cross_paper_gaps or []),
-        cross_paper_novelty=float(cross_paper_novelty),
-        field_insight=field_insight,
-        overall_quality=float(overall_quality),
-        bibliography=list(bibliography or []),
-    )
-    db.add(row)
+        row = existing
+    else:
+        row = LiteratureReview(chat_id=cid, **fields)
+        db.add(row)
     await db.commit()
     await db.refresh(row)
     return row

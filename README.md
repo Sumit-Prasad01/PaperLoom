@@ -64,11 +64,11 @@ flowchart TB
 3. Copy `.env.example` to `.env`, set PostgreSQL/Neo4j credentials and a random `SECRET_KEY` (>= 32 chars). Never commit `.env`.
 4. Install dependencies, start backing services, and run migrations:
    ```powershell
-   uv sync --frozen --group dev
+   uv sync --group dev
    docker compose up -d
    .\.venv\Scripts\alembic.exe upgrade head
    ```
-   *(If upgrading an older local database created before the Phase 2 clean schema reset, run `docker compose down -v` first so schemas start clean. Note: `uv.lock` is currently gitignored; PyTorch CUDA wheels on Windows RTX 3050 are not yet pinned via a `uv` CUDA index — see `docs/FOLLOWUPS.md`.)*
+   *(If upgrading an older local database created before the Phase 2 clean schema reset, run `docker compose down -v` first so schemas start clean. Note: `uv.lock` is gitignored per `dc04e33`, so CI uses `uv sync --group dev`; PyTorch CUDA wheels on Windows RTX 3050 are not yet pinned via a `uv` CUDA index — see `docs/FOLLOWUPS.md`.)*
 5. Run API (includes in-process job runner) and Streamlit UI in separate terminals:
    ```powershell
    .\.venv\Scripts\uvicorn.exe api.main:app --host 127.0.0.1 --port 8000

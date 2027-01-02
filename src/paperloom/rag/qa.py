@@ -32,10 +32,7 @@ from src.paperloom.rag.qa_context import (
     sanitize_citations,
     should_abstain,
 )
-from src.paperloom.rag.retriever import (
-    retrieve_community_summaries,
-    retrieve_context_with_sources,
-)
+from src.paperloom.rag.retriever import retrieve_community_summaries
 from src.paperloom.rag.router import route_query
 from src.paperloom.services.redis_service import get_chat_version
 from src.paperloom.utils.logger import get_logger
@@ -45,32 +42,6 @@ logger = get_logger(__name__)
 _CACHE_TTL = 300.0
 _MAX_CACHE_SIZE = 256
 _answer_cache: dict[str, tuple[dict[str, Any], float]] = {}
-
-
-async def _gather_context(
-    retrieval_query: str,
-    chat_id: str,
-    paper_ids: list[str] | None = None,
-) -> tuple[str, list[dict[str, Any]], str]:
-    try:
-        rag_task = asyncio.wait_for(
-            retrieve_context_with_sources(retrieval_query, chat_id, paper_ids=paper_ids),
-            timeout=RAG_TIMEOUT,
-        )
-        ctx_task = asyncio.wait_for(_get_paper_context(chat_id), timeout=5.0)
-        rag_res, paper_ctx = await asyncio.gather(rag_task, ctx_task, return_exceptions=True)
-        if isinstance(rag_res, BaseException):
-            logger.warning(f"[QA] retrieval error: {rag_res}")
-            rag_text, sources = "", []
-        else:
-            rag_text, sources = rag_res
-        if isinstance(paper_ctx, BaseException):
-            logger.warning(f"[QA] paper context error: {paper_ctx}")
-            paper_ctx = ""
-        return rag_text or "", list(sources or []), str(paper_ctx or "")
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(f"[QA] gather failed: {exc}")
-        return "", [], ""
 
 
 async def _gather_graphrag_context(
@@ -373,7 +344,6 @@ __all__ = [
     "_fetch_optional_communities",
     "_format_answer",
     "_format_gap_item",
-    "_gather_context",
     "_gather_graphrag_context",
     "_get_chat_entities_for_routing",
     "_get_paper_context",
@@ -385,7 +355,6 @@ __all__ = [
     "invalidate_qa_cache",
     "ollama_client",
     "retrieve_community_summaries",
-    "retrieve_context_with_sources",
     "run_qa_system",
     "sanitize_citations",
     "should_abstain",

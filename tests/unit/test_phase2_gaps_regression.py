@@ -250,7 +250,7 @@ async def test_redis_fail_closed_and_atomic_session_owner(
     monkeypatch.setattr(auth_router, "enforce_rate_limit", lambda *_a, **_kw: _aval(None))
     monkeypatch.setattr(auth_router, "revoke_session", lambda *_a, **_kw: _aval(False))
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        resp = await client.delete("/api/v1/auth/session/sid-1")
+        resp = await client.delete(f"/api/v1/auth/session/{uuid.uuid4()}")
         assert resp.status_code == 200
         assert resp.json()["message"] == "Session deleted."
         assert "set-cookie" not in {k.lower() for k in resp.headers}

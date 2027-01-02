@@ -188,7 +188,7 @@ async def test_f29_cors_explicit_session_delete_auth_and_export_router(monkeypat
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         # Unauthenticated DELETE /auth/session/{id} must fail 401/403 (F-29)
-        r_unauth = await client.delete("/api/v1/auth/session/sid-1")
+        r_unauth = await client.delete(f"/api/v1/auth/session/{uuid.uuid4()}")
         assert r_unauth.status_code in (401, 403)
 
         # CORS preflight returns explicit allowed methods/headers (no wildcard '*')

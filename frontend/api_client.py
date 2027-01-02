@@ -231,23 +231,49 @@ def fetch_health_cached(backend_url: str) -> dict[str, Any] | None:
     return None
 
 
-@st.cache_data(ttl=60, max_entries=4, show_spinner=False)
-def fetch_models_cached(backend_url: str) -> dict[str, Any] | None:
-    """Fetch backend-advertised Ollama model options; returns None on error or 404."""
-    r = api_request(
-        backend_url,
-        "GET",
-        "/models",
-        show_error=False,
-        timeout=5.0,
-    )
-    if r is not None and r.status_code == 200:
-        try:
-            data = r.json()
-        except ValueError:
-            return None
-        return data if isinstance(data, dict) else None
-    return None
+_MODELS_CACHE_TTL = 60.0
+_MODELS_CACHE_MAX = 4
+
+
+class _ModelsCache:
+    """Monotonic TTL cache that skips caching None (e.g. pre-login or transient failures)."""
+
+    def __init__(self) -> None:
+        self._entries: dict[str, tuple[dict[str, Any], float]] = {}
+
+    def __call__(self, backend_url: str) -> dict[str, Any] | None:
+        now = time.monotonic()
+        cached = self._entries.get(backend_url)
+        if cached is not None:
+            payload, ts = cached
+            if now - ts < _MODELS_CACHE_TTL:
+                return payload
+            self._entries.pop(backend_url, None)
+        r = api_request(
+            backend_url,
+            "GET",
+            "/models",
+            show_error=False,
+            timeout=5.0,
+        )
+        if r is not None and r.status_code == 200:
+            try:
+                data = r.json()
+            except ValueError:
+                return None
+            if isinstance(data, dict):
+                if len(self._entries) >= _MODELS_CACHE_MAX:
+                    oldest = min(self._entries, key=lambda k: self._entries[k][1])
+                    self._entries.pop(oldest, None)
+                self._entries[backend_url] = (data, now)
+                return data
+        return None
+
+    def clear(self) -> None:
+        self._entries.clear()
+
+
+fetch_models_cached = _ModelsCache()
 
 
 def invalidate_data_caches() -> None:

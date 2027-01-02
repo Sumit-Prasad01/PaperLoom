@@ -323,8 +323,12 @@ async def test_f05_stream_qa_forwards_query_type_and_alias_map(monkeypatch) -> N
     async def _fake_stream(_prompt: str, **_kw: Any):
         yield SimpleNamespace(content="Answer [1].")
 
+    async def _fake_communities(_q: str, _cid: str, **_kw: Any) -> list[dict[str, Any]]:
+        return []
+
     monkeypatch.setattr(qa, "_get_chat_entities_for_routing", _fake_entities)
     monkeypatch.setattr(qa, "_get_paper_context", _fake_paper_ctx)
+    monkeypatch.setattr(qa, "retrieve_community_summaries", _fake_communities)
     monkeypatch.setattr(retriever, "retrieve_graphrag_parts", _fake_parts)
     monkeypatch.setattr(qa.ollama_client, "stream_chat", _fake_stream)
 

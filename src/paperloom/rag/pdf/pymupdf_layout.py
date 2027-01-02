@@ -73,6 +73,7 @@ def extract_figures_from_pdf(
     min_dim: int = MIN_FIGURE_DIM,
     *,
     caption_fn: Callable[[Any, tuple[float, float, float, float], str], str] | None = None,
+    doc: Any | None = None,
 ) -> list[ParsedFigure]:
     """Extract embedded raster figures (>= min_dim px) and pair with nearest captions."""
     import pymupdf
@@ -80,14 +81,16 @@ def extract_figures_from_pdf(
     matcher = caption_fn or _match_nearest_figure_caption
     figures: list[ParsedFigure] = []
     seen_xrefs: set[int] = set()
-    with pymupdf.open(pdf_path) as doc:
-        for page_idx, page in enumerate(doc):
+    opened: Any = None if doc is not None else pymupdf.open(pdf_path)
+    pdf_doc: Any = doc if doc is not None else opened
+    try:
+        for page_idx, page in enumerate(pdf_doc):
             for img_info in page.get_images(full=True):
                 xref = int(img_info[0])
                 if xref in seen_xrefs:
                     continue
                 try:
-                    extracted = doc.extract_image(xref)
+                    extracted = pdf_doc.extract_image(xref)
                 except Exception as exc:  # noqa: BLE001
                     logger.debug(f"[PYMUPDF] extract_image failed p={page_idx} xref={xref}: {exc}")
                     continue
@@ -129,6 +132,9 @@ def extract_figures_from_pdf(
                         image_ext=out_ext,
                     )
                 )
+    finally:
+        if opened is not None:
+            opened.close()
     return figures
 
 
