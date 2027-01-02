@@ -432,3 +432,100 @@ async def test_workspace_and_qa_service_facades(monkeypatch: pytest.MonkeyPatch)
     assert (await qa_service.answer_question("c1", "q", "qwen3.5:4b", object()))["answer"] == "ok"  # type: ignore[arg-type]
     assert [e async for e in qa_service.stream_answer_events("c1", "q", "qwen3.5:4b")] == ["tok"]
     assert await qa_service.get_history("c1", object()) == [{"role": "user"}]  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_slim_gap_schemas_and_streamed_structured_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    import httpx
+
+    from src.paperloom.domain.prompts import PROMPT_VERSIONS
+    from src.paperloom.domain.schemas import (
+        CrossPaperGapLLMOutput,
+        GapInterpretationLLMOutput,
+    )
+    from src.paperloom.infra import ollama_helpers
+    from src.paperloom.infra.ollama_client import OllamaClient
+
+    excluded = {
+        "plausibility_score",
+        "compatibility_score",
+        "domain_warning",
+        "workspace_novelty_score",
+        "evidence_score",
+        "combined_score",
+        "nearest_workspace_ref",
+    }
+    single_props = GapInterpretationLLMOutput.model_json_schema()["$defs"]["ResearchGapLLMItem"][
+        "properties"
+    ]
+    cross_props = CrossPaperGapLLMOutput.model_json_schema()["$defs"]["CrossPaperGapLLMItem"][
+        "properties"
+    ]
+    assert excluded.isdisjoint(single_props)
+    assert excluded.isdisjoint(cross_props)
+    assert PROMPT_VERSIONS["gap_interpretation"] == "gap_interpretation_v6"
+    assert PROMPT_VERSIONS["cross_paper_gaps"] == "cross_paper_gaps_v6"
+
+    # Streamed structured_chat sends stream=True + format schema and reassembles NDJSON chunks
+    seen_payloads: list[dict[str, Any]] = []
+    client = OllamaClient()
+
+    def _ndjson_handler(request: httpx.Request) -> httpx.Response:
+        seen_payloads.append(json.loads(request.content.decode("utf-8")))
+        lines = [
+            json.dumps(
+                {
+                    "message": {"content": '{"research_gaps":[{"gap":"Evaluate on SciFact",'},
+                    "done": False,
+                }
+            ),
+            json.dumps(
+                {
+                    "message": {
+                        "content": '"gap_source":"missing_edge"}],"overall_novelty_score":7}'
+                    },
+                    "done": True,
+                    "prompt_eval_count": 40,
+                    "eval_count": 18,
+                }
+            ),
+        ]
+        return httpx.Response(200, text="\n".join(lines) + "\n")
+
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(_ndjson_handler))
+    try:
+        parsed, meta = await client.structured_chat(
+            "gaps", GapInterpretationLLMOutput, max_tokens=1600, max_repairs=0
+        )
+        assert meta["attempts"] == 1
+        assert seen_payloads[0]["stream"] is True
+        assert isinstance(seen_payloads[0]["format"], dict)
+        assert parsed.research_gaps[0].gap == "Evaluate on SciFact"
+    finally:
+        await client.aclose()
+
+    # _post_with_retry does NOT retry httpx.ReadTimeout
+    calls = 0
+
+    def _timeout_handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise httpx.ReadTimeout("slow")
+
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(_timeout_handler))
+    try:
+        with pytest.raises(RuntimeError, match="timed out"):
+            await client._post_with_retry("/api/chat", {"model": "qwen3.5:4b"})
+        assert calls == 1
+    finally:
+        await client.aclose()
+
+    # Stream wall-clock deadline raises cleanly
+    monkeypatch.setattr(ollama_helpers, "_stream_wall_deadline", lambda: -1.0)
+    resp = httpx.Response(200, text='{"message":{"content":"x"},"done":false}\n')
+    with pytest.raises(RuntimeError, match="wall-clock"):
+        await ollama_helpers.collect_stream_chat_message(resp, path="/api/chat")

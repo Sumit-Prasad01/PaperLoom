@@ -78,7 +78,7 @@ async def test_ollama_client_structured_stream_and_embed(monkeypatch):
     def _handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
         captured.append({"path": request.url.path, "body": body})
-        if request.url.path == "/api/chat" and body.get("stream"):
+        if request.url.path == "/api/chat" and body.get("stream") and not body.get("format"):
             lines = [
                 json.dumps({"message": {"content": "Hello "}, "done": False}),
                 json.dumps({"message": {"content": "world."}, "done": False}),

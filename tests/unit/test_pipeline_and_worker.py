@@ -9,9 +9,9 @@ import pytest
 from src.paperloom.domain.schemas import (
     ComparisonOutput,
     ExtractedEntities,
-    GapInterpretationOutput,
+    GapInterpretationLLMOutput,
     KnowledgeTriple,
-    ResearchGapItem,
+    ResearchGapLLMItem,
     SummaryPatchOutput,
     TripleListOutput,
 )
@@ -64,9 +64,9 @@ async def test_pipeline_stages_no_recursion_and_re_scores(monkeypatch):
                     )
                 ]
             ), {"attempts": 1, "repaired": False}
-        if schema is GapInterpretationOutput:
-            return GapInterpretationOutput(
-                research_gaps=[ResearchGapItem(gap="Multilingual benchmark", novelty_score=8.0)],
+        if schema is GapInterpretationLLMOutput:
+            return GapInterpretationLLMOutput(
+                research_gaps=[ResearchGapLLMItem(gap="Multilingual benchmark", novelty_score=8.0)],
                 overall_novelty_score=8.0,
             ), {"attempts": 1, "repaired": False}
         if schema is ComparisonOutput:

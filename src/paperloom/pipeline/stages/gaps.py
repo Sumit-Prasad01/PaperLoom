@@ -11,7 +11,10 @@ from src.paperloom.domain.prompts import (
     PROMPT_VERSIONS,
     wrap_data,
 )
-from src.paperloom.domain.schemas import CrossPaperGapOutput, GapInterpretationOutput
+from src.paperloom.domain.schemas import (
+    CrossPaperGapLLMOutput,
+    GapInterpretationLLMOutput,
+)
 from src.paperloom.infra.ollama_client import OllamaClient, ollama_client
 from src.paperloom.infra.resources import Priority
 from src.paperloom.pipeline.stages.gap_helpers import (
@@ -140,7 +143,7 @@ async def detect_paper_gaps(
         GAP_INTERPRETATION_PROMPT.format(
             data=wrap_data("untrusted_gap_candidates", block, "gap_detection")
         ),
-        GapInterpretationOutput,
+        GapInterpretationLLMOutput,
         model=model,
         max_tokens=1600,
         max_repairs=1,
@@ -306,7 +309,7 @@ async def detect_cross_paper_gaps(
         CROSS_PAPER_GAPS_PROMPT.format(
             data=wrap_data("untrusted_cross_paper_candidates", block, "cross_paper_gaps")
         ),
-        CrossPaperGapOutput,
+        CrossPaperGapLLMOutput,
         model=model,
         max_tokens=1600,
         max_repairs=1,

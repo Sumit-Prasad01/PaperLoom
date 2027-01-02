@@ -14,10 +14,10 @@ from evaluation.runners.gap_runner import (
 )
 from src.paperloom.domain.prompts import PROMPT_VERSIONS
 from src.paperloom.domain.schemas import (
-    CrossPaperGapItem,
-    CrossPaperGapOutput,
-    GapInterpretationOutput,
-    ResearchGapItem,
+    CrossPaperGapLLMItem,
+    CrossPaperGapLLMOutput,
+    GapInterpretationLLMOutput,
+    ResearchGapLLMItem,
 )
 from src.paperloom.knowledge_graph.gap_scoring import (
     assess_domain_compatibility,
@@ -227,8 +227,8 @@ def test_extract_author_limitation_snippets():
 
 @pytest.mark.asyncio
 async def test_detect_paper_and_cross_paper_gaps_chat_scoped():
-    assert PROMPT_VERSIONS["gap_interpretation"].endswith("_v5")
-    assert PROMPT_VERSIONS["cross_paper_gaps"].endswith("_v5")
+    assert PROMPT_VERSIONS["gap_interpretation"].endswith("_v6")
+    assert PROMPT_VERSIONS["cross_paper_gaps"].endswith("_v6")
 
     class _FakeNeo:
         def get_edges_by_type(self, _cid, rel, strict=False):
@@ -242,22 +242,22 @@ async def test_detect_paper_and_cross_paper_gaps_chat_scoped():
 
     class _FakeLLM:
         async def structured_chat(self, prompt, schema, **_kw):
-            if schema is GapInterpretationOutput:
+            if schema is GapInterpretationLLMOutput:
                 assert "Author-stated limitation / future-work excerpts:" in prompt
                 assert "4k tokens" in prompt
                 assert "plaus=" in prompt
                 assert "ws_nov=" in prompt
                 assert "ev=" in prompt
                 assert "p.3" in prompt
-                return GapInterpretationOutput(
+                return GapInterpretationLLMOutput(
                     research_gaps=[
-                        ResearchGapItem(
+                        ResearchGapLLMItem(
                             gap="Scaling beyond 4k tokens remains a limitation.",
                             gap_source="author_stated",
                             novelty_score=8.0,
                             cited_pages=[7],
                         ),
-                        ResearchGapItem(
+                        ResearchGapLLMItem(
                             gap="Evaluate RotatE on WN18RR",
                             gap_source="missing_edge",
                             source="RotatE",
@@ -269,10 +269,10 @@ async def test_detect_paper_and_cross_paper_gaps_chat_scoped():
                     ],
                     overall_novelty_score=7.5,
                 ), {"attempts": 1}
-            if schema is CrossPaperGapOutput:
-                return CrossPaperGapOutput(
+            if schema is CrossPaperGapLLMOutput:
+                return CrossPaperGapLLMOutput(
                     cross_paper_gaps=[
-                        CrossPaperGapItem(
+                        CrossPaperGapLLMItem(
                             gap="RotatE from p1 on WN18RR from p2",
                             gap_source="cross_paper",
                             source="RotatE",

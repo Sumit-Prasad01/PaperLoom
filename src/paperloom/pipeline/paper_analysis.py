@@ -215,10 +215,6 @@ async def analyze_single_paper(
         )
         or []
     )
-    try:
-        coordinator.release("reranker")
-    except Exception as exc:  # noqa: BLE001
-        logger.debug(f"[ANALYSIS] reranker release skipped for paper {pid}: {exc}")
 
     async def _build_graph() -> bool:
         await Neo4jService().build_paper_graph(
@@ -345,6 +341,10 @@ async def analyze_single_paper(
         non_fatal=True,
         failed_stages=failed_stages,
     )
+    try:
+        coordinator.release("reranker")
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"[ANALYSIS] reranker release skipped for paper {pid}: {exc}")
 
     final_paper_status = "partial" if failed_stages else "completed"
     async with AsyncSessionLocal() as db:

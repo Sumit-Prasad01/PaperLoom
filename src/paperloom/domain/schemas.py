@@ -15,7 +15,16 @@ from src.paperloom.domain.schemas_graph import (
     CrossPaperGapItem as CrossPaperGapItem,
 )
 from src.paperloom.domain.schemas_graph import (
+    CrossPaperGapLLMItem as CrossPaperGapLLMItem,
+)
+from src.paperloom.domain.schemas_graph import (
+    CrossPaperGapLLMOutput as CrossPaperGapLLMOutput,
+)
+from src.paperloom.domain.schemas_graph import (
     CrossPaperGapOutput as CrossPaperGapOutput,
+)
+from src.paperloom.domain.schemas_graph import (
+    GapInterpretationLLMOutput as GapInterpretationLLMOutput,
 )
 from src.paperloom.domain.schemas_graph import (
     GapInterpretationOutput as GapInterpretationOutput,
@@ -25,6 +34,9 @@ from src.paperloom.domain.schemas_graph import (
 )
 from src.paperloom.domain.schemas_graph import (
     ResearchGapItem as ResearchGapItem,
+)
+from src.paperloom.domain.schemas_graph import (
+    ResearchGapLLMItem as ResearchGapLLMItem,
 )
 from src.paperloom.domain.schemas_graph import (
     TripleListOutput as TripleListOutput,
@@ -75,12 +87,16 @@ __all__ = [
     "ComparisonTable",
     "CriticEvaluation",
     "CrossPaperGapItem",
+    "CrossPaperGapLLMItem",
+    "CrossPaperGapLLMOutput",
     "CrossPaperGapOutput",
     "ExtractedEntities",
+    "GapInterpretationLLMOutput",
     "GapInterpretationOutput",
     "KnowledgeTriple",
     "LiteratureReviewOutput",
     "ResearchGapItem",
+    "ResearchGapLLMItem",
     "SummaryPatch",
     "SummaryPatchOutput",
     "ThemesOutput",

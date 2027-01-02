@@ -1,10 +1,4 @@
-"""Shared async Ollama client (`qwen3.5:4b` chat/stream/JSON-schema/VLM + `embeddinggemma-2:740m`).
-
-Uses a single shared `httpx.AsyncClient` with bounded transient retries,
-native Ollama JSON Schema `format`, explicit `num_ctx`/`keep_alive`, true
-incremental NDJSON streaming, SHA-256 VLM figure caching, and GPU serialization
-through `ResourceCoordinator`.
-"""
+"""Shared async Ollama client (`qwen3.5:4b` chat/stream/JSON-schema/VLM + `embeddinggemma-2:740m`)."""
 
 from __future__ import annotations
 
@@ -29,6 +23,8 @@ from src.paperloom.infra.ollama_helpers import (
 )
 from src.paperloom.infra.ollama_helpers import (
     _build_chat_payload,
+    _build_stream_timeout,
+    collect_stream_chat_message,
 )
 from src.paperloom.infra.ollama_helpers import (
     _decode_first_json as _decode_first_json,
@@ -112,7 +108,7 @@ class OllamaClient:
                         f"Ollama HTTP {resp.status_code} ({path}): {resp.text[:240]}"
                     )
                 return resp
-            except (httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError) as exc:
+            except (httpx.ConnectError, httpx.RemoteProtocolError) as exc:
                 last_exc = exc
                 if attempt < _MAX_RETRIES:
                     logger.warning(
@@ -121,6 +117,9 @@ class OllamaClient:
                     await asyncio.sleep(0.5 * (attempt + 1))
                     continue
                 raise RuntimeError(f"Ollama unreachable on {path}: {exc}") from exc
+            except httpx.ReadTimeout as exc:
+                logger.warning(f"[OLLAMA] ReadTimeout on {path} (not retrying full timeout): {exc}")
+                raise RuntimeError(f"Ollama timed out on {path}: {exc}") from exc
         raise RuntimeError(f"Ollama failed on {path}: {last_exc}")
 
     async def chat(
@@ -209,6 +208,35 @@ class OllamaClient:
                     record_llm_usage(resolved_model, final_msg)
                     break
 
+    async def _chat_streamed(
+        self,
+        prompt: str | list[dict[str, Any]],
+        *,
+        model: str | None = None,
+        temperature: float = 0.0,
+        max_tokens: int = 2048,
+        json_schema: dict[str, Any] | None = None,
+        priority: Priority = Priority.ANALYSIS,
+    ) -> ChatMessage:
+        """Stream `/api/chat` with stall-only ReadTimeout so long healthy outputs never time out."""
+        resolved_model, payload = _build_chat_payload(
+            prompt,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=True,
+            json_schema=json_schema,
+        )
+        client = await self._get_client()
+        url = f"{self.base_url()}/api/chat"
+        async with (
+            coordinator.ollama_slot(priority=priority),
+            client.stream("POST", url, json=payload, timeout=_build_stream_timeout()) as resp,
+        ):
+            msg = await collect_stream_chat_message(resp, path="/api/chat")
+        record_llm_usage(resolved_model, msg)
+        return msg
+
     async def structured_chat(
         self,
         prompt: str,
@@ -219,14 +247,14 @@ class OllamaClient:
         max_repairs: int = 1,
         priority: Priority = Priority.ANALYSIS,
     ) -> tuple[T, dict[str, Any]]:
-        """Call Ollama with native JSON Schema `format` + Pydantic validation + bounded repair."""
+        """Call Ollama with streamed JSON Schema `format` + Pydantic validation + bounded repair."""
         json_schema = schema.model_json_schema()
         current_prompt = prompt
         last_err: Exception | None = None
         total = 1 + max(0, max_repairs)
 
         for attempt in range(total):
-            msg = await self.chat(
+            msg = await self._chat_streamed(
                 current_prompt,
                 model=model,
                 temperature=0.0,

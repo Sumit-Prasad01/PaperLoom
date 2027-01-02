@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -181,3 +182,57 @@ async def check_models(base_url: str, timeout_s: float = 2.0) -> dict[str, Any]:
         "missing_models": missing,
         "warning": warning,
     }
+
+
+def _build_stream_timeout() -> httpx.Timeout:
+    configured = max(30.0, float(settings.OLLAMA_TIMEOUT_SECONDS or 180))
+    stall = min(60.0, configured)
+    return httpx.Timeout(connect=10.0, read=stall, write=30.0, pool=10.0)
+
+
+def _stream_wall_deadline() -> float:
+    configured = max(30.0, float(settings.OLLAMA_TIMEOUT_SECONDS or 180))
+    return time.monotonic() + max(360.0, configured * 2.0)
+
+
+async def collect_stream_chat_message(resp: httpx.Response, *, path: str) -> ChatMessage:
+    """Accumulate streamed Ollama NDJSON (or single-JSON test double) with wall-clock cap."""
+    if resp.status_code != 200:
+        body = await resp.aread()
+        raise RuntimeError(
+            f"Ollama stream HTTP {resp.status_code} ({path}): {body.decode('utf-8', 'ignore')[:240]}"
+        )
+    parts: list[str] = []
+    inp = 0
+    out = 0
+    done_reason = ""
+    deadline = _stream_wall_deadline()
+    async for line in resp.aiter_lines():
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"Ollama stream exceeded total wall-clock limit on {path}.")
+        if not line:
+            continue
+        try:
+            chunk = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        delta = (chunk.get("message") or {}).get("content")
+        if delta:
+            parts.append(str(delta))
+        if chunk.get("prompt_eval_count") is not None:
+            inp = int(chunk.get("prompt_eval_count") or 0)
+        if chunk.get("eval_count") is not None:
+            out = int(chunk.get("eval_count") or 0)
+        if chunk.get("done_reason"):
+            done_reason = str(chunk.get("done_reason"))
+        if chunk.get("done"):
+            break
+    content = "".join(parts)
+    if done_reason == "length":
+        logger.warning(
+            f"[OLLAMA] stream hit length limit on {path} (eval_count={out}, chars={len(content)})"
+        )
+    return ChatMessage(
+        content=content,
+        usage_metadata={"input_tokens": inp, "output_tokens": out, "total_tokens": inp + out},
+    )

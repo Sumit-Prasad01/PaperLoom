@@ -21,13 +21,15 @@ from sqlalchemy.exc import IntegrityError
 from src.paperloom.config.settings import settings
 from src.paperloom.domain.schemas import (
     ComparisonOutput,
-    CrossPaperGapItem,
+    CrossPaperGapLLMItem,
+    CrossPaperGapLLMOutput,
     CrossPaperGapOutput,
     ExtractedEntities,
+    GapInterpretationLLMOutput,
     GapInterpretationOutput,
     KnowledgeTriple,
     LiteratureReviewOutput,
-    ResearchGapItem,
+    ResearchGapLLMItem,
     ThemesOutput,
     TripleListOutput,
 )
@@ -785,20 +787,20 @@ async def test_stages_summarize_triples_gaps_compare_and_lit_review(
             }
         if schema is TripleListOutput:
             return triples_out, {"attempts": 1, "repaired": False}
-        if schema is GapInterpretationOutput:
+        if schema in (GapInterpretationOutput, GapInterpretationLLMOutput):
             return (
-                GapInterpretationOutput(
-                    research_gaps=[ResearchGapItem(gap="Cross-domain eval", novelty_score=7.5)],
+                GapInterpretationLLMOutput(
+                    research_gaps=[ResearchGapLLMItem(gap="Cross-domain eval", novelty_score=7.5)],
                     future_directions=["Try medical QA"],
                     overall_novelty_score=7.5,
                 ),
                 {"attempts": 1, "repaired": False},
             )
-        if schema is CrossPaperGapOutput:
+        if schema in (CrossPaperGapOutput, CrossPaperGapLLMOutput):
             return (
-                CrossPaperGapOutput(
+                CrossPaperGapLLMOutput(
                     cross_paper_gaps=[
-                        CrossPaperGapItem(
+                        CrossPaperGapLLMItem(
                             gap="BERT not tested on SQuAD",
                             novelty_score=8.0,
                             paper_1="p1.pdf",
@@ -2023,7 +2025,7 @@ async def test_ollama_client_chat_retries_errors_and_health(
         client._client = httpx.AsyncClient(
             transport=httpx.MockTransport(lambda _r: (_ for _ in ()).throw(httpx.ReadTimeout("to")))
         )
-        with pytest.raises(RuntimeError, match="Ollama unreachable"):
+        with pytest.raises(RuntimeError, match="Ollama timed out"):
             await client.chat("timeout")
 
         # Stream HTTP non-200 raises RuntimeError

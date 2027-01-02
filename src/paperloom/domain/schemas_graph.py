@@ -98,25 +98,20 @@ class TripleListOutput(BaseModel):
     triples: list[KnowledgeTriple]
 
 
-class ResearchGapItem(BaseModel):
+class ResearchGapLLMItem(BaseModel):
+    """Slim schema sent to Ollama (excludes Python-computed scoring fields)."""
+
     model_config = ConfigDict(extra="ignore")
 
-    gap: str = Field(min_length=5)
+    gap: str = Field(min_length=5, max_length=360)
     novelty_score: float = Field(default=5.0, ge=0.0, le=10.0)
-    supporting_evidence: str = ""
-    suggested_experiment: str = ""
+    supporting_evidence: str = Field(default="", max_length=450)
+    suggested_experiment: str = Field(default="", max_length=450)
     gap_source: str = "missing_edge"
     source: str = ""
     relation: str = ""
     target: str = ""
-    cited_pages: list[int] = Field(default_factory=list)
-    plausibility_score: float | None = Field(default=None, ge=0.0, le=1.0)
-    compatibility_score: float | None = Field(default=None, ge=0.0, le=1.0)
-    domain_warning: str = ""
-    workspace_novelty_score: float | None = Field(default=None, ge=0.0, le=10.0)
-    evidence_score: float | None = Field(default=None, ge=0.0, le=1.0)
-    combined_score: float | None = Field(default=None, ge=0.0, le=10.0)
-    nearest_workspace_ref: str = ""
+    cited_pages: list[int] = Field(default_factory=list, max_length=6)
 
     @field_validator("gap_source", mode="before")
     @classmethod
@@ -148,6 +143,39 @@ class ResearchGapItem(BaseModel):
         return pages[:10]
 
 
+class ResearchGapItem(ResearchGapLLMItem):
+    plausibility_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    compatibility_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    domain_warning: str = ""
+    workspace_novelty_score: float | None = Field(default=None, ge=0.0, le=10.0)
+    evidence_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    combined_score: float | None = Field(default=None, ge=0.0, le=10.0)
+    nearest_workspace_ref: str = ""
+
+
+class GapInterpretationLLMOutput(BaseModel):
+    """Slim gap-interpretation schema for LLM JSON-schema decoding."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    research_gaps: list[ResearchGapLLMItem] = Field(default_factory=list, max_length=8)
+    future_directions: list[str] = Field(default_factory=list, max_length=5)
+    overall_novelty_score: float = Field(default=0.0, ge=0.0, le=10.0)
+
+    @field_validator("future_directions", mode="before")
+    @classmethod
+    def _clean_dirs(cls, value: Any) -> list[str]:
+        return _coerce_str_list(value)
+
+    @field_validator("overall_novelty_score", mode="before")
+    @classmethod
+    def _clamp_score(cls, value: Any) -> float:
+        try:
+            return max(0.0, min(10.0, float(value)))
+        except (TypeError, ValueError):
+            return 0.0
+
+
 class GapInterpretationOutput(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -169,27 +197,22 @@ class GapInterpretationOutput(BaseModel):
             return 0.0
 
 
-class CrossPaperGapItem(BaseModel):
+class CrossPaperGapLLMItem(BaseModel):
+    """Slim cross-paper gap schema sent to Ollama (excludes Python-computed fields)."""
+
     model_config = ConfigDict(extra="ignore")
 
-    gap: str = Field(min_length=5)
+    gap: str = Field(min_length=5, max_length=360)
     novelty_score: float = Field(default=5.0, ge=0.0, le=10.0)
     paper_1: str = ""
     paper_2: str = ""
-    supporting_evidence: str = ""
-    suggested_experiment: str = ""
+    supporting_evidence: str = Field(default="", max_length=450)
+    suggested_experiment: str = Field(default="", max_length=450)
     gap_source: str = "cross_paper"
     source: str = ""
     relation: str = ""
     target: str = ""
-    cited_pages: list[int] = Field(default_factory=list)
-    plausibility_score: float | None = Field(default=None, ge=0.0, le=1.0)
-    compatibility_score: float | None = Field(default=None, ge=0.0, le=1.0)
-    domain_warning: str = ""
-    workspace_novelty_score: float | None = Field(default=None, ge=0.0, le=10.0)
-    evidence_score: float | None = Field(default=None, ge=0.0, le=1.0)
-    combined_score: float | None = Field(default=None, ge=0.0, le=10.0)
-    nearest_workspace_ref: str = ""
+    cited_pages: list[int] = Field(default_factory=list, max_length=6)
 
     @field_validator("gap_source", mode="before")
     @classmethod
@@ -219,6 +242,34 @@ class CrossPaperGapItem(BaseModel):
             except (TypeError, ValueError):
                 continue
         return pages[:10]
+
+
+class CrossPaperGapItem(CrossPaperGapLLMItem):
+    plausibility_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    compatibility_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    domain_warning: str = ""
+    workspace_novelty_score: float | None = Field(default=None, ge=0.0, le=10.0)
+    evidence_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    combined_score: float | None = Field(default=None, ge=0.0, le=10.0)
+    nearest_workspace_ref: str = ""
+
+
+class CrossPaperGapLLMOutput(BaseModel):
+    """Slim cross-paper gap schema for LLM JSON-schema decoding."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    cross_paper_gaps: list[CrossPaperGapLLMItem] = Field(default_factory=list, max_length=6)
+    field_level_insight: str = Field(default="", max_length=500)
+    overall_novelty_score: float = Field(default=0.0, ge=0.0, le=10.0)
+
+    @field_validator("overall_novelty_score", mode="before")
+    @classmethod
+    def _clamp_score(cls, value: Any) -> float:
+        try:
+            return max(0.0, min(10.0, float(value)))
+        except (TypeError, ValueError):
+            return 0.0
 
 
 class CrossPaperGapOutput(BaseModel):
